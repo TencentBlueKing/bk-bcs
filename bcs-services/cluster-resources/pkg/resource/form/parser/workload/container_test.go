@@ -272,6 +272,10 @@ var exceptedContainers = []model.Container{
 				Command:          []string{"echo hello"},
 			},
 		},
+		LifeCycle: model.ContainerLifeCycle{
+			PostStart: model.LifeCycleHandler{Enabled: false, Type: resCsts.HookTypeHTTPGet, Port: "80"},
+			PreStop:   model.LifeCycleHandler{Enabled: false, Type: resCsts.HookTypeHTTPGet, Port: "80"},
+		},
 		Resource: model.ContainerRes{
 			Requests: model.ResRequirement{
 				CPU:    100,
@@ -339,4 +343,40 @@ func TestParseContainerGroup(t *testing.T) {
 	actualContainerGroup := model.ContainerGroup{}
 	ParseContainerGroup(lightManifest4ContainerGroupTest, &actualContainerGroup)
 	assert.Equal(t, exceptedContainerGroup, actualContainerGroup)
+}
+
+func TestParseContainerLifeCycle(t *testing.T) {
+	raw := map[string]interface{}{
+		"lifecycle": map[string]interface{}{
+			"postStart": map[string]interface{}{
+				"exec": map[string]interface{}{
+					"command": []interface{}{"/bin/sh", "-c", "echo hello"},
+				},
+			},
+			"preStop": map[string]interface{}{
+				"httpGet": map[string]interface{}{
+					"path": "/healthz",
+					"port": int64(8080),
+				},
+			},
+		},
+	}
+	lifeCycle := model.ContainerLifeCycle{}
+	parseContainerLifeCycle(raw, &lifeCycle)
+	assert.True(t, lifeCycle.PostStart.Enabled)
+	assert.Equal(t, resCsts.HookTypeExec, lifeCycle.PostStart.Type)
+	assert.Equal(t, []string{"/bin/sh", "-c", "echo hello"}, lifeCycle.PostStart.Command)
+	assert.True(t, lifeCycle.PreStop.Enabled)
+	assert.Equal(t, resCsts.HookTypeHTTPGet, lifeCycle.PreStop.Type)
+	assert.Equal(t, "/healthz", lifeCycle.PreStop.Path)
+	assert.Equal(t, "8080", lifeCycle.PreStop.Port)
+
+	// 无 lifecycle 配置时，使用默认值且不启用
+	empty := model.ContainerLifeCycle{}
+	parseContainerLifeCycle(map[string]interface{}{}, &empty)
+	assert.False(t, empty.PostStart.Enabled)
+	assert.Equal(t, resCsts.HookTypeHTTPGet, empty.PostStart.Type)
+	assert.Equal(t, "80", empty.PostStart.Port)
+	assert.False(t, empty.PreStop.Enabled)
+	assert.Equal(t, resCsts.HookTypeHTTPGet, empty.PreStop.Type)
 }

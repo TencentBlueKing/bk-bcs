@@ -75,6 +75,13 @@ const (
 )
 
 const (
+	// HookTypeExec 命令执行钩子
+	HookTypeExec = "exec"
+	// HookTypeHTTPGet HTTP 请求钩子
+	HookTypeHTTPGet = "httpGet"
+)
+
+const (
 	// Containers 日志Containers 类型
 	Containers = "Containers"
 	// InitContainers 日志Containers 类型

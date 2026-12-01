@@ -51,6 +51,7 @@ func parseContainer(raw map[string]interface{}) model.Container {
 	parseContainerService(raw, &c.Service)
 	parseContainerEnvs(raw, &c.Envs)
 	parseContainerHealthz(raw, &c.Healthz)
+	parseContainerLifeCycle(raw, &c.LifeCycle)
 	parseContainerRes(raw, &c.Resource)
 	parseContainerSecurity(raw, &c.Security)
 	parseContainerMount(raw, &c.Mount)
@@ -190,6 +191,47 @@ func setDefaultProbe(probe *model.Probe) {
 	probe.TimeoutSecs = 1
 	probe.SuccessThreshold = 1
 	probe.FailureThreshold = 3
+}
+
+// parseContainerLifeCycle 解析容器生命周期钩子（postStart / preStop）
+// 参考 https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/
+// 说明：初始容器不支持生命周期钩子，解析后仅在标准容器表单中展示
+func parseContainerLifeCycle(raw map[string]interface{}, lifeCycle *model.ContainerLifeCycle) {
+	setDefaultLifeCycleHandler(&lifeCycle.PostStart)
+	setDefaultLifeCycleHandler(&lifeCycle.PreStop)
+	if lc, ok := raw["lifecycle"].(map[string]interface{}); ok {
+		if postStart, ok := lc["postStart"].(map[string]interface{}); ok {
+			parseLifeCycleHandler(postStart, &lifeCycle.PostStart)
+		}
+		if preStop, ok := lc["preStop"].(map[string]interface{}); ok {
+			parseLifeCycleHandler(preStop, &lifeCycle.PreStop)
+		}
+	}
+}
+
+func parseLifeCycleHandler(raw map[string]interface{}, handler *model.LifeCycleHandler) {
+	handler.Enabled = true
+	if httpGet, ok := raw["httpGet"].(map[string]interface{}); ok {
+		handler.Type = resCsts.HookTypeHTTPGet
+		handler.Path = mapx.GetStr(httpGet, "path")
+		handler.Port = mapx.GetIntStr(httpGet, "port")
+	} else if exec, ok := raw["exec"].(map[string]interface{}); ok {
+		handler.Type = resCsts.HookTypeExec
+		for _, command := range mapx.GetList(exec, "command") {
+			if commandStr, ok := command.(string); ok {
+				handler.Command = append(handler.Command, commandStr)
+			}
+		}
+	}
+}
+
+// setDefaultLifeCycleHandler 预设生命周期钩子默认值，但是不会启用
+func setDefaultLifeCycleHandler(handler *model.LifeCycleHandler) {
+	handler.Enabled = false
+	handler.Type = resCsts.HookTypeHTTPGet
+	handler.Path = ""
+	handler.Port = "80"
+	handler.Command = nil
 }
 
 func parseContainerRes(raw map[string]interface{}, res *model.ContainerRes) {

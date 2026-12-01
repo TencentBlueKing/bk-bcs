@@ -17,6 +17,9 @@ containers:
     livenessProbe:
       {{- include "container.probe" .healthz.livenessProbe | indent 6 }}
     {{- end }}
+    {{- if and .lifecycle (or .lifecycle.postStart.enabled .lifecycle.preStop.enabled) }}
+    {{- include "container.lifecycle" .lifecycle | nindent 4 }}
+    {{- end }}
     {{- if .resource }}
     {{- include "container.resource" .resource | nindent 4 }}
     {{- end }}
@@ -185,6 +188,34 @@ httpGet:
   port: {{ .port }}
 {{- else if eq .type "tcpSocket" }}
 tcpSocket:
+  port: {{ .port }}
+{{- else if eq .type "exec" }}
+exec:
+  command:
+    {{- toYaml (default list .command) | nindent 4 }}
+{{- end }}
+{{- end }}
+
+{{- define "container.lifecycle" -}}
+{{- if or .postStart.enabled .preStop.enabled }}
+lifecycle:
+  {{- if and .postStart .postStart.enabled }}
+  postStart:
+    {{- include "container.lifeCycleHandler" .postStart | indent 4 }}
+  {{- end }}
+  {{- if and .preStop .preStop.enabled }}
+  preStop:
+    {{- include "container.lifeCycleHandler" .preStop | indent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "container.lifeCycleHandler" -}}
+{{- if eq .type "httpGet" }}
+httpGet:
+  {{- if .path }}
+  path: {{ .path }}
+  {{- end }}
   port: {{ .port }}
 {{- else if eq .type "exec" }}
 exec:

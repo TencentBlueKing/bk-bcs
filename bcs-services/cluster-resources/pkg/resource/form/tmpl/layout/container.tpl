@@ -24,6 +24,7 @@
       {{- include "container.service" . | indent 6 }}
       {{- include "container.envs" . | indent 6 }}
       {{- include "container.healthz" . | indent 6 }}
+      {{- include "container.lifecycle" . | indent 6 }}
       {{- include "container.resource" . | indent 6 }}
       {{- include "container.security" . | indent 6 }}
       {{- include "container.mount" . | indent 6 }}
@@ -78,6 +79,20 @@
             - [ "initialDelaySecs", "periodSecs", "timeoutSecs", "successThreshold", "failureThreshold" ]
           prop: livenessProbe
     prop: healthz
+{{- end }}
+
+{{- define "container.lifecycle" }}
+- - group:
+      - - group:
+            # 请求路径（path）占两列宽度
+            - [ "enabled", "type", "port", "path", "path" ]
+            - [ "command" ]
+          prop: postStart
+      - - group:
+            - [ "enabled", "type", "port", "path", "path" ]
+            - [ "command" ]
+          prop: preStop
+    prop: lifecycle
 {{- end }}
 
 {{- define "container.resource" }}

@@ -14,14 +14,15 @@ package model
 
 // Container 容器配置
 type Container struct {
-	Basic    ContainerBasic   `structs:"basic"`
-	Command  ContainerCommand `structs:"command"`
-	Service  ContainerService `structs:"service"`
-	Envs     ContainerEnvs    `structs:"envs"`
-	Healthz  ContainerHealthz `structs:"healthz"`
-	Resource ContainerRes     `structs:"resource"`
-	Security SecurityCtx      `structs:"security"`
-	Mount    ContainerMount   `structs:"mount"`
+	Basic     ContainerBasic     `structs:"basic"`
+	Command   ContainerCommand   `structs:"command"`
+	Service   ContainerService   `structs:"service"`
+	Envs      ContainerEnvs      `structs:"envs"`
+	Healthz   ContainerHealthz   `structs:"healthz"`
+	LifeCycle ContainerLifeCycle `structs:"lifecycle"`
+	Resource  ContainerRes       `structs:"resource"`
+	Security  SecurityCtx        `structs:"security"`
+	Mount     ContainerMount     `structs:"mount"`
 }
 
 // ContainerBasic 容器基础信息
@@ -71,6 +72,22 @@ type EnvVar struct {
 type ContainerHealthz struct {
 	ReadinessProbe Probe `structs:"readinessProbe"`
 	LivenessProbe  Probe `structs:"livenessProbe"`
+}
+
+// ContainerLifeCycle 容器生命周期钩子（仅标准容器支持，初始容器不支持）
+type ContainerLifeCycle struct {
+	PostStart LifeCycleHandler `structs:"postStart"`
+	PreStop   LifeCycleHandler `structs:"preStop"`
+}
+
+// LifeCycleHandler 生命周期钩子执行器
+// 参考 https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/
+type LifeCycleHandler struct {
+	Enabled bool     `structs:"enabled"` // 是否启用
+	Type    string   `structs:"type"`    // exec / httpGet
+	Path    string   `structs:"path"`
+	Port    string   `structs:"port"` // 端口号（1-65535）或符合 DNS_LABEL 规范的端口名称
+	Command []string `structs:"command"`
 }
 
 // Probe 探针

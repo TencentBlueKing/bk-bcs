@@ -364,6 +364,14 @@
   en: Source
 - msgID: 健康检查
   en: Healthz
+- msgID: 生命周期
+  en: LifeCycle
+- msgID: 启动后
+  en: PostStart
+- msgID: 停止前
+  en: PreStop
+- msgID: 执行类型
+  en: Handler Type
 - msgID: 就绪探针
   en: ReadinessProbe
 - msgID: 存活探针
