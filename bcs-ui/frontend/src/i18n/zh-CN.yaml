@@ -2952,6 +2952,10 @@ googleCloud:
         每个节点池最多支持1000个节点, 每个节点最多支持256个Pod
 importTencentCloud:
   title: 导入公有云集群 - 腾讯云
+alicloud:
+  managedDesc: 控制面由阿里云 ACK 管理和维护。
+importAlicloud:
+  title: 导入公有云集群 - 阿里云
 importGoogleCloud:
   title: 导入公有云集群 - 谷歌云
   tips:
@@ -3110,6 +3114,9 @@ regions:
   us: 美国
   other: 其他
 publicCloud:
+  alicloud:
+    title: 阿里云
+    desc: 阿里云容器服务 Kubernetes 版（ACK）提供 Kubernetes 集群管理服务。
   tencent:
     title: 腾讯云
     desc: >-
@@ -3359,6 +3366,7 @@ tkeCa:
       yunti: 云梯资源池(平台提供)
       self: 自建资源池
 provider:
+  alicloud: 阿里云
   tencentyun: 腾讯自研云
   huaweiyun: 华为云
   yamaxunyun: 亚马逊云

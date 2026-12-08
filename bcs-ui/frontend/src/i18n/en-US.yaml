@@ -3666,6 +3666,10 @@ googleCloud:
       supported
 importTencentCloud:
   title: Import a public cloud cluster - Tencent Cloud
+alicloud:
+  managedDesc: The control plane is managed and maintained by Alibaba Cloud ACK.
+importAlicloud:
+  title: Import a public cloud cluster - Alibaba Cloud
 importGoogleCloud:
   title: Import a public cloud cluster - Google Cloud
   label:
@@ -3803,6 +3807,9 @@ importAmazonCloud:
     regions: Regions
     other: Other
 publicCloud:
+  alicloud:
+    title: Alibaba Cloud
+    desc: Alibaba Cloud Container Service for Kubernetes (ACK) provides Kubernetes cluster management.
   tencent:
     title: Tencent Cloud
     desc: >-
@@ -4213,6 +4220,7 @@ tkeCa:
       about the system disk and data disk. At least one data disk of 100GB or
       more is required.
 provider:
+  alicloud: Alibaba Cloud
   tencentyun: TencentCloud
   huaweiyun: HuaweiCloud
   yamaxunyun: AwsCloud

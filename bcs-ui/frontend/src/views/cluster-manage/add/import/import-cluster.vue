@@ -36,7 +36,7 @@
               type="textarea">
             </bcs-input>
           </BkFormItem>
-          <template v-if="importClusterInfo.importType === 'provider'">
+          <template v-if="isProviderImport">
             <!-- <BkFormItem
               :label="$t('cluster.create.label.provider')"
               property="provider"
@@ -100,7 +100,8 @@
                 </span>
               </div>
             </BkFormItem>
-            <BkFormItem :label="$t('cluster.create.label.region')" property="region" error-display-type="normal" required>
+            <BkFormItem
+              :label="$t('cluster.create.label.region')" property="region" error-display-type="normal" required>
               <bcs-select
                 :loading="regionLoading"
                 class="w640"
@@ -180,7 +181,7 @@
               theme="primary"
               class="mr-[5px]"
               :loading="testLoading"
-              :disabled="importClusterInfo.importType === 'provider'
+              :disabled="isProviderImport
                 ? !importClusterInfo.cloudID
                 : !importClusterInfo.yaml"
               @click="handleTest">{{$t('cluster.create.button.textKubeConfig')}}</bk-button>
@@ -236,7 +237,14 @@ export default defineComponent({
     },
   },
   setup(props) {
-    const provider = props.importType === 'kubeconfig' ? 'bluekingCloud' : 'tencentPublicCloud';
+    const isAlicloud = props.importType === 'alicloud';
+    const isProviderImport = props.importType !== 'kubeconfig';
+    const providerMap: Record<string, CloudID> = {
+      kubeconfig: 'bluekingCloud',
+      provider: 'tencentPublicCloud',
+      alicloud: 'alicloud',
+    };
+    const provider = providerMap[props.importType] || 'bluekingCloud';
 
     const importClusterInfo = ref({
       importType: props.importType,
@@ -305,6 +313,9 @@ export default defineComponent({
     const title = computed(() => {
       if (props.importType === 'kubeconfig') {
         return $i18n.t('cluster.create.label.title');
+      }
+      if (isAlicloud) {
+        return $i18n.t('importAlicloud.title');
       }
       return $i18n.t('importTencentCloud.title');
     });
@@ -492,18 +503,19 @@ export default defineComponent({
       }
     };
     const handleGotoCloudToken = () => {
-      const data = $router.resolve({ name: 'tencentCloud' });
+      const data = $router.resolve({ name: isAlicloud ? 'alicloud' : 'tencentCloud' });
       window.open(data.href, '_blank');
     };
 
     const { labelWidth, initFormLabelWidth } = useFormLabel();
     onMounted(() => {
       initFormLabelWidth(importFormRef.value);
-      if (props.importType === 'provider') {
+      if (isProviderImport) {
         handleGetCloudAccounts();
       }
     });
     return {
+      isProviderImport,
       regionLoading,
       // templateLoading,
       user,
