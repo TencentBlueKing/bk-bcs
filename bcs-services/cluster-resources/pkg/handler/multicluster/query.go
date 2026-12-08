@@ -724,11 +724,83 @@ func buildList(ctx context.Context, resources []*storage.Resource) map[string]in
 		// 过滤掉不支持uid的资源
 		if uidStr, ok := uid.(string); ok {
 			manifestExt[uidStr] = ext
-			manifestItems = append(manifestItems, pruneFunc(item.Data))
+			manifestItems = append(manifestItems, pruneResource(kind, item.Data, pruneFunc))
 		}
 	}
 	manifest["items"] = manifestItems
 	return map[string]interface{}{"manifest": manifest, "manifestExt": manifestExt}
+}
+
+// containerSpecPath 容器信息所在字段路径
+type containerSpecPath struct {
+	Containers     string
+	InitContainers string
+}
+
+// containerSpecPaths 各资源类型容器信息的字段路径
+var containerSpecPaths = map[string]containerSpecPath{
+	constants.Po: {
+		Containers:     "spec.containers",
+		InitContainers: "spec.initContainers",
+	},
+	constants.Deploy: {
+		Containers:     "spec.template.spec.containers",
+		InitContainers: "spec.template.spec.initContainers",
+	},
+}
+
+// pruneResource 裁剪资源数据，Pod/Deployment 额外补充容器数据
+func pruneResource(kind string, data map[string]interface{},
+	pruneFunc func(manifest map[string]interface{}) map[string]interface{}) map[string]interface{} {
+	manifest := pruneFunc(data)
+	attachContainerInfo(kind, data, manifest)
+	return manifest
+}
+
+// attachContainerInfo 为 Pod/Deployment 补充容器数据
+func attachContainerInfo(kind string, data, manifest map[string]interface{}) {
+	paths, ok := containerSpecPaths[kind]
+	if !ok {
+		return
+	}
+	metadata := getOrInitManifestMap(manifest, "metadata")
+	metadata["ownerReferences"] = mapx.GetList(data, "metadata.ownerReferences")
+	spec := getOrInitManifestMap(manifest, "spec")
+	spec["containers"] = simplifyContainers(mapx.GetList(data, paths.Containers))
+	spec["initContainers"] = simplifyContainers(mapx.GetList(data, paths.InitContainers))
+	// Pod 独有内容
+	if kind == constants.Po {
+		podIP, _ := mapx.GetItems(data, "status.podIP")
+		status := getOrInitManifestMap(manifest, "status")
+		status["podIP"] = podIP
+		status["containerStatuses"] = mapx.GetList(data, "status.containerStatuses")
+	}
+}
+
+// getOrInitManifestMap 获取manifest中的map字段，不存在时初始化
+func getOrInitManifestMap(manifest map[string]interface{}, key string) map[string]interface{} {
+	if m, ok := manifest[key].(map[string]interface{}); ok && m != nil {
+		return m
+	}
+	m := map[string]interface{}{}
+	manifest[key] = m
+	return m
+}
+
+// simplifyContainers 提取容器名称与镜像
+func simplifyContainers(containers []interface{}) []interface{} {
+	result := make([]interface{}, 0, len(containers))
+	for _, item := range containers {
+		container, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		result = append(result, map[string]interface{}{
+			"name":  mapx.GetStr(container, "name"),
+			"image": mapx.GetStr(container, "image"),
+		})
+	}
+	return result
 }
 
 // checkMultiClusterAccess 检查多集群共享集群中的资源访问权限
@@ -744,7 +816,7 @@ func checkMultiClusterAccess(ctx context.Context, kind string, clusters []*clust
 	newClusters := []*clusterRes.ClusterNamespaces{}
 	projInfo, err := project.FromContext(ctx)
 	if err != nil {
-		return nil, "", errorx.New(errcode.General, i18n.GetMsg(ctx, "由 Context 获取项目信息失败"))
+		return nil, "", errorx.New(errcode.General, "%s", i18n.GetMsg(ctx, "由 Context 获取项目信息失败"))
 	}
 
 	// 共享集群过滤
@@ -935,7 +1007,7 @@ func checkMultiOnlyClusterAccess(ctx context.Context, kind string, clusters []st
 	newClusters := []string{}
 	projInfo, err := project.FromContext(ctx)
 	if err != nil {
-		return nil, "", errorx.New(errcode.General, i18n.GetMsg(ctx, "由 Context 获取项目信息失败"))
+		return nil, "", errorx.New(errcode.General, "%s", i18n.GetMsg(ctx, "由 Context 获取项目信息失败"))
 	}
 
 	// 共享集群过滤

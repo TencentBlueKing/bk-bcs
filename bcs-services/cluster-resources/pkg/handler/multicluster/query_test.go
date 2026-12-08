@@ -18,6 +18,8 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/Tencent/bk-bcs/bcs-services/cluster-resources/pkg/config"
+	resCsts "github.com/Tencent/bk-bcs/bcs-services/cluster-resources/pkg/resource/constants"
+	"github.com/Tencent/bk-bcs/bcs-services/cluster-resources/pkg/resource/formatter"
 	clusterresources "github.com/Tencent/bk-bcs/bcs-services/cluster-resources/proto/cluster-resources"
 )
 
@@ -47,4 +49,91 @@ func TestInBlacklist(t *testing.T) {
 	// same projectCode, empty clusterID
 	assert.True(t, !inBlackList("c", []*clusterresources.ClusterNamespaces{{ClusterID: "xxx"}}),
 		"InBlacklist failed")
+}
+
+func TestPruneResourceWithContainerInfo(t *testing.T) {
+	podData := map[string]interface{}{
+		"apiVersion": "v1",
+		"kind":       resCsts.Po,
+		"metadata": map[string]interface{}{
+			"name":      "test-pod",
+			"namespace": "default",
+			"uid":       "xxx-uid",
+			"ownerReferences": []interface{}{
+				map[string]interface{}{"kind": "ReplicaSet", "name": "test-rs"},
+			},
+		},
+		"spec": map[string]interface{}{
+			"nodeName": "node-1",
+			"containers": []interface{}{
+				map[string]interface{}{"name": "aaa", "image": "xxx", "command": []interface{}{"sleep"}},
+			},
+			"initContainers": []interface{}{
+				map[string]interface{}{"name": "bbb", "image": "yyy"},
+			},
+		},
+		"status": map[string]interface{}{
+			"hostIP": "127.0.0.1",
+			"podIP":  "127.0.0.2",
+			"containerStatuses": []interface{}{
+				map[string]interface{}{"name": "aaa", "ready": true},
+			},
+		},
+	}
+	podManifest := pruneResource(resCsts.Po, podData, formatter.PrunePod)
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{"kind": "ReplicaSet", "name": "test-rs"},
+	}, podManifest["metadata"].(map[string]interface{})["ownerReferences"])
+	spec, ok := podManifest["spec"].(map[string]interface{})
+	assert.True(t, ok)
+	assert.Equal(t, "node-1", spec["nodeName"])
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{"name": "aaa", "image": "xxx"},
+	}, spec["containers"])
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{"name": "bbb", "image": "yyy"},
+	}, spec["initContainers"])
+	status := podManifest["status"].(map[string]interface{})
+	assert.Equal(t, "127.0.0.1", status["hostIP"])
+	assert.Equal(t, "127.0.0.2", status["podIP"])
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{"name": "aaa", "ready": true},
+	}, status["containerStatuses"])
+
+	deployData := map[string]interface{}{
+		"apiVersion": "apps/v1",
+		"kind":       resCsts.Deploy,
+		"metadata":   map[string]interface{}{"name": "test-deploy"},
+		"spec": map[string]interface{}{
+			"replicas": 1,
+			"template": map[string]interface{}{
+				"spec": map[string]interface{}{
+					"containers": []interface{}{
+						map[string]interface{}{"name": "aaa", "image": "xxx"},
+					},
+					"initContainers": []interface{}{
+						map[string]interface{}{"name": "bbb", "image": "yyy"},
+					},
+				},
+			},
+		},
+	}
+	deployManifest := pruneResource(resCsts.Deploy, deployData, formatter.PruneDeploy)
+	deploySpec := deployManifest["spec"].(map[string]interface{})
+	assert.Equal(t, 1, deploySpec["replicas"])
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{"name": "aaa", "image": "xxx"},
+	}, deploySpec["containers"])
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{"name": "bbb", "image": "yyy"},
+	}, deploySpec["initContainers"])
+	assert.Equal(t, []interface{}{},
+		deployManifest["metadata"].(map[string]interface{})["ownerReferences"])
+
+	// 其他资源类型不补充容器数据
+	cmManifest := pruneResource(resCsts.CM, map[string]interface{}{}, func(manifest map[string]interface{}) map[string]interface{} {
+		return map[string]interface{}{"kind": resCsts.CM}
+	})
+	_, ok = cmManifest["spec"]
+	assert.False(t, ok)
 }
