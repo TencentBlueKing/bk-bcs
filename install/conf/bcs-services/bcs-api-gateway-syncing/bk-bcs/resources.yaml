@@ -12186,7 +12186,7 @@ paths:
           $ref: '#/components/responses/BCSResponse'
       description: 查询集群事件
       tags:
-        - Cluster
+        - ClusterResources
       x-bk-apigateway-resource:
         isPublic: false
         allowApplyPermission: false

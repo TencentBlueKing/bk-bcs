@@ -26,6 +26,7 @@ deploy_template
 disable_nodegroup_autoscale
 drain_node
 enable_nodegroup_autoscale
+fetch_multi_cluster_resource
 get_activity_logs
 get_addons_detail
 get_chart_detail
@@ -37,9 +38,11 @@ get_cloud_regions
 get_cluster_detail
 get_cluster_shared_projects
 get_events
+get_events_by_post
 get_namespace
 get_node_info
 get_nodegroup
+get_po
 get_project
 get_project_business
 get_release_detail
@@ -77,6 +80,7 @@ list_nodegroup
 list_nodes_in_cluster
 list_nodes_in_group
 list_nodes_in_group_v2
+list_po
 list_project_clusters
 list_projects
 list_releases

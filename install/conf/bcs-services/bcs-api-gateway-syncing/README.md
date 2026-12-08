@@ -9,6 +9,10 @@
 | `/data/bk-bcs/` | `bk-bcs`（默认） | 新网关，按资源区分用户态与应用态；新接口只加到这里 |
 | `/data/bcs-api-gateway/` | `bcs-api-gateway` | 旧网关，资源冻结（只减不增），只有社区版 1.31 同步，1.32 移除 |
 
+旧网关冻结的例外：为兼容仍走旧网关的调用方，把 `bk-bcs` 中调用方需要的 cluster-resources 用户态接口同步补到了旧网关 —— `get_events_by_post`（POST 查集群事件）、`list_po`、`get_po`、`fetch_multi_cluster_resource`，逐个与 `bk-bcs` 同名资源的对外路径、后端路径、tag 保持一致（用户态、不公开、不可申请）。除这几个资源外旧网关不再新增资源。
+
+事件与多集群资源接口的 tag 两个网关统一为 `ClusterResources`：`get_events` / `get_events_by_post` 从 `Cluster` 改为 `ClusterResources`（旧网关因此新增 `ClusterResources` 分组，目前含上述 5 个资源），两个网关共享资源的 tag 保持一致（测试 `test_shared_resources_keep_legacy_tags` 校验）。
+
 ## 环境变量依赖
 
 

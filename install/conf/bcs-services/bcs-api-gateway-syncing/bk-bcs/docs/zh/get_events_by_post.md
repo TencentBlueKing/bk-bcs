@@ -23,3 +23,31 @@
 curl -X POST 'http://bkapi.example.com/api/bk-bcs/prod/clusterresources/api/v1/projects/{projectCode}/clusters/{clusterID}/events' \
   -H 'X-Bkapi-Authorization: {"bk_app_code": "xxx", "bk_app_secret": "***", "bk_ticket": "***"}'
 ```
+
+### 响应示例
+
+```json
+{
+    "result": true,
+    "code": 0,
+    "message": "success",
+    "data": [
+        {
+            "env": "k8s",
+            "kind": "Pod",
+            "level": "Warning",
+            "component": "kubelet",
+            "type": "BackOff",
+            "describe": "Back-off restarting failed container",
+            "clusterId": "BCS-K8S-00000",
+            "eventTime": "2026-01-01T00:00:00Z",
+            "extraInfo": {
+                "name": "nginx-7d9c6b5f4-abcde",
+                "namespace": "default",
+                "kind": "Pod"
+            }
+        }
+    ],
+    "total": 1
+}
+```
