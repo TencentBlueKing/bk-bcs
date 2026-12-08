@@ -34,6 +34,9 @@ const (
 	defaultLimitMemory   = "128Mi"
 	defaultRequestCPU    = "200m"
 	defaultRequestMemory = "64Mi"
+
+	// defaultFileSizeLimitMB 文件上传下载默认大小上限, 单位 MB
+	defaultFileSizeLimitMB = 30
 )
 
 // ResSpec 资源类型
@@ -56,6 +59,7 @@ type WebConsoleConf struct {
 	KubectldImage       string                  `yaml:"kubectld_image"`     // 镜像路径
 	KubectldTags        []string                `yaml:"kubectld_tags"`      // 镜像tags
 	KubectldResources   *ResourceConf           `yaml:"kubectld_resources"` // kubectld资源限制
+	FileSizeLimitMB     int                     `yaml:"file_size_limit_mb"` // 文件上传下载大小上限, 单位 MB
 	KubectldTagPatterns []*Version              `yaml:"-"`                  // 镜像解析后的版本
 	Resources           v1.ResourceRequirements `yaml:"-"`
 }
@@ -83,6 +87,7 @@ func (c *WebConsoleConf) Init() error {
 		Limits:   &ResSpec{CPU: defaultLimitCPU, Memory: defaultLimitMemory},
 		Requests: &ResSpec{CPU: defaultRequestCPU, Memory: defaultRequestMemory},
 	}
+	c.FileSizeLimitMB = defaultFileSizeLimitMB
 	c.Resources = v1.ResourceRequirements{
 		Limits: v1.ResourceList{
 			v1.ResourceCPU:    resource.Quantity{},
@@ -134,6 +139,14 @@ func (c *WebConsoleConf) parseRes() error {
 	}
 	c.Resources.Requests[v1.ResourceMemory] = requestMemory
 
+	return nil
+}
+
+// ValidateFileSizeLimit 校验文件大小上限
+func (c *WebConsoleConf) ValidateFileSizeLimit() error {
+	if c.FileSizeLimitMB <= 0 {
+		return errors.Errorf("file_size_limit_mb must > 0, got %d", c.FileSizeLimitMB)
+	}
 	return nil
 }
 

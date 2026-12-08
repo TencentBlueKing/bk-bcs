@@ -17,7 +17,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	"github.com/gin-gonic/gin"
+	"github.com/go-redis/redis/v8"
 	"github.com/golang-jwt/jwt/v4"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
@@ -33,6 +35,9 @@ import (
 var (
 	// UnauthorizedError xxx
 	UnauthorizedError = errors.New("用户未登入") // nolint
+
+	// errSessionInvalid websocket session 不存在或已过期, 客户端需要重新获取 session
+	errSessionInvalid = errors.New("session invalid")
 )
 
 // RequestIdGenerator xxx
@@ -73,35 +78,70 @@ func (c *AuthContext) BKAppCode() string {
 	return ""
 }
 
+// initAuthContext 初始化请求的鉴权上下文, 并注入 request id 与泳道信息
+func initAuthContext(c *gin.Context) *AuthContext {
+	authCtx := &AuthContext{
+		RequestId: RequestIdGenerator(c.Request),
+		StartTime: time.Now(),
+	}
+	c.Set("auth_context", authCtx)
+
+	// 新增泳道特性
+	ctx := types.WithLaneIdCtx(c.Request.Context(), c.Request.Header)
+	c.Request = c.Request.WithContext(components.WithRequestIDValue(ctx, authCtx.RequestId))
+
+	return authCtx
+}
+
+// abortUnauthorized 返回 401
+func abortUnauthorized(c *gin.Context, authCtx *AuthContext) {
+	// 统一翻译格式解决冲突问题
+	err := UnauthorizedError
+	c.AbortWithStatusJSON(http.StatusUnauthorized, types.APIResponse{
+		Code:      types.ApiErrorCode,
+		Message:   i18n.T(c, "%s", err),
+		RequestID: authCtx.RequestId,
+	})
+}
+
 // WebAuthRequired Web类型, 不需要鉴权
 func WebAuthRequired() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		authCtx := &AuthContext{
-			RequestId: RequestIdGenerator(c.Request),
-			StartTime: time.Now(),
-		}
-		c.Set("auth_context", authCtx)
-
-		// 新增泳道特性
-		ctx := types.WithLaneIdCtx(c.Request.Context(), c.Request.Header)
-		c.Request = c.Request.WithContext(components.WithRequestIDValue(ctx, authCtx.RequestId))
-
+		initAuthContext(c)
 		c.Next()
+	}
+}
+
+// WebSocketSessionRequired 仅凭路径中 websocket 作用域的 session 鉴权, 不依赖用户登入态
+func WebSocketSessionRequired() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		authCtx := initAuthContext(c)
+
+		err := initContextWithWebSocketSession(c, authCtx)
+		switch {
+		case err == nil:
+			c.Next()
+		case errors.Is(err, errSessionInvalid):
+			c.AbortWithStatusJSON(http.StatusUnauthorized, types.APIResponse{
+				Code:      types.ApiErrorCode,
+				Message:   i18n.T(c, "session_id不合法或已经过期"),
+				RequestID: authCtx.RequestId,
+			})
+		default:
+			blog.Errorf("get websocket session failed, request_id=%s, err=%s", authCtx.RequestId, err.Error())
+			c.AbortWithStatusJSON(http.StatusInternalServerError, types.APIResponse{
+				Code:      types.ApiErrorCode,
+				Message:   i18n.T(c, "获取pod信息失败"),
+				RequestID: authCtx.RequestId,
+			})
+		}
 	}
 }
 
 // APIAuthRequired API类型, 兼容多种鉴权模式
 func APIAuthRequired() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		authCtx := &AuthContext{
-			RequestId: RequestIdGenerator(c.Request),
-			StartTime: time.Now(),
-		}
-		c.Set("auth_context", authCtx)
-
-		// 新增泳道特性
-		ctx := types.WithLaneIdCtx(c.Request.Context(), c.Request.Header)
-		c.Request = c.Request.WithContext(components.WithRequestIDValue(ctx, authCtx.RequestId))
+		authCtx := initAuthContext(c)
 
 		if c.Request.Method == http.MethodOptions {
 			c.Next()
@@ -118,13 +158,7 @@ func APIAuthRequired() gin.HandlerFunc {
 		case initContextWithPortalSession(c, authCtx):
 		case initContextWithBCSJwt(c, authCtx):
 		default:
-			// 统一翻译格式解决冲突问题
-			err := UnauthorizedError
-			c.AbortWithStatusJSON(http.StatusUnauthorized, types.APIResponse{
-				Code:      types.ApiErrorCode,
-				Message:   i18n.T(c, "%s", err),
-				RequestID: authCtx.RequestId,
-			})
+			abortUnauthorized(c, authCtx)
 			return
 		}
 
@@ -208,6 +242,30 @@ func initContextWithPortalSession(c *gin.Context, authCtx *AuthContext) bool {
 	authCtx.BindSession = podCtx
 
 	return true
+}
+
+func initContextWithWebSocketSession(c *gin.Context, authCtx *AuthContext) error {
+	sessionId := c.Param("sessionId")
+	if sessionId == "" {
+		return errSessionInvalid
+	}
+
+	podCtx, err := sessions.NewStore().WebSocketScope().Get(c.Request.Context(), sessionId)
+	if errors.Is(err, redis.Nil) || errors.Is(err, sessions.ErrSessionExpired) {
+		return errSessionInvalid
+	}
+	if err != nil {
+		return errors.Wrap(err, "get websocket session")
+	}
+	podCtx.SessionId = sessionId
+
+	authCtx.BindSession = podCtx
+	authCtx.Username = podCtx.Username
+	authCtx.ProjectId = podCtx.ProjectId
+	authCtx.ProjectCode = podCtx.ProjectCode
+	authCtx.ClusterId = podCtx.ClusterId
+
+	return nil
 }
 
 // MustGetAuthContext 查询鉴权信息

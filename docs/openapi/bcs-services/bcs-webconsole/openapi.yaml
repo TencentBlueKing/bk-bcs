@@ -355,7 +355,7 @@ paths:
                   le_console_types.APIResponse"
   "/api/sessions/{sessionId}/download/":
     get:
-      description: 通过 session 从容器内指定路径下载文件，返回文件流
+      description: 通过 websocket session 从容器内指定路径下载文件，返回文件流，仅凭 session 鉴权，不依赖用户登入态
       tags:
         - FileTransfer
       summary: 从容器下载文件
@@ -387,9 +387,24 @@ paths:
               schema:
                 $ref: "#/components/schemas/github_com_Tencent_bk-bcs_bcs-services_bcs-webconso\
                   le_console_types.APIResponse"
+        "401":
+          description: session 不存在或已过期
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/github_com_Tencent_bk-bcs_bcs-services_bcs-webconso\
+                  le_console_types.APIResponse"
+        "500":
+          description: session 读取失败（如 Redis 不可用）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/github_com_Tencent_bk-bcs_bcs-services_bcs-webconso\
+                  le_console_types.APIResponse"
   "/api/sessions/{sessionId}/download/check/":
     get:
-      description: 在正式下载前检查容器内文件是否存在、是否为目录、是否超过大小限制（30MB）
+      description: 在正式下载前检查容器内文件是否存在、是否为目录、是否超过大小限制（webconsole.file_size_limit_mb，默认
+        30MB），仅凭 websocket session 鉴权
       tags:
         - FileTransfer
       summary: 下载文件预检查
@@ -421,9 +436,24 @@ paths:
               schema:
                 $ref: "#/components/schemas/github_com_Tencent_bk-bcs_bcs-services_bcs-webconso\
                   le_console_types.APIResponse"
+        "401":
+          description: session 不存在或已过期
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/github_com_Tencent_bk-bcs_bcs-services_bcs-webconso\
+                  le_console_types.APIResponse"
+        "500":
+          description: session 读取失败（如 Redis 不可用）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/github_com_Tencent_bk-bcs_bcs-services_bcs-webconso\
+                  le_console_types.APIResponse"
   "/api/sessions/{sessionId}/upload/":
     post:
-      description: 通过 session 将文件上传到容器内指定路径（multipart/form-data）
+      description: 通过 websocket session 将文件上传到容器内指定路径（multipart/form-data），仅凭 session
+        鉴权，不依赖用户登入态
       tags:
         - FileTransfer
       summary: 上传文件到容器
@@ -461,6 +491,20 @@ paths:
                   le_console_types.APIResponse"
         "400":
           description: 参数错误或上传失败
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/github_com_Tencent_bk-bcs_bcs-services_bcs-webconso\
+                  le_console_types.APIResponse"
+        "401":
+          description: session 不存在或已过期
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/github_com_Tencent_bk-bcs_bcs-services_bcs-webconso\
+                  le_console_types.APIResponse"
+        "500":
+          description: session 读取失败（如 Redis 不可用）
           content:
             application/json:
               schema:

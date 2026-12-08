@@ -101,7 +101,7 @@
                         <div class="upload-panel-input">
                             <bk-input :clearable="true" v-model="uploadPath" :placeholder="$t('message.uploadPath')"></bk-input>
                         </div>
-                        <bk-upload :key="key" :tip="$t('message.uploadLimit')" name="file" :size="30" :form-data-attributes="uploadData" @on-success="uploadSuccess" @on-progress="uploadProgress" @on-done="uploadDone" @on-error="uploadError"
+                        <bk-upload :key="key" :tip="$t('message.uploadLimit')" name="file" :size="{{ .file_size_limit }}" :form-data-attributes="uploadData" @on-success="uploadSuccess" @on-progress="uploadProgress" @on-done="uploadDone" @on-error="uploadError"
                             :url="'{{ .settings.SITE_STATIC_URL }}/api/sessions/' + sessionID + '/upload/'">
                         </bk-upload>
                     </div>
@@ -158,7 +158,7 @@
                         message: {
                             upload: 'Upload',
                             uploadPath: 'Please enter the upload path first',
-                            uploadLimit: 'File limit is less than 30Mb, and folder upload is not supported.',
+                            uploadLimit: 'File limit is less than {{ .file_size_limit }}Mb, and folder upload is not supported.',
                             download: 'Download',
                             downloadPath: 'Please enter the download path first. Folder download is not supported.',
                             shell: 'Switch the shell type?',
@@ -176,7 +176,7 @@
                         message: {
                             upload: '上传',
                             uploadPath: '请先输入上传路径',
-                            uploadLimit: '文件限制小于30Mb, 暂不支持文件夹上传',
+                            uploadLimit: '文件限制小于{{ .file_size_limit }}Mb, 暂不支持文件夹上传',
                             download: '下载',
                             downloadPath: '请先输入下载路径,暂不支持文件夹下载',
                             shell: '是否切换shell类型?',

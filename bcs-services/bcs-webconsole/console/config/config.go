@@ -217,6 +217,10 @@ func (c *Configurations) ReadFrom(content []byte) error {
 		return err
 	}
 
+	if err := c.WebConsole.ValidateFileSizeLimit(); err != nil {
+		return err
+	}
+
 	if err := c.BCS.InitJWTPubKey(); err != nil {
 		return err
 	}

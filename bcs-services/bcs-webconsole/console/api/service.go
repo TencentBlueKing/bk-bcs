@@ -42,8 +42,6 @@ import (
 const (
 	// FileSizeUnitMb xxx
 	FileSizeUnitMb = 1024 * 1024
-	// FileSizeLimits xxx
-	FileSizeLimits = 30
 )
 
 type service struct {
@@ -56,7 +54,16 @@ func NewRouteRegistrar(opts *route.Options) route.Registrar {
 }
 
 // RegisterRoute xxx
-func (s service) RegisterRoute(router gin.IRoutes) {
+func (s service) RegisterRoute(router gin.IRouter) {
+	// 文件上传下载, 仅凭 websocket session 鉴权
+	// 网关对 /api/sessions/ 前缀免登录放行, 该前缀下新增的接口必须同样挂载 WebSocketSessionRequired
+	// 必须在 router.Use 之前创建分组, 否则会继承下方的 APIAuthRequired
+	file := router.Group("", route.WebSocketSessionRequired(), tracing.FileTransferMiddleware())
+	file.POST("/api/sessions/:sessionId/upload/", metrics.RequestCollect("Upload"), s.UploadHandler)
+	file.GET("/api/sessions/:sessionId/download/", metrics.RequestCollect("Download"), s.DownloadHandler)
+	file.GET("/api/sessions/:sessionId/download/check/", metrics.RequestCollect("CheckDownload"),
+		s.CheckDownloadHandler)
+
 	api := router.Use(route.APIAuthRequired(), route.TenantCheck(), gintrace.Middleware(tracing.ServiceName))
 
 	// 用户登入态鉴权, session鉴权
@@ -76,11 +83,6 @@ func (s service) RegisterRoute(router gin.IRoutes) {
 
 	// websocket协议, session鉴权
 	api.GET("/ws/sessions/:sessionId/", metrics.RequestCollect("BCSWebSocket"), s.BCSWebSocketHandler)
-
-	// 文件上传下载
-	api.POST("/api/sessions/:sessionId/upload/", metrics.RequestCollect("Upload"), s.UploadHandler)
-	api.GET("/api/sessions/:sessionId/download/", metrics.RequestCollect("Download"), s.DownloadHandler)
-	api.GET("/api/sessions/:sessionId/download/check/", metrics.RequestCollect("CheckDownload"), s.CheckDownloadHandler)
 
 	// 用户命令延时统计api
 	api.PUT("/api/command/delay/:username", metrics.RequestCollect("SetUserDelaySwitch"),
