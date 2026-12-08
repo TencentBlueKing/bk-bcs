@@ -13,14 +13,15 @@
 package route
 
 import (
+	"crypto/rsa"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
+	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
-	"github.com/golang-jwt/jwt/v4"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
 
@@ -53,28 +54,26 @@ func RequestIdGenerator(r *http.Request) string {
 
 // AuthContext :
 type AuthContext struct {
-	RequestId   string            `json:"request_id"`
-	StartTime   time.Time         `json:"start_time"`
-	Operator    string            `json:"operator"`
-	Username    string            `json:"username"`
-	ProjectId   string            `json:"project_id"`
-	ProjectCode string            `json:"project_code"`
-	ClusterId   string            `json:"cluster_id"`
-	TenantId    string            `json:"tenant_id"`
-	BindEnv     *EnvToken         `json:"bind_env"`
-	BindBCS     *UserClaimsInfo   `json:"bind_bcs"`
-	BindCluster *bcs.Cluster      `json:"bind_cluster"`
-	BindProject *bcs.Project      `json:"bind_project"`
-	BindSession *types.PodContext `json:"bind_session"`
+	RequestId   string               `json:"request_id"`
+	StartTime   time.Time            `json:"start_time"`
+	Operator    string               `json:"operator"`
+	Username    string               `json:"username"`
+	ProjectId   string               `json:"project_id"`
+	ProjectCode string               `json:"project_code"`
+	ClusterId   string               `json:"cluster_id"`
+	TenantId    string               `json:"tenant_id"`
+	BindEnv     *EnvToken            `json:"bind_env"`
+	BindBCS     *middleauth.AuthUser `json:"bind_bcs"`
+	BindCluster *bcs.Cluster         `json:"bind_cluster"`
+	BindProject *bcs.Project         `json:"bind_project"`
+	BindSession *types.PodContext    `json:"bind_session"`
 }
 
-// BKAppCode 返回验证的 AppCode, 兼容bcs网关和蓝鲸网关
+// BKAppCode 返回 BCS 网关 JWT 认证的应用
 func (c *AuthContext) BKAppCode() string {
-	// BCS网关
-	if c.BindBCS != nil && c.BindBCS.BKAppCode != "" {
-		return c.BindBCS.BKAppCode
+	if c.BindBCS != nil {
+		return c.BindBCS.ClientName
 	}
-
 	return ""
 }
 
@@ -102,6 +101,29 @@ func abortUnauthorized(c *gin.Context, authCtx *AuthContext) {
 		Message:   i18n.T(c, "%s", err),
 		RequestID: authCtx.RequestId,
 	})
+}
+
+// IsSystem 是否 bk-bcs 网关应用态请求
+func (c *AuthContext) IsSystem() bool {
+	return c.BindBCS != nil && c.BindBCS.IsSystem()
+}
+
+// IsBKBCSUser 是否 bk-bcs 网关用户态请求
+func (c *AuthContext) IsBKBCSUser() bool {
+	return c.BindBCS != nil && c.BindBCS.FromBKBCSGateway() && !c.BindBCS.IsSystem()
+}
+
+// FromBKBCSGateway 是否 bk-bcs 网关请求
+func (c *AuthContext) FromBKBCSGateway() bool {
+	return c.IsSystem() || c.IsBKBCSUser()
+}
+
+// authUser 鉴权用户, 非 BCS JWT 认证时只有用户名
+func (c *AuthContext) authUser() middleauth.AuthUser {
+	if c.BindBCS != nil {
+		return *c.BindBCS
+	}
+	return middleauth.AuthUser{Username: c.Username}
 }
 
 // WebAuthRequired Web类型, 不需要鉴权
@@ -171,59 +193,22 @@ type EnvToken struct {
 	Username string
 }
 
-// BCSJWTDecode BCS 网关 JWT 解码
-func BCSJWTDecode(jwtToken string) (*UserClaimsInfo, error) {
-	if config.G.BCS.JWTPubKeyObj == nil {
-		return nil, errors.New("jwt public key not set")
-	}
+var bcsAuth = middleauth.NewHTTPAuth(middleauth.NewRSAJWTDecoder(func() *rsa.PublicKey {
+	return config.G.BCS.JWTPubKeyObj
+})).RequireToken()
 
-	token, err := jwt.ParseWithClaims(jwtToken, &UserClaimsInfo{}, func(token *jwt.Token) (interface{}, error) {
-		return config.G.BCS.JWTPubKeyObj, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	if !token.Valid {
-		return nil, errors.New("jwt token not valid")
-	}
-
-	claims, ok := token.Claims.(*UserClaimsInfo)
-	if !ok {
-		return nil, errors.New("jwt token not bcs issuer")
-
-	}
-	return claims, nil
-}
-
-// UserClaimsInfo custom jwt claims
-type UserClaimsInfo struct {
-	SubType      string `json:"sub_type"`
-	UserName     string `json:"username"`
-	BKAppCode    string `json:"bk_app_code"`
-	ClientID     string `json:"client_id"`
-	TenantId     string `json:"tenant_id"`
-	ClientSecret string `json:"client_secret"`
-	// https://tools.ietf.org/html/rfc7519#section-4.1
-	// aud: 接收jwt一方; exp: jwt过期时间; jti: jwt唯一身份认证; IssuedAt: 签发时间; Issuer: jwt签发者
-	*jwt.StandardClaims
-}
-
-// initContextWithBCSJwt BCS APISix JWT 鉴权
+// initContextWithBCSJwt BCS 网关 JWT 认证, 应用态没有用户名
 func initContextWithBCSJwt(c *gin.Context, authCtx *AuthContext) bool {
-	tokenString := c.GetHeader("Authorization")
-	if len(tokenString) == 0 || !strings.HasPrefix(tokenString, "Bearer ") {
-		return false
-	}
-	tokenString = tokenString[7:]
-
-	claims, err := BCSJWTDecode(tokenString)
+	user, err := bcsAuth.Authenticate(c.Request)
 	if err != nil {
+		if !errors.Is(err, middleauth.ErrTokenNotFound) {
+			blog.Warnf("bcs jwt not valid, request_id: %s, err: %s", authCtx.RequestId, err)
+		}
 		return false
 	}
 
-	authCtx.BindBCS = claims
-	authCtx.Username = claims.UserName
+	authCtx.BindBCS = &user
+	authCtx.Username = user.Username
 	return true
 }
 

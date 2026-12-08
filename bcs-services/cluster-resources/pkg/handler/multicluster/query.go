@@ -818,6 +818,10 @@ func checkMultiClusterAccess(ctx context.Context, kind string, clusters []*clust
 		newClusters = append(newClusters, &clusterRes.ClusterNamespaces{ClusterID: v.ClusterID, Namespaces: nss})
 	}
 
+	if ctxkey.IsSystemCaller(ctx) {
+		return newClusters, "", nil
+	}
+
 	// iam 权限过滤，只允许访问有权限的集群和命名空间
 	errGroups := errgroup.Group{}
 	errGroups.SetLimit(10)
@@ -971,6 +975,10 @@ func checkMultiOnlyClusterAccess(ctx context.Context, kind string, clusters []st
 		}
 		// 其他可访问的资源类型
 		newClusters = append(newClusters, v)
+	}
+
+	if ctxkey.IsSystemCaller(ctx) {
+		return newClusters, "", nil
 	}
 
 	// iam 权限过滤，只允许访问有权限的集群

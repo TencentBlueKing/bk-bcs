@@ -55,7 +55,7 @@ func NewTenantWrapper() server.HandlerWrapper {
 			}
 
 			// exempt client
-			if SkipTenantValidation(req, username) {
+			if skipTenantByWhiteList(req, user, username) {
 				return fn(ctx, req, rsp)
 			}
 
@@ -86,6 +86,11 @@ func SkipMethod(req server.Request) bool {
 		}
 	}
 	return false
+}
+
+// skipTenantByWhiteList 租户白名单只对旧网关生效, bk-bcs 网关请求必须校验租户
+func skipTenantByWhiteList(req server.Request, user *bcsJwt.UserClaimsInfo, username string) bool {
+	return user.Gateway != bcsJwt.GatewayBKBCS && SkipTenantValidation(req, username)
 }
 
 // SkipTenantValidation skip tenant validation

@@ -81,7 +81,7 @@ local function conn_and_get(key, conf)
 end
 
 
-local function conn_and_set(key, jwt_token, conf)
+local function conn_and_set(key, jwt_token, conf, ttl)
     local ok, red = pcall(get_redis_client, conf)
     if not ok then
         core.log.error("failed to connect redis:", red)
@@ -89,7 +89,7 @@ local function conn_and_set(key, jwt_token, conf)
     end
 
     -- redis key 过期时间设置为 conf.exp-10 秒，防止 jwt exp 过期问题
-    local exp = conf.exp - 10
+    local exp = ttl or (conf.exp - 10)
     local setok, err = red:set(key, jwt_token, "EX", exp)
     if not setok then
         core.log.error("failed to set jwt_token, err: ", err)
@@ -222,6 +222,30 @@ function _M:get_jwt_from_redis(credential, conf, ctx, key_prefix, create_if_null
         return nil
     end
 
+    return jwt_token
+end
+
+-- get_or_sign_jwt 优先使用 redis 中缓存的 jwt，否则按 userinfo 签发；jwt 有效期不超过 max_exp
+function _M:get_or_sign_jwt(key, userinfo, max_exp, conf)
+    local jwt_token = retry(3, conn_and_get, key, conf)
+    if jwt_token ~= ngx.null then
+        return jwt_token
+    end
+
+    local exp = ngx_time() + conf.exp
+    if max_exp and max_exp < exp then
+        exp = max_exp
+    end
+    local payload = {exp = exp}
+    for k, v in pairs(userinfo) do
+        payload[k] = v
+    end
+    jwt_token = sign_jwt_with_RS256(payload, conf)
+
+    local ttl = exp - ngx_time() - 10
+    if ttl > 0 then
+        retry(3, conn_and_set, key, jwt_token, conf, ttl)
+    end
     return jwt_token
 end
 

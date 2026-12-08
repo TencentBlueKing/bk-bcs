@@ -1,6 +1,6 @@
 ### Description
 
-Apply for a container web console session_id
+Apply for a container web console session_id as the authenticated user
 
 ### Method and Path
 
@@ -21,7 +21,6 @@ Both the app and the user are verified. Personal access tokens are supported.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| operator | string | Yes | Current user; backend identity authentication and cluster permission checks still apply |
 | container_id | string | No | Container ID; provide at least one of this or the combination of namespace, pod_name, and container_name |
 | namespace | string | No | Namespace |
 | pod_name | string | No | Pod name |
@@ -29,7 +28,6 @@ Both the app and the user are verified. Personal access tokens are supported.
 | command | string | No | Custom WebConsole startup command |
 | conn_idle_timeout | integer | No | Idle timeout (minutes); the service default is used when 0 or not set |
 | session_timeout | integer | No | Session validity period (minutes); the service default is used when 0 or not set |
-| viewers | string[] | No | Viewers of the sharing |
 | ws_acquire | boolean | No | Whether to return websocket_url |
 
 ### Request Example
@@ -39,6 +37,13 @@ curl -X POST 'http://bkapi.example.com/api/bk-bcs/prod/v4/webconsole/api/portal/
   -H 'X-Bkapi-Authorization: {"bk_app_code": "xxx", "bk_app_secret": "***", "bk_ticket": "***"}' \
   -H 'Content-Type: application/json' \
   -d '{
-  "operator": ""
+  "container_id": "",
+  "namespace": "",
+  "pod_name": "",
+  "container_name": "",
+  "command": "",
+  "conn_idle_timeout": 0,
+  "session_timeout": 0,
+  "ws_acquire": false
 }'
 ```

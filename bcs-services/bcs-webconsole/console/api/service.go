@@ -77,7 +77,8 @@ func (s service) RegisterRoute(router gin.IRouter) {
 	api.GET("/api/portal/sessions/:sessionId/",
 		metrics.RequestCollect("CreatePortalSession"), s.CreatePortalSession)
 	api.POST("/api/portal/projects/:projectId/clusters/:clusterId/container/",
-		metrics.RequestCollect("CreateContainerPortalSession"), route.CredentialRequired(), s.CreateContainerPortalSession)
+		metrics.RequestCollect("CreateContainerPortalSession"), route.CredentialRequired(),
+		route.AuditHandler(), s.CreateContainerPortalSession)
 	api.POST("/api/portal/projects/:projectId/clusters/:clusterId/cluster/",
 		metrics.RequestCollect("CreateClusterPortalSession"), route.CredentialRequired(), s.CreateClusterPortalSession)
 
@@ -271,6 +272,12 @@ func (s *service) CreateContainerPortalSession(c *gin.Context) {
 		return
 	}
 
+	sessionUser, err := route.PortalSessionUser(authCtx, consoleQuery.Operator)
+	if err != nil {
+		rest.APIError(c, i18n.T(c, "请求参数错误: %s", err))
+		return
+	}
+
 	// 自定义命令行
 	commands, err := consoleQuery.SplitCommand()
 	if err != nil {
@@ -285,18 +292,21 @@ func (s *service) CreateContainerPortalSession(c *gin.Context) {
 		return
 	}
 
-	if err = route.ValidateCredContainerNamespace(authCtx, podCtx.Namespace); err != nil {
+	if err = route.ValidatePortalContainerNamespace(c, authCtx, podCtx.Namespace); err != nil {
 		rest.APIForbidden(c, err.Error())
 		return
 	}
 
 	podCtx.ProjectId = authCtx.ProjectId
-	// bkapigw 校验, 使用 Operator 做用户标识
-	podCtx.Username = consoleQuery.Operator
+	podCtx.Username = sessionUser
+	authCtx.Operator = sessionUser
 	// 设置临时 session 过期时间
 	podCtx.ConnIdleTimeout = consoleQuery.ConnIdleTimeout
 	podCtx.SessionTimeout = consoleQuery.SessionTimeout
-	podCtx.Viewers = consoleQuery.Viewers
+	// bk-bcs 网关不支持共享查看
+	if !authCtx.FromBKBCSGateway() {
+		podCtx.Viewers = consoleQuery.Viewers
+	}
 
 	if len(commands) > 0 {
 		podCtx.Commands = commands

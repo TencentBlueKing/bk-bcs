@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	bcsJwt "github.com/Tencent/bk-bcs/bcs-common/pkg/auth/jwt"
+	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
 	jwtGo "github.com/golang-jwt/jwt/v4"
 	"github.com/google/uuid"
 	"go-micro.dev/v4/metadata"
@@ -48,8 +49,11 @@ func NewContextInjectWrapper() server.HandlerWrapper {
 			username := envs.AnonymousUsername
 			var user *bcsJwt.UserClaimsInfo
 
-			// 内部用户，不鉴权
+			// 内部用户，不鉴权；bk-bcs 网关请求的身份只来自 jwt
 			clientName, ok := md.Get(ctxkey.InnerClientHeaderKey)
+			if clientName != "" && fromBKBCSGateway(md) {
+				clientName, ok = "", false
+			}
 			if ok {
 				username = clientName
 			}
@@ -61,6 +65,9 @@ func NewContextInjectWrapper() server.HandlerWrapper {
 				}
 				if user != nil {
 					ctx = context.WithValue(ctx, ctxkey.UserinfoKey, user)
+					if user.SubType == bcsJwt.System.String() {
+						ctx = context.WithValue(ctx, ctxkey.SystemCallerKey, true)
+					}
 				}
 			}
 			ctx = context.WithValue(ctx, ctxkey.UsernameKey, username)
@@ -142,6 +149,23 @@ func parseUsername(md metadata.Metadata) (string, *bcsJwt.UserClaimsInfo, error)
 	if err != nil {
 		return "", nil, err
 	}
+	authUser, err := middleauth.ResolveAuthUser(middleauth.AuthUser{}, u, func(key string) string {
+		v, _ := md.Get(key)
+		return v
+	})
+	if err != nil {
+		return "", nil, errorx.New(errcode.Unauth, "%s", err.Error())
+	}
+	// 应用态以 bk_app_code 作为操作人
+	if authUser.IsSystem() {
+		return authUser.ClientName, u, nil
+	}
+	if authUser.FromBKBCSGateway() {
+		if authUser.Username == "" {
+			return "", nil, errorx.New(errcode.Unauth, "username is empty")
+		}
+		return authUser.Username, u, nil
+	}
 	if u.SubType == bcsJwt.User.String() {
 		if u.UserName == "" {
 			return u.ClientID, u, nil
@@ -157,6 +181,19 @@ func parseUsername(md metadata.Metadata) (string, *bcsJwt.UserClaimsInfo, error)
 	return u.UserName, u, nil
 }
 
+// fromBKBCSGateway 请求是否携带 bk-bcs 网关签发的 jwt（用户态或应用态）
+func fromBKBCSGateway(md metadata.Metadata) bool {
+	authorization, _ := md.Get(ctxkey.AuthorizationHeaderKey)
+	if !strings.HasPrefix(authorization, "Bearer ") {
+		return false
+	}
+	u, err := jwtDecode(authorization[7:])
+	if err != nil {
+		return false
+	}
+	return u.SubType == bcsJwt.System.String() || u.Gateway == bcsJwt.GatewayBKBCS
+}
+
 // jwtDecode 解析 jwt
 func jwtDecode(jwtToken string) (*bcsJwt.UserClaimsInfo, error) {
 	if conf.G.Auth.JWTPubKeyObj == nil {
@@ -165,7 +202,7 @@ func jwtDecode(jwtToken string) (*bcsJwt.UserClaimsInfo, error) {
 
 	token, err := jwtGo.ParseWithClaims(
 		jwtToken,
-		&bcsJwt.UserClaimsInfo{},
+		&bcsJwt.UserClaimsInfo{StandardClaims: &jwtGo.StandardClaims{}}, // nolint
 		func(token *jwtGo.Token) (interface{}, error) {
 			return conf.G.Auth.JWTPubKeyObj, nil
 		},

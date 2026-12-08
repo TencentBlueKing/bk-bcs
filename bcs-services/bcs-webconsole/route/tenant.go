@@ -19,6 +19,7 @@ import (
 	"net/http"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
+	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
 
@@ -60,16 +61,7 @@ func TenantCheck() gin.HandlerFunc {
 			return
 		}
 
-		// get tenant id
-		tenantId := func() string {
-			if headerTenantId != "" {
-				return headerTenantId
-			}
-			if user.TenantId != "" {
-				return user.TenantId
-			}
-			return DefaultTenantId
-		}()
+		tenantId := requestTenantId(headerTenantId, user)
 
 		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), types.TenantIDKey, tenantId))
 
@@ -89,7 +81,7 @@ func TenantCheck() gin.HandlerFunc {
 
 		if tenantId != resourceTenantId {
 			err := fmt.Errorf("user[%s] tenant[%s] not match resource tenant[%s]",
-				user.UserName, tenantId, resourceTenantId)
+				user.GetUsername(), tenantId, resourceTenantId)
 			c.AbortWithStatusJSON(http.StatusUnauthorized, types.APIResponse{
 				Code:      types.ApiErrorCode,
 				Message:   i18n.T(c, "%s", err),
@@ -99,6 +91,14 @@ func TenantCheck() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// requestTenantId 请求租户, 应用态只认 JWT 租户
+func requestTenantId(headerTenantId string, user *middleauth.AuthUser) string {
+	if headerTenantId != "" && !user.IsSystem() {
+		return headerTenantId
+	}
+	return user.GetTenantId()
 }
 
 // NoCheckTenantMethod no check tenant method

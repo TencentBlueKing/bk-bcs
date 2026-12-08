@@ -66,6 +66,7 @@
 | 应用态 | `system_xxx` | `/system/...` | `/bcsapi/v4/system/{module}/...` | 只校验应用；不公开、不可申请 |
 
 - 旧网关的资源按接口归类为用户态、应用态或双态（同时注册 `xxx` 和 `system_xxx`）：系统回调、平台级全量数据、无用户上下文的自动化接口为应用态；有用户上下文的周边系统一律走用户态。
+- webconsole 开放接口为双态：用户态 `create_web_console_sessions` 以网关认证的用户创建会话，请求体没有 `operator`、`viewers`；应用态 `system_create_web_console_sessions` 以 `operator` 指定会话用户，不校验 webconsole 应用白名单。两者都不支持 `viewers`。
 - bcs-ui 调用而旧网关没有的接口注册为用户态资源，不公开、不可申请。只声明了路径参数，请求参数后续补充。
 - 只有 MCP Server 引用的资源公开（`isPublic: true`），其余资源（包括旧网关迁来的公开资源）都不公开；MCP 增减资源时需同步调整 `isPublic`。
 - 不注册整模块转发资源，所有资源 `matchSubpath: false`。federation-manager、mesh-manager、platform-manager 的接口暂不加入。

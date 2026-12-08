@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 
@@ -31,7 +32,7 @@ func newTestAuthContext(appCode string) *AuthContext {
 		ProjectId:   "p1",
 		ProjectCode: "proj1",
 		ClusterId:   testClusterId,
-		BindBCS:     &UserClaimsInfo{BKAppCode: appCode},
+		BindBCS:     &middleauth.AuthUser{Username: "user1", ClientName: appCode},
 		BindProject: &bcs.Project{ProjectId: "p1", Code: "proj1"},
 		BindCluster: &bcs.Cluster{ProjectId: "p1", ClusterId: testClusterId},
 	}
@@ -43,7 +44,7 @@ func newTestGinContext() *gin.Context {
 	return c
 }
 
-func TestValidateCredContainerNamespace(t *testing.T) {
+func TestLegacyPortalNamespace(t *testing.T) {
 	credName := "test-cred-container-namespace"
 	err := config.G.ReadCred(credName, []byte(`
 - credential_type: app_code
@@ -75,7 +76,7 @@ func TestValidateCredContainerNamespace(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateCredContainerNamespace(newTestAuthContext(tt.appCode), tt.namespace)
+			err := ValidatePortalContainerNamespace(newTestGinContext(), newTestAuthContext(tt.appCode), tt.namespace)
 			assert.Equal(t, tt.wantErr, err != nil, "err: %v", err)
 		})
 	}

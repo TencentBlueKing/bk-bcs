@@ -14,18 +14,19 @@ package auth
 
 import (
 	"context"
-	"errors"
 	"testing"
 
+	"github.com/Tencent/bk-bcs/bcs-common/pkg/odm/drivers"
 	"github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/cloudaccount"
 	"github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/cluster"
 	"github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/project"
+	"go-micro.dev/v4/server"
 
 	types "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/store"
 )
 
-var errNotFound = errors.New("not found")
+var errNotFound = drivers.ErrTableRecordNotFound
 
 type stubStoreModel struct {
 	store.ClusterManagerModel
@@ -33,6 +34,14 @@ type stubStoreModel struct {
 	nodeGroups map[string]*types.NodeGroup
 	tasks      map[string]*types.Task
 	accounts   map[string]*types.CloudAccount
+	nodes      map[string]*types.Node
+}
+
+func (s *stubStoreModel) GetNodeByIP(_ context.Context, ip string) (*types.Node, error) {
+	if n, ok := s.nodes[ip]; ok {
+		return n, nil
+	}
+	return nil, errNotFound
 }
 
 func (s *stubStoreModel) GetCluster(_ context.Context, clusterID string) (*types.Cluster, error) {
@@ -80,6 +89,9 @@ func newStubStoreModel() *stubStoreModel {
 		accounts: map[string]*types.CloudAccount{
 			"tencentCloud/acct-b":    {CloudID: "tencentCloud", AccountID: "acct-b", ProjectID: "proj-b"},
 			"tencentCloud/acct-none": {CloudID: "tencentCloud", AccountID: "acct-none"},
+		},
+		nodes: map[string]*types.Node{
+			"10.0.0.2": {InnerIP: "10.0.0.2", ClusterID: "cls-b"},
 		},
 	}
 }
@@ -259,3 +271,12 @@ func TestResolveKeepsRequestValues(t *testing.T) {
 		t.Errorf("got cluster %q project %q, want cls-b proj-a", r.ClusterID, r.ProjectID)
 	}
 }
+
+type stubRequest struct {
+	server.Request
+	method string
+	body   interface{}
+}
+
+func (r stubRequest) Method() string    { return r.method }
+func (r stubRequest) Body() interface{} { return r.body }

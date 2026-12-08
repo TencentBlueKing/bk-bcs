@@ -53,7 +53,7 @@ func NewTemplateVersionAction(model store.ClusterResourcesModel) *TemplateVersio
 }
 
 func (t *TemplateVersionAction) checkAccess(ctx context.Context) error {
-	if config.G.Auth.Disabled {
+	if config.G.Auth.Disabled || ctxkey.IsSystemCaller(ctx) {
 		return nil
 	}
 	project, err := project.FromContext(ctx)

@@ -78,13 +78,15 @@ func (c *NSClient) ListByClusterViewPerm(
 	ctx context.Context, projectID, clusterID string, opts metav1.ListOptions,
 ) (map[string]interface{}, error) {
 	// 权限控制为集群查看
-	permCtx := clusterAuth.NewPermCtx(
-		ctxkey.GetUsernameFromCtx(ctx), projectID, clusterID, ctxkey.GetTenantIDFromCtx(ctx),
-	)
-	if allow, err := iam.NewClusterPerm(projectID).CanView(permCtx); err != nil {
-		return nil, err
-	} else if !allow {
-		return nil, errorx.New(errcode.NoIAMPerm, i18n.GetMsg(ctx, "无集群查看权限"))
+	if !ctxkey.IsSystemCaller(ctx) {
+		permCtx := clusterAuth.NewPermCtx(
+			ctxkey.GetUsernameFromCtx(ctx), projectID, clusterID, ctxkey.GetTenantIDFromCtx(ctx),
+		)
+		if allow, err := iam.NewClusterPerm(projectID).CanView(permCtx); err != nil {
+			return nil, err
+		} else if !allow {
+			return nil, errorx.New(errcode.NoIAMPerm, i18n.GetMsg(ctx, "无集群查看权限"))
+		}
 	}
 
 	// 获取集群中所有的命名空间数据

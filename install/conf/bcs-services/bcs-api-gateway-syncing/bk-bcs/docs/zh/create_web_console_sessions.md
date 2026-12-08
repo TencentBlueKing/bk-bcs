@@ -1,6 +1,6 @@
 ### 描述
 
-申请容器 webconsole session_id
+以当前认证用户申请容器 webconsole session_id
 
 ### 请求方法与路径
 
@@ -21,7 +21,6 @@
 
 | 字段 | 类型 | 必选 | 描述 |
 | --- | --- | --- | --- |
-| operator | string | 是 | 当前使用者，仍需通过后端身份认证与集群权限校验 |
 | container_id | string | 否 | 容器 ID，与 namespace、pod_name、container_name 组合至少提供一种 |
 | namespace | string | 否 | 命名空间 |
 | pod_name | string | 否 | Pod 名称 |
@@ -29,7 +28,6 @@
 | command | string | 否 | 自定义 WebConsole 启动命令 |
 | conn_idle_timeout | integer | 否 | 空闲超时（分钟），0 或未设置时使用服务默认值 |
 | session_timeout | integer | 否 | 会话有效期（分钟），0 或未设置时使用服务默认值 |
-| viewers | string[] | 否 | 共享查看人 |
 | ws_acquire | boolean | 否 | 是否返回 websocket_url |
 
 ### 调用示例
@@ -39,6 +37,13 @@ curl -X POST 'http://bkapi.example.com/api/bk-bcs/prod/v4/webconsole/api/portal/
   -H 'X-Bkapi-Authorization: {"bk_app_code": "xxx", "bk_app_secret": "***", "bk_ticket": "***"}' \
   -H 'Content-Type: application/json' \
   -d '{
-  "operator": ""
+  "container_id": "",
+  "namespace": "",
+  "pod_name": "",
+  "container_name": "",
+  "command": "",
+  "conn_idle_timeout": 0,
+  "session_timeout": 0,
+  "ws_acquire": false
 }'
 ```

@@ -310,6 +310,7 @@ func addAudit(ctx context.Context, req server.Request, rsp interface{}, startTim
 
 	res, act := fn(req, rsp)
 
+	authUser, _ := middleauth.GetUserFromContext(ctx)
 	auditCtx := audit.RecorderContext{
 		Username:  getUserFromCtx(ctx),
 		SourceIP:  getSourceIPFromCtx(ctx),
@@ -323,7 +324,7 @@ func addAudit(ctx context.Context, req server.Request, rsp interface{}, startTim
 		ResourceType: res.ResourceType,
 		ResourceID:   res.ResourceID,
 		ResourceName: res.ResourceName,
-		ResourceData: res.ResourceData,
+		ResourceData: middleauth.MergeAuditExtra(res.ResourceData, authUser),
 	}
 	action := audit.Action{
 		ActionID:     act.ActionID,

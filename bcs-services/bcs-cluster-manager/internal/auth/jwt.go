@@ -14,6 +14,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 
 	"github.com/Tencent/bk-bcs/bcs-common/pkg/auth/jwt"
 	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
@@ -50,6 +51,25 @@ func GetJWTClient() *jwt.JWTClient {
 func GetUserFromCtx(ctx context.Context) string {
 	authUser, _ := middleauth.GetUserFromContext(ctx)
 	return authUser.GetUsername()
+}
+
+// ResolveOperator 解析接口代理的操作人: bk-bcs 网关用户态只认 jwt 用户, 应用态必须指定 operator,
+// 其余请求未指定时取当前用户
+func ResolveOperator(ctx context.Context, operator string) (string, error) {
+	authUser, _ := middleauth.GetUserFromContext(ctx)
+	switch {
+	case authUser.IsSystem():
+		if operator == "" {
+			return "", errors.New("operator is required for system caller")
+		}
+		return operator, nil
+	case authUser.FromBKBCSGateway():
+		return authUser.GetUsername(), nil
+	case operator == "":
+		return authUser.GetUsername(), nil
+	default:
+		return operator, nil
+	}
 }
 
 // GetHeaderTenantIdFromCtx 通过 ctx 获取当前请求的租户信息

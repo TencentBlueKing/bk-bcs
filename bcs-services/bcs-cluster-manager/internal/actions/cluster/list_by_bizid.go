@@ -84,11 +84,11 @@ func (la *ListBusinessClusterAction) validate() error {
 		return err
 	}
 
-	// default use request operator
-	if la.req.Operator == "" {
-		username := iauth.GetUserFromCtx(la.ctx)
-		la.req.Operator = username
+	user, err := iauth.ResolveOperator(la.ctx, la.req.Operator)
+	if err != nil {
+		return err
 	}
+	la.req.Operator = user
 
 	// check operator host permission
 	canUse := checkUserHasPerm(la.ctx, la.req.BusinessID, la.req.Operator)

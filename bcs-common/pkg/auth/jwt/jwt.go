@@ -25,6 +25,10 @@ import (
 const (
 	// JWTIssuer issuer
 	JWTIssuer = "BCS"
+	// BCSAuthPluginIssuer issuer of jwt signed by bcs-auth apisix plugin
+	BCSAuthPluginIssuer = "bcs-auth-plugin"
+	// GatewayBKBCS name of blueking api gateway bk-bcs
+	GatewayBKBCS = "bk-bcs"
 )
 
 // BCSJWTAuthentication interface for jwt sign/decode
@@ -49,6 +53,8 @@ var (
 	User UserType = "user"
 	// Client xxx
 	Client UserType = "client"
+	// System app caller without user context, only signed by bcs-auth plugin, never by JWTSign
+	System UserType = "system"
 )
 
 // UserInfo userInfo
@@ -94,9 +100,19 @@ type UserClaimsInfo struct {
 	BKAppCode    string `json:"bk_app_code"`
 	ClientID     string `json:"client_id"`
 	ClientSecret string `json:"client_secret"`
+	// Gateway blueking api gateway name, empty for legacy gateway
+	Gateway string `json:"gateway"`
 	// https://tools.ietf.org/html/rfc7519#section-4.1
 	// aud: 接收jwt一方; exp: jwt过期时间; jti: jwt唯一身份认证; IssuedAt: 签发时间; Issuer: jwt签发者
 	*jwt.StandardClaims // nolint
+}
+
+// GetIssuer returns issuer, empty when standard claims absent
+func (c *UserClaimsInfo) GetIssuer() string {
+	if c == nil || c.StandardClaims == nil {
+		return ""
+	}
+	return c.Issuer
 }
 
 // JWTOptions jwt auth keyInfo
@@ -171,7 +187,9 @@ func (jc *JWTClient) JWTDecode(jwtToken string) (*UserClaimsInfo, error) {
 		return nil, ErrServerNotInited
 	}
 
-	token, err := jwt.ParseWithClaims(jwtToken, &UserClaimsInfo{}, func(token *jwt.Token) (interface{}, error) {
+	// StandardClaims must be non-nil, otherwise claims validation panics for token without standard fields
+	claimsInfo := &UserClaimsInfo{StandardClaims: &jwt.StandardClaims{}} // nolint
+	token, err := jwt.ParseWithClaims(jwtToken, claimsInfo, func(token *jwt.Token) (interface{}, error) {
 		return jc.verifyKey, nil
 	})
 

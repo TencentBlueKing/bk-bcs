@@ -15,10 +15,14 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
+	"github.com/Tencent/bk-bcs/bcs-common/pkg/odm/drivers"
+	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
 	"go-micro.dev/v4/server"
 
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/options"
@@ -51,6 +55,11 @@ func SkipTenantValidation(ctx context.Context, req server.Request, client string
 		}
 	}
 	return false
+}
+
+// skipTenantByWhiteList tenant white list only works for legacy gateway, bk-bcs gateway callers stay in their tenant
+func skipTenantByWhiteList(ctx context.Context, req server.Request, user middleauth.AuthUser) bool {
+	return !user.FromBKBCSGateway() && SkipTenantValidation(ctx, req, user.GetUsername())
 }
 
 // CheckUserResourceTenantAttrFunc is the authorization function for go-micro
@@ -87,7 +96,7 @@ func CheckUserResourceTenantAttrFunc(fn server.HandlerFunc) server.HandlerFunc {
 			return fn(ctx, req, rsp)
 		}
 		// exempt client
-		if SkipTenantValidation(ctx, req, user.GetUsername()) {
+		if skipTenantByWhiteList(ctx, req, user) {
 			blog.Infof("CheckUserResourceTenantAttrFunc skip tenant[%s] validate", user.GetUsername())
 			return fn(ctx, req, rsp)
 		}
@@ -130,79 +139,121 @@ func GetResourceTenantId(ctx context.Context, req server.Request) (string, error
 	return getTenantIdByResource(ctx, *resource)
 }
 
-// getTenantIdByResource get tenant id by resource
-// NOCC:CCN_threshold(工具误报:)
+// getTenantIdByResource get tenant id by resource, all resources in the request must belong to the same tenant
 func getTenantIdByResource(ctx context.Context, resource resourceID) (string, error) {
-	var (
-		projectID = resource.ProjectID
-	)
+	return resolveResourceTenantId(ctx, store.GetStoreModel(), getProjectTenantId, resource)
+}
 
-	if projectID == "" && resource.ClusterID != "" {
-		cluster, err := store.GetStoreModel().GetCluster(ctx, resource.ClusterID)
-		if err != nil {
-			return "", err
-		}
-
-		projectID = cluster.ProjectID
-	}
-
-	if projectID == "" && resource.ServerKey != "" {
-		cluster, err := store.GetStoreModel().GetCluster(ctx, resource.ServerKey)
-		if err != nil {
-			return "", err
-		}
-
-		projectID = cluster.ProjectID
-	}
-
-	if projectID == "" && resource.NodeGroupID != "" {
-		group, err := store.GetStoreModel().GetNodeGroup(ctx, resource.NodeGroupID)
-		if err != nil {
-			return "", err
-		}
-
-		projectID = group.ProjectID
-	}
-
-	if projectID == "" && resource.InnerIP != "" {
-		node, err := store.GetStoreModel().GetNodeByIP(ctx, resource.InnerIP)
-		if err != nil {
-			return "", err
-		}
-		cluster, err := store.GetStoreModel().GetCluster(ctx, node.ClusterID)
-		if err != nil {
-			return "", err
-		}
-
-		projectID = cluster.ProjectID
-	}
-
-	if projectID == "" && resource.TaskID != "" {
-		task, err := store.GetStoreModel().GetTask(ctx, resource.TaskID)
-		if err != nil {
-			return "", err
-		}
-		projectID = task.ProjectID
-	}
-
-	if projectID == "" && resource.CloudID != "" && resource.AccountID != "" {
-		cloud, err := store.GetStoreModel().GetCloudAccount(ctx,
-			resource.CloudID, resource.AccountID, false)
-		if err != nil {
-			return "", err
-		}
-
-		projectID = cloud.ProjectID
-	}
-
-	if projectID == "" {
-		return "", fmt.Errorf("projectID is empty")
-	}
-
+func getProjectTenantId(ctx context.Context, projectID string) (string, error) {
 	pro, err := project.GetProjectManagerClient().GetProjectInfo(ctx, projectID, true)
 	if err != nil {
 		return "", err
 	}
-
 	return pro.TenantID, nil
+}
+
+func resolveResourceTenantId(ctx context.Context, model store.ClusterManagerModel,
+	projectTenant func(context.Context, string) (string, error), resource resourceID) (string, error) {
+	projectIDs, err := resourceProjectIDs(ctx, model, resource)
+	if err != nil {
+		return "", err
+	}
+
+	var tenantId string
+	for i, projectID := range projectIDs {
+		id, err := projectTenant(ctx, projectID)
+		if err != nil {
+			return "", err
+		}
+		if i > 0 && id != tenantId {
+			return "", fmt.Errorf("resources belong to different tenants[%s/%s]", tenantId, id)
+		}
+		tenantId = id
+	}
+	return tenantId, nil
+}
+
+// resourceProjectIDs returns the projects of all resources in the request, resources not found are skipped
+// because they may be created by the request
+func resourceProjectIDs(ctx context.Context, model store.ClusterManagerModel, resource resourceID) ([]string, error) {
+	var (
+		projectIDs  []string
+		notFoundErr error
+	)
+	collect := func(projectID string, err error) error {
+		if errors.Is(err, drivers.ErrTableRecordNotFound) {
+			if notFoundErr == nil {
+				notFoundErr = err
+			}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if projectID != "" && !slices.Contains(projectIDs, projectID) {
+			projectIDs = append(projectIDs, projectID)
+		}
+		return nil
+	}
+
+	lookups := []struct {
+		enabled bool
+		get     func() (string, error)
+	}{
+		{true, func() (string, error) { return resource.ProjectID, nil }},
+		{resource.ClusterID != "", func() (string, error) { return clusterProjectID(ctx, model, resource.ClusterID) }},
+		{resource.ServerKey != "", func() (string, error) { return clusterProjectID(ctx, model, resource.ServerKey) }},
+		{resource.NodeGroupID != "", func() (string, error) {
+			group, err := model.GetNodeGroup(ctx, resource.NodeGroupID)
+			if err != nil {
+				return "", err
+			}
+			return group.ProjectID, nil
+		}},
+		{resource.InnerIP != "", func() (string, error) {
+			node, err := model.GetNodeByIP(ctx, resource.InnerIP)
+			if err != nil {
+				return "", err
+			}
+			return clusterProjectID(ctx, model, node.ClusterID)
+		}},
+		{resource.TaskID != "", func() (string, error) {
+			task, err := model.GetTask(ctx, resource.TaskID)
+			if err != nil {
+				return "", err
+			}
+			return task.ProjectID, nil
+		}},
+		{resource.CloudID != "" && resource.AccountID != "", func() (string, error) {
+			account, err := model.GetCloudAccount(ctx, resource.CloudID, resource.AccountID, false)
+			if err != nil {
+				return "", err
+			}
+			return account.ProjectID, nil
+		}},
+	}
+	for _, lookup := range lookups {
+		if !lookup.enabled {
+			continue
+		}
+		if err := collect(lookup.get()); err != nil {
+			return nil, err
+		}
+	}
+
+	if len(projectIDs) == 0 {
+		if notFoundErr != nil {
+			return nil, notFoundErr
+		}
+		return nil, fmt.Errorf("projectID is empty")
+	}
+	return projectIDs, nil
+}
+
+func clusterProjectID(ctx context.Context, model store.ClusterManagerModel, clusterID string) (string, error) {
+	cluster, err := model.GetCluster(ctx, clusterID)
+	if err != nil {
+		return "", err
+	}
+	return cluster.ProjectID, nil
 }

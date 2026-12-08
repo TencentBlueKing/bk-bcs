@@ -18,11 +18,19 @@ local jwt = require("apisix.plugins.bcs-auth.jwt")
 local bklogin = require("apisix.plugins.bcs-auth.bklogin")
 local resty_jwt = require("resty.jwt")
 local ngx_decode_base64 = ngx.decode_base64
+local tab_concat = table.concat
 
 local RUN_ON_CE = "ce" -- 表示社区版
 local TOKEN_TYPE_APIGW = "apigw"
 local TOKEN_TYPE_BCS = "bcs"
 local OPERATOR_HEADER = "X-BCS-Operator" -- 运维人员头部 header
+local TENANT_HEADER = "X-Bk-Tenant-Id"
+local DEFAULT_TENANT_ID = "default"
+local TENANT_ID_REGEX = "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
+local BKBCS_GATEWAY = "bk-bcs" -- bk-bcs 网关 JWT 的 kid
+local SYSTEM_PATH_PREFIX = "/bcsapi/v4/system/" -- 应用态路由, 只允许 bk-bcs 网关已认证的应用访问
+-- bk-bcs 网关请求不能指定内部调用方、代理用户和运维人员
+local BKBCS_UNTRUSTED_HEADERS = {"X-Bcs-Username", "X-Bcs-Client", OPERATOR_HEADER}
 
 local bcs_token_user_map_cache = core.lrucache.new(
     {
@@ -218,6 +226,64 @@ end
 ------------ APIGWAuthentication start ------------
 local APIGWAuthentication = {}
 
+local function is_system_path(ctx)
+    return stringx.startswith(ctx.var.uri or "", SYSTEM_PATH_PREFIX)
+end
+
+local function exit_system_forbidden()
+    core.response.exit(403, {message = "bcs-auth plugin error: only apps verified by bk-bcs gateway are allowed"})
+end
+
+-- bk-bcs 网关请求不使用 BCS token; 应用态路由只认证应用, 其余路由必须认证用户
+local function fetch_bkbcs_credential(payload, conf, ctx)
+    for _, header in ipairs(BKBCS_UNTRUSTED_HEADERS) do
+        core.request.set_header(ctx, header, nil)
+    end
+    core.request.set_header(ctx, "X-Bkapi-JWT", nil)
+
+    local app = payload.app or {}
+    local user = payload.user or {}
+    local app_code = app.app_code or ""
+    local credential = {
+        token_type = TOKEN_TYPE_APIGW,
+        gateway = BKBCS_GATEWAY,
+        exp = tonumber(payload.exp),
+        user_token = {
+            bk_app_code = app_code,
+            gateway = BKBCS_GATEWAY,
+        },
+    }
+
+    if is_system_path(ctx) then
+        if not app.verified or app_code == "" then
+            exit_system_forbidden()
+        end
+        local tenant_id = core.request.header(ctx, TENANT_HEADER)
+        if tenant_id == nil or tenant_id == "" then
+            tenant_id = DEFAULT_TENANT_ID
+        end
+        if type(tenant_id) ~= "string" or not ngx.re.find(tenant_id, TENANT_ID_REGEX, "jo") then
+            core.response.exit(400, {message = "bcs-auth plugin error: invalid " .. TENANT_HEADER})
+        end
+        core.request.set_header(ctx, TENANT_HEADER, tenant_id)
+        credential.user_token.sub_type = "system"
+        credential.user_token.tenant_id = tenant_id
+        credential.redis_key = tab_concat({BKBCS_GATEWAY, "system", app_code, tenant_id}, ":")
+        return credential
+    end
+
+    if not user.verified or not user.username or user.username == "" then
+        core.response.exit(401, {message = "bcs-auth plugin error: user is not verified by bk-bcs gateway"})
+    end
+    credential.user_token.username = user.username
+    if not bklogin.is_single_tenant_enabled(conf) then
+        credential.user_token.tenant_id = user.tenant_id
+    end
+    credential.redis_key = tab_concat({BKBCS_GATEWAY, "user", app_code, credential.user_token.tenant_id or "",
+        user.username}, ":")
+    return credential
+end
+
 -- 获取 cookie 中的用户凭证信息
 function APIGWAuthentication:fetch_credential(conf, ctx)
     local credential = {
@@ -228,6 +294,9 @@ function APIGWAuthentication:fetch_credential(conf, ctx)
     credential.bcs_token = bcs_credential.user_token
     local jwt_str = core.request.header(ctx, "X-Bkapi-JWT")
     if not jwt_str then
+        if is_system_path(ctx) then
+            exit_system_forbidden()
+        end
         return bcs_credential
     end
 
@@ -236,9 +305,13 @@ function APIGWAuthentication:fetch_credential(conf, ctx)
         core.log.error("load jwt from apigw jwt token failed, jwt token:" .. jwt_str)
         core.response.exit(401, "Bad Bkapi JWT token")
     end
+    local kid = jwt_obj.header and jwt_obj.header.kid
     local key = nil
-    if conf.bkapigw_jwt_verify_key_map and conf.bkapigw_jwt_verify_key_map[jwt_obj.header.kid] then
-        key = conf.bkapigw_jwt_verify_key_map[jwt_obj.header.kid]
+    if kid == BKBCS_GATEWAY then
+        -- bk-bcs 网关只用自己的公钥校验, 不退回默认公钥
+        key = conf.bkapigw_jwt_verify_key_map and conf.bkapigw_jwt_verify_key_map[kid]
+    elseif conf.bkapigw_jwt_verify_key_map and conf.bkapigw_jwt_verify_key_map[kid] then
+        key = conf.bkapigw_jwt_verify_key_map[kid]
     elseif conf.bkapigw_jwt_verify_key then
         key = conf.bkapigw_jwt_verify_key
     end
@@ -257,6 +330,12 @@ function APIGWAuthentication:fetch_credential(conf, ctx)
             core.log.error("verify apigw jwt token failed, reason:" .. jwt_obj.reason)
         end
         core.response.exit(401, "Bad Bkapi JWT token")
+    end
+    if kid == BKBCS_GATEWAY then
+        return fetch_bkbcs_credential(jwt_obj.payload, conf, ctx)
+    end
+    if is_system_path(ctx) then
+        exit_system_forbidden()
     end
     -- situation that anonymous requests from bkapigw will carry a token with all fields unverified, fallback to bcs token auth
     if jwt_obj.payload.app and not jwt_obj.payload.app.verified and jwt_obj.payload.user and
@@ -321,11 +400,16 @@ function APIGWAuthentication:get_jwt(credential, conf)
     if credential.token_type == TOKEN_TYPE_BCS then
         return TokenAuthentication:get_jwt(credential, conf)
     end
+    if credential.gateway == BKBCS_GATEWAY then
+        return jwt:get_or_sign_jwt("bcs_auth:apigw:" .. credential.redis_key, credential.user_token, credential.exp, conf)
+    end
     return jwt:get_jwt_from_redis(credential, conf, nil, "bcs_auth:apigw:", true, APIGWAuthentication.get_userinfo)
 end
 ------------ APIGWAuthentication end ------------
 
 local _M = {}
+
+_M.is_system_path = is_system_path
 
 function _M:new(use_login, run_env)
     local o = {}

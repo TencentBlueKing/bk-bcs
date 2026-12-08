@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Tencent/bk-bcs/bcs-common/pkg/audit"
+	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
 	"go-micro.dev/v4/server"
 
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-helm-manager/internal/auth"
@@ -286,7 +287,7 @@ func addAudit(ctx context.Context, req server.Request, rsp interface{}, startTim
 		ResourceType: res.ResourceType,
 		ResourceID:   res.ResourceID,
 		ResourceName: res.ResourceName,
-		ResourceData: res.ResourceData,
+		ResourceData: middleauth.MergeAuditExtra(res.ResourceData, *auth.GetAuthUserFromCtx(ctx)),
 	}
 	action := audit.Action{
 		ActionID:     act.ActionID,

@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/Tencent/bk-bcs/bcs-common/pkg/auth/jwt"
+
 	"github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/utils"
 )
 
@@ -29,6 +31,21 @@ const (
 	AuthorizationHeaderKey = "Authorization"
 	// CustomUsernameHeaderKey is the key for custom username in header
 	CustomUsernameHeaderKey = "X-Bcs-Username"
+	// TenantIdHeaderKey is the key for tenant id in header
+	TenantIdHeaderKey = "X-Bk-Tenant-Id"
+)
+
+var (
+	// ErrUnsupportedSubType jwt sub_type is not user, client or system
+	ErrUnsupportedSubType = errors.New("unsupported jwt sub_type")
+	// ErrInvalidIssuer system jwt is not issued by bcs-auth plugin
+	ErrInvalidIssuer = errors.New("invalid jwt issuer for system caller")
+	// ErrEmptyAppCode system jwt has no bk_app_code
+	ErrEmptyAppCode = errors.New("bk_app_code is empty for system caller")
+	// ErrTenantMismatch tenant header differs from tenant of system jwt
+	ErrTenantMismatch = errors.New("tenant header not match jwt tenant for system caller")
+	// ErrEmptyUsername user jwt from bk-bcs gateway has no username
+	ErrEmptyUsername = errors.New("username is empty for bk-bcs gateway user")
 )
 
 // ContextValueKey is the key for context value
@@ -40,11 +57,25 @@ type AuthUser struct {
 	ClientName  string
 	Username    string
 	TenantId    string
+	// SubType jwt sub_type: user, client or system
+	SubType string
+	// Gateway blueking api gateway name from jwt, empty for legacy gateway
+	Gateway string
 }
 
 // IsInner returns true if the user is inner client
 func (u AuthUser) IsInner() bool {
 	return len(u.InnerClient) > 0
+}
+
+// IsSystem returns true if the caller is an app without user context (bk-bcs gateway system api)
+func (u AuthUser) IsSystem() bool {
+	return u.SubType == jwt.System.String()
+}
+
+// FromBKBCSGateway returns true if the request comes from blueking api gateway bk-bcs
+func (u AuthUser) FromBKBCSGateway() bool {
+	return u.Gateway == jwt.GatewayBKBCS
 }
 
 // GetUsername returns the username

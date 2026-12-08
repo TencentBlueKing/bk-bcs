@@ -54,6 +54,26 @@ var auditFuncMap = map[string]func(c *gin.Context) (audit.Resource, audit.Action
 				ResourceID: res.ClusterID, ResourceName: res.ClusterID, ResourceData: res.toMap()},
 			audit.Action{ActionID: "web_console_start", ActivityType: audit.ActivityTypeStart}
 	},
+	"POST./api/portal/projects/:projectId/clusters/:clusterId/container/": func(c *gin.Context) (
+		audit.Resource, audit.Action) {
+		res := getResourceID(c)
+		return audit.Resource{ResourceType: audit.ResourceTypeWebConsole, ProjectCode: res.ProjectCode,
+				ResourceID: res.ClusterID, ResourceName: res.ClusterID, ResourceData: portalResourceData(c, res)},
+			audit.Action{ActionID: "web_console_start", ActivityType: audit.ActivityTypeStart}
+	},
+}
+
+// portalResourceData 开放接口额外记录调用应用, 应用态加标记
+func portalResourceData(c *gin.Context, res resource) map[string]any {
+	data := res.toMap()
+	authCtx := MustGetAuthContext(c)
+	if bkAppCode := authCtx.BKAppCode(); bkAppCode != "" {
+		data["BKAppCode"] = bkAppCode
+	}
+	if authCtx.IsSystem() {
+		data["System"] = true
+	}
+	return data
 }
 
 // AuditHandler 操作记录中间件
@@ -97,8 +117,11 @@ func addAudit(c *gin.Context, startTime, endTime time.Time, data *types.APIRespo
 
 	res, act := fn(c)
 
+	if data == nil {
+		data = &types.APIResponse{}
+	}
 	auditCtx := audit.RecorderContext{
-		Username:  authCtx.Username,
+		Username:  auditUsername(authCtx),
 		RequestID: authCtx.RequestId,
 		StartTime: startTime,
 		EndTime:   endTime,
@@ -130,6 +153,14 @@ func addAudit(c *gin.Context, startTime, endTime time.Time, data *types.APIRespo
 	if err != nil {
 		blog.Errorf("audit recorder err: %v", err)
 	}
+}
+
+// auditUsername 操作人, 开放接口为会话用户
+func auditUsername(authCtx *AuthContext) string {
+	if authCtx.Operator != "" {
+		return authCtx.Operator
+	}
+	return authCtx.Username
 }
 
 // 自定义respRecorder, 实现http.ResponseWriter 接口
