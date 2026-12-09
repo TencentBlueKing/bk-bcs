@@ -158,6 +158,14 @@ func GetPortPoolItemProtocols(itemProtocol string) []string {
 	return protocolList
 }
 
+// NormalizePortPoolItemProtocol defaults an unspecified IBM pool item protocol to TCP.
+func NormalizePortPoolItemProtocol(protocol, cloudName string) string {
+	if protocol == "" && cloudName == constant.CloudIBM {
+		return constant.ProtocolTCP
+	}
+	return protocol
+}
+
 // StringInSlice return true if string in slcie
 func StringInSlice(s string, list []string) bool {
 	for _, v := range list {

@@ -120,6 +120,21 @@ spec:
                       unHealthNum:
                         type: integer
                     type: object
+                  ibmSessionPersistence:
+                    description: IBMSessionPersistence configures IBM load balancer
+                      pool persistence.
+                    properties:
+                      cookieName:
+                        type: string
+                      type:
+                        type: string
+                    required:
+                    - type
+                    type: object
+                  ibmSniListenerPort:
+                    description: IBMSNIListenerPort is the HTTPS helper listener port
+                      for an IBM TCP SNI route.
+                    type: integer
                   keepAliveEnable:
                     type: integer
                   lbPolicy:
@@ -356,6 +371,21 @@ spec:
                             unHealthNum:
                               type: integer
                           type: object
+                        ibmSessionPersistence:
+                          description: IBMSessionPersistence configures IBM load balancer
+                            pool persistence.
+                          properties:
+                            cookieName:
+                              type: string
+                            type:
+                              type: string
+                          required:
+                          - type
+                          type: object
+                        ibmSniListenerPort:
+                          description: IBMSNIListenerPort is the HTTPS helper listener port
+                            for an IBM TCP SNI route.
+                          type: integer
                         keepAliveEnable:
                           type: integer
                         lbPolicy:
@@ -786,6 +816,21 @@ spec:
                     unHealthNum:
                       type: integer
                   type: object
+                ibmSessionPersistence:
+                  description: IBMSessionPersistence configures IBM load balancer
+                    pool persistence.
+                  properties:
+                    cookieName:
+                      type: string
+                    type:
+                      type: string
+                  required:
+                  - type
+                  type: object
+                ibmSniListenerPort:
+                  description: IBMSNIListenerPort is the HTTPS helper listener port
+                    for an IBM TCP SNI route.
+                  type: integer
                 keepAliveEnable:
                   type: integer
                 lbPolicy:
@@ -1022,6 +1067,21 @@ spec:
                           unHealthNum:
                             type: integer
                         type: object
+                      ibmSessionPersistence:
+                        description: IBMSessionPersistence configures IBM load balancer
+                          pool persistence.
+                        properties:
+                          cookieName:
+                            type: string
+                          type:
+                            type: string
+                        required:
+                        - type
+                        type: object
+                      ibmSniListenerPort:
+                        description: IBMSNIListenerPort is the HTTPS helper listener port
+                          for an IBM TCP SNI route.
+                        type: integer
                       keepAliveEnable:
                         type: integer
                       lbPolicy:

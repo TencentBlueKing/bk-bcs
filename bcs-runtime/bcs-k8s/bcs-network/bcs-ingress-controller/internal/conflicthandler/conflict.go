@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/generator"
@@ -65,7 +66,20 @@ func (h *ConflictHandler) IsIngressConflict(ingress *networkextensionv1.Ingress)
 	if !h.conflictCheckOpen {
 		return nil
 	}
-	res, err := h.getIngressResourceMap(ingress)
+	lbObjs, err := h.ingressConverter.GetIngressLoadBalancers(ingress)
+	if err != nil {
+		return err
+	}
+	return h.IsIngressConflictWithTargets(ingress, lbObjs)
+}
+
+// IsIngressConflictWithTargets checks conflicts using already resolved declaration targets.
+func (h *ConflictHandler) IsIngressConflictWithTargets(ingress *networkextensionv1.Ingress,
+	lbObjs []*cloud.LoadBalanceObject) error {
+	if !h.conflictCheckOpen {
+		return nil
+	}
+	res, err := h.getIngressResourceMap(ingress, lbObjs)
 	if err != nil {
 		return err
 	}
@@ -84,33 +98,45 @@ func (h *ConflictHandler) IsPortPoolConflict(pool *networkextensionv1.PortPool) 
 	return h.checkConflict(res, constant.KindPortPool, pool.GetNamespace(), pool.GetName())
 }
 
-func (h *ConflictHandler) getIngressResourceMap(ingress *networkextensionv1.Ingress) (map[string]*resource, error) {
-	lbObjs, err := h.ingressConverter.GetIngressLoadBalancers(ingress)
-	if err != nil {
-		return nil, err
-	}
+func (h *ConflictHandler) getIngressResourceMap(ingress *networkextensionv1.Ingress,
+	lbObjs []*cloud.LoadBalanceObject) (map[string]*resource, error) {
 	// region:lbID => resource
 	usedResource := make(map[string]*resource)
 
 	res := newResource()
-	for _, rule := range ingress.Spec.Rules {
-		res.usedPort[rule.Port] = portStruct{
-			val:       rule.Port,
-			Protocols: []string{rule.Protocol},
+	if projector, ok := h.ingressConverter.GetValidater().(cloud.IngressPortProjector); ok {
+		ports, err := projector.ProjectIngressPorts(ingress)
+		if err != nil {
+			return nil, err
 		}
-	}
-	for _, mapping := range ingress.Spec.PortMappings {
-		segmentLen := mapping.SegmentLength
-		if segmentLen == 0 {
-			segmentLen = 1
+		for _, port := range ports {
+			if port.EndPort == port.StartPort+1 {
+				res.usedPort[port.StartPort] = portStruct{val: port.StartPort, Protocols: []string{port.Protocol}}
+			} else {
+				res.usedPortSegment = append(res.usedPortSegment, portSegment{
+					Start: port.StartPort, End: port.EndPort, Protocols: []string{port.Protocol}})
+			}
 		}
-		istart := mapping.StartPort + mapping.StartIndex*segmentLen
-		iend := mapping.StartPort + mapping.EndIndex*segmentLen
-		res.usedPortSegment = append(res.usedPortSegment, portSegment{
-			Start:     istart,
-			End:       iend,
-			Protocols: []string{mapping.Protocol},
-		})
+	} else {
+		for _, rule := range ingress.Spec.Rules {
+			res.usedPort[rule.Port] = portStruct{
+				val:       rule.Port,
+				Protocols: []string{rule.Protocol},
+			}
+		}
+		for _, mapping := range ingress.Spec.PortMappings {
+			segmentLen := mapping.SegmentLength
+			if segmentLen == 0 {
+				segmentLen = 1
+			}
+			istart := mapping.StartPort + mapping.StartIndex*segmentLen
+			iend := mapping.StartPort + mapping.EndIndex*segmentLen
+			res.usedPortSegment = append(res.usedPortSegment, portSegment{
+				Start:     istart,
+				End:       iend,
+				Protocols: []string{mapping.Protocol},
+			})
+		}
 	}
 	for _, lbObj := range lbObjs {
 		usedResource[common.BuildRegionName(lbObj.Region, lbObj.LbID)] = res
@@ -123,10 +149,11 @@ func (h *ConflictHandler) getPortPoolResourceMap(pool *networkextensionv1.PortPo
 	usedResource := make(map[string]*resource)
 
 	for _, item := range pool.Spec.PoolItems {
+		protocol := common.NormalizePortPoolItemProtocol(item.Protocol, h.ingressConverter.GetCloud())
 		seg := portSegment{
 			Start:     int(item.StartPort),
 			End:       int(item.EndPort),
-			Protocols: common.GetPortPoolItemProtocols(item.Protocol),
+			Protocols: common.GetPortPoolItemProtocols(protocol),
 		}
 		for _, lbID := range item.LoadBalancerIDs {
 			regionID, err := getRegionLBID(lbID, h.defaultRegion)
@@ -202,7 +229,13 @@ func (h *ConflictHandler) checkConflictWithIngress(requiredResMap map[string]*re
 
 				// load resource only when need
 				if ingressResMap == nil {
-					ingressResMap, err = h.getIngressResourceMap(&ingress)
+					if h.ingressConverter.GetCloud() != constant.CloudIBM {
+						lbObjs, err = h.ingressConverter.GetIngressLoadBalancers(&ingress)
+						if err != nil {
+							return err
+						}
+					}
+					ingressResMap, err = h.getIngressResourceMap(&ingress, lbObjs)
 					if err != nil {
 						return err
 					}

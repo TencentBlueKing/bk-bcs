@@ -184,7 +184,7 @@ func (m *MonitorHelper) transUptimeCheckTask(ctx context.Context, listener *netw
 
 	if len(uptimeCheckConfig.URLList) != 0 {
 		req.Config.URLList = uptimeCheckConfig.URLList
-		req.Config.DNSCheckMode = "all"
+		req.Config.DNSCheckMode = dnsCheckModeAll
 		req.Config.TargetIPType = 4
 	} else {
 		// get target info from listener's lbID
@@ -206,7 +206,7 @@ func (m *MonitorHelper) transUptimeCheckTask(ctx context.Context, listener *netw
 			} else {
 				req.Config.URLList = []string{fmt.Sprintf("http://%s", lbObj.DNSName)}
 			}
-			req.Config.DNSCheckMode = "all"
+			req.Config.DNSCheckMode = dnsCheckModeAll
 			req.Config.TargetIPType = 4
 		} else if len(lbObj.IPs) != 0 {
 			req.Config.IPList = lbObj.IPs
@@ -229,10 +229,10 @@ func (m *MonitorHelper) fillCreateOrUpdateReqDefault(req *CreateOrUpdateUptimeCh
 		req.Config.Timeout = 3000
 	}
 	if req.Config.RequestFormat == "" {
-		req.Config.RequestFormat = "raw"
+		req.Config.RequestFormat = uptimeCheckFormatRaw
 	}
 	if req.Config.ResponseFormat == "" {
-		req.Config.ResponseFormat = "raw"
+		req.Config.ResponseFormat = uptimeCheckFormatRaw
 	}
 	if req.Protocol == "" {
 		if strings.ToUpper(listener.Spec.Protocol) == constant.ProtocolHTTPS {

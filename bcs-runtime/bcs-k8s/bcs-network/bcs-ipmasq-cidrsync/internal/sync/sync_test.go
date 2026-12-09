@@ -66,15 +66,15 @@ resyncInterval: 1m0s
 	for _, test := range testCases {
 		config := &IPMasqConfig{}
 		if err := yaml.UnmarshalStrict([]byte(test.rawData), config); err != nil {
-			t.Fatalf(err.Error())
+			t.Fatal(err.Error())
 		}
 		config.NonMasqueradeCIDRs = append(config.NonMasqueradeCIDRs, "127.3.0.0/19")
 		config.NonMasqueradeSrcCIDRs = append(config.NonMasqueradeSrcCIDRs, "127.3.0.0/19")
 		outData, err := yaml.Marshal(config)
 		if err != nil {
-			t.Fatalf(err.Error())
+			t.Fatal(err.Error())
 		}
-		t.Logf(string(outData))
+		t.Log(string(outData))
 		if !reflect.DeepEqual(test.expectedData, string(outData)) {
 			t.Fatalf("expect %s, but get %s", test.expectedData, string(outData))
 		}

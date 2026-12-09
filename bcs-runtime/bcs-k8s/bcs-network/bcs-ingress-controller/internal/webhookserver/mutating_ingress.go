@@ -15,17 +15,33 @@ package webhookserver
 import (
 	stderrors "errors"
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 
 	"github.com/pkg/errors"
 	v1 "k8s.io/api/admission/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/ibm"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/utils"
+	pkgcommon "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/pkg/common"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
 
 func (s *Server) mutateIngress(ingress, oldIngress *networkextensionv1.Ingress, operation v1.Operation) (
 	[]PatchOperation, error) {
+	if operation == v1.Update && oldIngress != nil && finalizerRemoval(oldIngress, ingress) &&
+		equality.Semantic.DeepEqual(oldIngress.Spec, ingress.Spec) &&
+		equality.Semantic.DeepEqual(oldIngress.Status, ingress.Status) &&
+		s.ingressConverter.GetCloud() == constant.CloudIBM {
+		_, err := s.ingressConverter.GetIngressCleanupTargets(ingress)
+		return nil, err
+	}
+
 	// Ingress name is used as Listener label key; k8s label keys are limited to 63 chars.
 	// Reject CREATE of overlong names to fail fast. UPDATE of already-existing overlong
 	// Ingress is allowed so ops can still patch/delete; reconcile uses hashed label keys.
@@ -34,9 +50,7 @@ func (s *Server) mutateIngress(ingress, oldIngress *networkextensionv1.Ingress, 
 			return nil, errors.New(msg)
 		}
 	}
-	// SNI 一旦开启无法在线关闭（腾讯云约束）。更新时若把某端口的 SNI 从开启改为关闭，
-	// 直接拒绝并提示用户删除该规则/监听器后重建，避免产生无法生效的静默配置。
-	if operation == v1.Update {
+	if _, isIBM := s.ingressValidater.(*ibm.Validater); !isIBM && operation == v1.Update {
 		if ok, msg := checkSNINotDisabledOnUpdate(oldIngress, ingress); !ok {
 			return nil, errors.New(msg)
 		}
@@ -51,21 +65,31 @@ func (s *Server) mutateIngress(ingress, oldIngress *networkextensionv1.Ingress, 
 		return nil, errors.New(msg)
 	}
 
-	_, err := s.ingressConverter.GetIngressLoadBalancers(ingress)
+	return nil, s.checkIngressTargets(ingress, operation)
+}
+
+func (s *Server) checkIngressTargets(ingress *networkextensionv1.Ingress, operation v1.Operation) error {
+	strict := s.ingressConverter.GetCloud() == constant.CloudIBM
+	targets, err := s.ingressConverter.GetIngressLoadBalancers(ingress)
 	if err != nil {
-		// 避免lb被删除后导致ingress无法正常更新
-		if operation == v1.Update && stderrors.Is(err, cloud.ErrLoadbalancerNotFound) {
-			return nil, nil
+		if !strict && operation == v1.Update && stderrors.Is(err, cloud.ErrLoadbalancerNotFound) {
+			return nil
 		}
-		return nil, err
+		return err
 	}
-
-	err = s.conflictHandler.IsIngressConflict(ingress)
-	if err != nil {
-		return nil, err
+	if !strict {
+		return s.conflictHandler.IsIngressConflict(ingress)
 	}
+	return s.conflictHandler.IsIngressConflictWithTargets(ingress, targets)
+}
 
-	return nil, nil
+func finalizerRemoval(old, current metav1.Object) bool {
+	finalizer := constant.FinalizerNameBcsIngressController
+	return !old.GetDeletionTimestamp().IsZero() && slices.Contains(old.GetFinalizers(), finalizer) &&
+		slices.Equal(pkgcommon.RemoveString(old.GetFinalizers(), finalizer), current.GetFinalizers()) &&
+		maps.Equal(old.GetLabels(), current.GetLabels()) &&
+		maps.Equal(old.GetAnnotations(), current.GetAnnotations()) &&
+		reflect.DeepEqual(old.GetOwnerReferences(), current.GetOwnerReferences())
 }
 
 // checkIngressNameLength rejects Ingress names longer than the k8s label key limit.
@@ -84,10 +108,8 @@ func checkIngressNameLength(ingress *networkextensionv1.Ingress) (bool, string) 
 	return true, ""
 }
 
-// checkSNINotDisabledOnUpdate rejects disabling SNI (1->0) on an existing HTTPS listener.
-// Tencent Cloud CLB does not support disabling SNI once enabled; the listener must be
-// deleted and recreated. This only compares the Ingress spec (old vs new) and cannot
-// detect SNI enabled out-of-band on the CLB console.
+// checkSNINotDisabledOnUpdate enforces Tencent Cloud CLB's restriction on disabling SNI online.
+// This only compares the Ingress spec (old vs new) and cannot detect SNI enabled on the CLB console.
 func checkSNINotDisabledOnUpdate(oldIngress, newIngress *networkextensionv1.Ingress) (bool, string) {
 	if oldIngress == nil {
 		return true, ""

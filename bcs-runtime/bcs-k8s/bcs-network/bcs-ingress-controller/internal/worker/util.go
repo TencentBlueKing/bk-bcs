@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
@@ -25,6 +26,7 @@ import (
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 )
 
@@ -168,6 +170,21 @@ func (h *EventHandler) patchListenerStatus(lis *networkextensionv1.Listener, lid
 	}
 	patchStruct := map[string]interface{}{
 		"status": listenerStatus,
+	}
+	if h.isIBM {
+		current := &networkextensionv1.Listener{}
+		if err := h.k8sCli.Get(h.ctx, k8stypes.NamespacedName{
+			Namespace: lis.Namespace, Name: lis.Name,
+		}, current); err != nil {
+			return errors.Wrap(err, "read listener before status update")
+		}
+		if current.UID != lis.UID || current.DeletionTimestamp != nil ||
+			!reflect.DeepEqual(current.Spec, lis.Spec) {
+			return cloud.PendingError(fmt.Sprintf("listener %s/%s changed during cloud ensure", lis.Namespace, lis.Name))
+		}
+		if current.ResourceVersion != "" {
+			patchStruct["metadata"] = map[string]string{"resourceVersion": current.ResourceVersion}
+		}
 	}
 	patchBytes, err := json.Marshal(patchStruct)
 	if err != nil {

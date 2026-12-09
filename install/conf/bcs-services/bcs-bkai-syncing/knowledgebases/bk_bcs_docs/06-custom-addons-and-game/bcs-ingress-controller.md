@@ -213,6 +213,8 @@ kubectl label ns game bcs-ingress-controller-inject=true
 
 ### 第三步：在工作负载的 `spec.template.metadata.annotations` 中声明使用端口池
 
+IBM 云必须在端口注解中为目标容器端口添加 `/hostport` 后缀，例如 `ports.portpools.networkextension.bkbcs.tencent.com: "<portpool-name> TCP 8080/hostport"`，并在匹配的 `spec.containers[].ports[]` 中声明 `containerPort: 8080` 和正的 `hostPort`（例如 `hostPort: 38080`）。缺少后缀或正的 `spec.containers[].ports[].hostPort` 时，Pod 创建会在端口分配前被拒绝。配置完整但 `status.hostIP` 尚为空的 Pod 允许创建，绑定保持 `NotReady` 并等待调度；HostIP 出现后使用 `HostIP:HostPort` 作为后端，监听器同步完成后绑定转为 `Ready`。
+
 ```yaml
 apiVersion: apps/v1
 kind: Deployment
@@ -262,6 +264,8 @@ Pod 创建后，`bcs-ingress-controller` 会自动完成两项注入：
 2. **Pod 注解与 DownwardAPI 文件通知**：
    - `status.portpools.networkextension.bkbcs.tencent.com`：绑定成功后由 `NotReady` 变为 **`Ready`**。
    - `poolbindings.portpool.networkextension.bkbcs.tencent.com`：包含负载均衡器 ID、VIP 列表、分配的 `startPort`/`endPort` 等完整 JSON 信息。业务进程可监听 `/etc/podinfo/annotations` 文件感知绑定完成。
+
+IBM 云场景下，首次从 PortPool 分配或复用已有 PortBinding 时，新创建 Pod 的上述环境变量仅使用负载均衡域名，例如单端口为 `alb.example.com:31000`，端口段为 `alb.example.com:31000-31010`，不包含 IP 快照。PortPool、PortBinding 状态及现有注解元数据仍保留 IP 与 DNS 信息，供诊断使用；其他云的环境变量规则保持不变。
 
 > **删除端口池注意事项**：若某个 `PortPool` 已有端口被 Pod 占用，禁止直接删除。需先执行 `kubectl get portbinding --all-namespaces` 查看占用端口的 Pod，清理对应工作负载释放端口后再删除 `PortPool`。
 

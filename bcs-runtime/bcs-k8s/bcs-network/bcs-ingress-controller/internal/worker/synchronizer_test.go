@@ -13,17 +13,22 @@
 package worker
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/mock"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/golang/mock/gomock"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/workqueue"
 	k8sfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -216,4 +221,40 @@ func TestEventHandler(t *testing.T) {
 			ctrl.Finish()
 		})
 	}
+}
+
+// TestPendingWorkerPaths checks the Listener status while IBM waits and after it succeeds.
+func TestPendingWorkerPaths(t *testing.T) {
+	li := &networkextensionv1.Listener{
+		ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: "default", Finalizers: []string{constant.FinalizerNameBcsIngressController}},
+		Spec:       networkextensionv1.ListenerSpec{LoadbalancerID: "lb", Port: 8080, Protocol: constant.ProtocolTCP},
+		Status:     networkextensionv1.ListenerStatus{Status: networkextensionv1.ListenerStatusSynced, ListenerID: "previous-id"},
+	}
+	scheme := runtime.NewScheme()
+	require.NoError(t, networkextensionv1.AddToScheme(scheme))
+	cli := k8sfake.NewFakeClientWithScheme(scheme, li)
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	lb := mock.NewMockLoadBalance(ctrl)
+	recorder := record.NewFakeRecorder(2)
+	h := NewEventHandler(EventHandlerOption{Cloud: constant.CloudIBM, Region: "region", LbID: "lb",
+		LbClient: lb, K8sCli: cli, ListenerEventer: recorder})
+	t.Cleanup(h.Stop)
+
+	key := k8stypes.NamespacedName{Name: li.Name, Namespace: li.Namespace}
+	pending := cloud.PendingError("ibm resource pending")
+	lb.EXPECT().EnsureListener("region", li).Return("", pending)
+	require.ErrorIs(t, h.ensureListener(li), pending)
+	got := &networkextensionv1.Listener{}
+	require.NoError(t, cli.Get(context.Background(), key, got))
+	require.Equal(t, networkextensionv1.ListenerStatusNotSynced, got.Status.Status)
+	require.Equal(t, pending.Error(), got.Status.Msg)
+	require.Contains(t, got.Finalizers, constant.FinalizerNameBcsIngressController)
+	require.Empty(t, recorder.Events)
+
+	lb.EXPECT().EnsureListener("region", got).Return("returned-id", nil)
+	require.NoError(t, h.ensureListener(got))
+	require.NoError(t, cli.Get(context.Background(), key, got))
+	require.Equal(t, networkextensionv1.ListenerStatusSynced, got.Status.Status)
+	require.Equal(t, "returned-id", got.Status.ListenerID)
 }

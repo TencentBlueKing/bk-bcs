@@ -63,6 +63,8 @@ const (
 	CloudGCP = "gcp"
 	// CloudAzure Azure cloud
 	CloudAzure = "azure"
+	// CloudIBM ibm cloud
+	CloudIBM = "ibm"
 
 	// EnvNameIsTCPUDPPortReuse env name for option if the loadbalancer provider support tcp udp port reuse
 	// if enabled, we will find protocol info in 4 layer listener name
@@ -208,6 +210,15 @@ const (
 
 	// MaxPortQuantityForEachLoadbalancer max port quantity for each loadbalancer
 	MaxPortQuantityForEachLoadbalancer = 4000
+
+	// IBMDefaultListenerQuota is the default IBM ALB listener quota.
+	IBMDefaultListenerQuota = 10
+	// IBMDefaultPoolQuota is the default IBM ALB pool quota.
+	IBMDefaultPoolQuota = 10
+	// IBMDefaultMemberQuota is the default IBM ALB member quota per pool.
+	IBMDefaultMemberQuota = 50
+	// IBMMaxPoliciesPerListener is the IBM policy limit per listener.
+	IBMMaxPoliciesPerListener = 10
 
 	// PortPoolItemProtocolDelimiter separate protocol in portpool item, like "TCP,UDP"
 	PortPoolItemProtocolDelimiter = ","

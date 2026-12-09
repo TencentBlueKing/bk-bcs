@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
@@ -25,6 +26,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/ibm/routeprotocol"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/utils"
 )
 
@@ -43,6 +46,8 @@ type IngressListenerConverter struct {
 	// Ingresses in these namespaces can bind services and workloads across namespaces
 	// even when IsNamespaced is true.
 	ExemptNamespaces map[string]struct{}
+	// Cloud identifies the cloud provider for listener generation.
+	Cloud string
 }
 
 // CheckIngressUpdateFinish return true if ingress update finished
@@ -102,6 +107,7 @@ func (c *IngressListenerConverter) CheckIngressUpdateFinish(ingress *networkexte
 func (c *IngressListenerConverter) GenerateListeners(ingress *networkextensionv1.Ingress,
 	lbObjs []*cloud.LoadBalanceObject) ([]networkextensionv1.Listener, []networkextensionv1.Listener, error) {
 
+	projectIBM := c.Cloud == constant.CloudIBM
 	var generatedListeners []networkextensionv1.Listener
 	var generatedSegListeners []networkextensionv1.Listener
 	for i, rule := range ingress.Spec.Rules {
@@ -110,21 +116,36 @@ func (c *IngressListenerConverter) GenerateListeners(ingress *networkextensionv1
 		ruleConverter.SetNamespaced(c.IsNamespaced)
 		ruleConverter.SetExemptNamespaces(c.ExemptNamespaces)
 		ruleConverter.SetTCPUDPPortReuse(c.IsTCPUDPPortReuse)
+		ruleConverter.SetCloud(c.Cloud)
+		if projectIBM {
+			ruleConverter.tcpSNIRoutes = routeprotocol.TCPSNI(rule.Protocol, rule.ListenerAttribute)
+		}
 		listeners, inErr := ruleConverter.DoConvert()
 		if inErr != nil {
 			blog.Errorf("convert rule[%d] failed, err %s", i, inErr.Error())
 			return nil, nil, fmt.Errorf("convert rule %d failed, err %s", i, inErr.Error())
 		}
+		if projectIBM {
+			routeprotocol.ProjectListeners(listeners, rule.Routes)
+		}
 		generatedListeners = append(generatedListeners, listeners...)
 	}
 	for i, mapping := range ingress.Spec.PortMappings {
+		if projectIBM {
+			mapping = routeprotocol.FlattenMapping(mapping)
+		}
 		mappingConverter := NewMappingConverter(c.Cli, lbObjs, ingress.GetName(), ingress.GetNamespace(), &mapping, c.IsTCPUDPPortReuse)
+		mappingConverter.cloud = c.Cloud
+		mappingConverter.defaultPoolWithCert = projectIBM && strings.EqualFold(mapping.Protocol, constant.ProtocolHTTPS)
 		mappingConverter.SetNamespaced(c.IsNamespaced)
 		mappingConverter.SetExemptNamespaces(c.ExemptNamespaces)
 		listeners, inErr := mappingConverter.DoConvert()
 		if inErr != nil {
 			blog.Errorf("convert mapping %d failed, err %s", i, inErr.Error())
 			return nil, nil, fmt.Errorf("convert mapping %d failed, err %s", i, inErr.Error())
+		}
+		if projectIBM {
+			routeprotocol.ProjectListeners(listeners, nil)
 		}
 		// if ignore segment, disable segment feature;
 		// if segment length is not set or equals to 1, disable segment feature;

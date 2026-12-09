@@ -31,8 +31,9 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/pkg/common"
 )
 
-// PortPoolHandler handler for port pool
+// PortPoolHandler reconciles the pool status, its bindings and the allocation cache.
 type PortPoolHandler struct {
+	cloud       string
 	namespace   string
 	region      string
 	k8sClient   client.Client
@@ -42,11 +43,13 @@ type PortPoolHandler struct {
 	lbNameCache *gocache.Cache
 }
 
-// newPortPoolHandler create port pool handler
-func newPortPoolHandler(ns, region string,
+// The ID and name caches are shared with other reconcilers.
+// An IBM pool also receives a target resolver from the reconciler.
+func newPortPoolHandler(ns, region, cloud string,
 	lbClient cloud.LoadBalance, k8sClient client.Client, poolCache *portpoolcache.Cache,
 	lbIDCache *gocache.Cache, lbNameCache *gocache.Cache) *PortPoolHandler {
 	return &PortPoolHandler{
+		cloud:       cloud,
 		namespace:   ns,
 		region:      region,
 		k8sClient:   k8sClient,
@@ -57,28 +60,68 @@ func newPortPoolHandler(ns, region string,
 	}
 }
 
-// ensure port pool
-// the returned bool value indicates whether you need to retry
+// ensurePortPool reports whether any item still needs reconciliation.
+// Persist item outcomes before publishing them to bindings and the allocation cache.
 // nolint  funlen
-func (pph *PortPoolHandler) ensurePortPool(pool *networkextensionv1.PortPool) (bool, error) {
-	defItemMap := make(map[string]*networkextensionv1.PortPoolItem)
+func (pph *PortPoolHandler) ensurePortPool(ctx context.Context, pool *networkextensionv1.PortPool) (bool, error) {
+	defItemMap, activeItemMap := indexPoolItems(pool)
+	poolItemHandler := pph.newPoolItemHandler(pool)
+	if err := verifyPoolLBs(pph.cloud, pool, poolItemHandler); err != nil {
+		return true, err
+	}
+
+	successDeletedKeyMap, failedDeletedKeyMap := processDeletedPoolItems(activeItemMap, defItemMap, poolItemHandler)
+	// Keep a separate slice because the cache update needs the original entries, including removed ones.
+	tmpItemsStatus := pool.Status.PoolItemStatuses
+	applyItemDeletions(pool, successDeletedKeyMap, failedDeletedKeyMap)
+
+	newItemStatusList, updateItemStatusMap, shouldRetry := reconcilePoolItems(pool, activeItemMap, poolItemHandler)
+	// Derive the overall state from the complete set of retained and newly reconciled items.
+	pool.Status.Status = getPortPoolStatus(pool)
+
+	if err := pph.k8sClient.Status().Update(context.Background(), pool, &client.UpdateOptions{}); err != nil {
+		return true, fmt.Errorf("update %s/%s status failed, err %s", pool.GetNamespace(), pool.GetName(), err.Error())
+	}
+
+	publishCache := func() {
+		poolKey := ingresscommon.GetNamespacedNameKey(pool.GetName(), pool.GetNamespace())
+		pph.ensureCache(poolKey, pool.GetAllocatePolicy(), tmpItemsStatus, successDeletedKeyMap, failedDeletedKeyMap,
+			newItemStatusList, updateItemStatusMap)
+	}
+	if pph.cloud == constant.CloudIBM {
+		// A binding update failure must not leave an IBM item allocatable after it loses readiness.
+		publishCache()
+	}
+
+	// Bindings use the persisted item status, including resolved load balancers.
+	if err := pph.ensurePortBinding(ctx, pool); err != nil {
+		return true, errors.Wrapf(err, "pool[%s/%s] ensurePortBinding failed", pool.GetNamespace(), pool.GetName())
+	}
+
+	if pph.cloud != constant.CloudIBM {
+		publishCache()
+	}
+
+	return len(failedDeletedKeyMap) != 0 || shouldRetry, nil
+}
+
+func indexPoolItems(pool *networkextensionv1.PortPool) (
+	map[string]*networkextensionv1.PortPoolItem, map[string]*networkextensionv1.PortPoolItemStatus) {
+	defItemMap := make(map[string]*networkextensionv1.PortPoolItem, len(pool.Spec.PoolItems))
 	for _, poolItem := range pool.Spec.PoolItems {
 		defItemMap[poolItem.GetKey()] = poolItem
 	}
-	activeItemMap := make(map[string]*networkextensionv1.PortPoolItemStatus)
+	// Both deletion and creation use the status captured at the start of this pass.
+	activeItemMap := make(map[string]*networkextensionv1.PortPoolItemStatus, len(pool.Status.PoolItemStatuses))
 	for _, poolItemStatus := range pool.Status.PoolItemStatuses {
 		activeItemMap[poolItemStatus.GetKey()] = poolItemStatus
 	}
+	return defItemMap, activeItemMap
+}
 
-	// item to delete
-	var delItemsStatus []*networkextensionv1.PortPoolItemStatus
-	for k := range activeItemMap {
-		if _, ok := defItemMap[k]; !ok {
-			delItemsStatus = append(delItemsStatus, activeItemMap[k])
-		}
-	}
-
-	poolItemHandler := &PortPoolItemHandler{
+func (pph *PortPoolHandler) newPoolItemHandler(pool *networkextensionv1.PortPool) *PortPoolItemHandler {
+	return &PortPoolItemHandler{
+		Cloud:         pph.cloud,
 		PortPoolName:  pool.Name,
 		Namespace:     pph.namespace,
 		DefaultRegion: pph.region,
@@ -86,82 +129,106 @@ func (pph *PortPoolHandler) ensurePortPool(pool *networkextensionv1.PortPool) (b
 		K8sClient:     pph.k8sClient,
 		ListenerAttr:  pool.Spec.ListenerAttribute,
 		lbIDCache:     pph.lbIDCache,
-		lbNameCache:   pph.lbNameCache}
+		lbNameCache:   pph.lbNameCache,
+	}
+}
 
-	// try to delete
+func verifyPoolLBs(cloudName string, pool *networkextensionv1.PortPool, handler *PortPoolItemHandler) error {
+	if cloudName != constant.CloudIBM {
+		return nil
+	}
+	established := make(map[string]bool)
+	for _, st := range pool.Status.PoolItemStatuses {
+		for _, lb := range st.PoolItemLoadBalancers {
+			established[lb.LoadbalancerID] = true
+		}
+	}
+	var toVerify []string
+	for _, item := range pool.Spec.PoolItems {
+		for _, lbID := range item.LoadBalancerIDs {
+			_, bareID, _ := ingresscommon.GetLbRegionAndName(lbID)
+			if bareID == "" {
+				bareID = lbID
+			}
+			if !established[bareID] {
+				toVerify = append(toVerify, lbID)
+			}
+		}
+	}
+	if len(toVerify) == 0 {
+		return nil
+	}
+	if _, err := handler.getCloudListenersByRegionIDs(toVerify, true); err != nil {
+		return fmt.Errorf("PortPool %s/%s: %w", pool.Namespace, pool.Name, err)
+	}
+	return nil
+}
+
+func processDeletedPoolItems(activeItemMap map[string]*networkextensionv1.PortPoolItemStatus,
+	defItemMap map[string]*networkextensionv1.PortPoolItem, handler *PortPoolItemHandler) (
+	map[string]struct{}, map[string]struct{}) {
+	// The first pass marks an item as deleting. Later passes wait for bindings and listeners to disappear.
 	successDeletedKeyMap := make(map[string]struct{})
 	failedDeletedKeyMap := make(map[string]struct{})
-	for _, delItemStatus := range delItemsStatus {
-		err := poolItemHandler.checkPortPoolItemDeletion(delItemStatus)
-		if err != nil {
+	for k, delItemStatus := range activeItemMap {
+		if _, ok := defItemMap[k]; ok {
+			continue
+		}
+		if err := handler.checkPortPoolItemDeletion(delItemStatus); err != nil {
 			blog.Warnf("cannot delete active item %s, err %s", delItemStatus.ItemName, err.Error())
 			failedDeletedKeyMap[delItemStatus.GetKey()] = struct{}{}
 		} else {
 			successDeletedKeyMap[delItemStatus.GetKey()] = struct{}{}
 		}
 	}
-	// delete from port pool status
-	tmpItemsStatus := pool.Status.PoolItemStatuses
-	pool.Status.PoolItemStatuses = make([]*networkextensionv1.PortPoolItemStatus, 0)
-	for _, itemStatus := range tmpItemsStatus {
-		if _, ok := successDeletedKeyMap[itemStatus.GetKey()]; !ok {
-			if _, inOk := failedDeletedKeyMap[itemStatus.GetKey()]; inOk {
-				itemStatus.Status = constant.PortPoolItemStatusDeleting
-			}
-			pool.Status.PoolItemStatuses = append(pool.Status.PoolItemStatuses, itemStatus)
-		}
-	}
+	return successDeletedKeyMap, failedDeletedKeyMap
+}
 
+func reconcilePoolItems(pool *networkextensionv1.PortPool, activeItemMap map[string]*networkextensionv1.PortPoolItemStatus,
+	handler *PortPoolItemHandler) ([]*networkextensionv1.PortPoolItemStatus, map[string]*networkextensionv1.PortPoolItemStatus, bool) {
 	shouldRetry := false
-	// try to add or update port pool item
 	newItemStatusList := make([]*networkextensionv1.PortPoolItemStatus, 0)
 	updateItemStatusMap := make(map[string]*networkextensionv1.PortPoolItemStatus)
 	for _, tmpItem := range pool.Spec.PoolItems {
-		var updateItemStatus *networkextensionv1.PortPoolItemStatus
-		var retry bool
-		tmpItemStatus, ok := activeItemMap[tmpItem.GetKey()]
-		if !ok {
-			updateItemStatus, retry = poolItemHandler.ensurePortPoolItem(tmpItem, nil)
+		tmpItemStatus := activeItemMap[tmpItem.GetKey()]
+		updateItemStatus, retry := handler.ensurePortPoolItem(tmpItem, tmpItemStatus)
+		if tmpItemStatus == nil {
 			newItemStatusList = append(newItemStatusList, updateItemStatus)
 		} else {
-			updateItemStatus, retry = poolItemHandler.ensurePortPoolItem(tmpItem, tmpItemStatus)
 			updateItemStatusMap[updateItemStatus.GetKey()] = updateItemStatus
 		}
+		// Continue reconciling the remaining items when a listener is still becoming ready.
 		if retry {
 			shouldRetry = true
 		}
 	}
+	// Refresh existing entries in place and append new ones in spec order.
 	for i, ts := range pool.Status.PoolItemStatuses {
-		if _, ok := updateItemStatusMap[ts.GetKey()]; ok {
-			pool.Status.PoolItemStatuses[i] = updateItemStatusMap[ts.GetKey()]
+		if updated, ok := updateItemStatusMap[ts.GetKey()]; ok {
+			pool.Status.PoolItemStatuses[i] = updated
 		}
 	}
 	pool.Status.PoolItemStatuses = append(pool.Status.PoolItemStatuses, newItemStatusList...)
-
-	pool.Status.Status = getPortPoolStatus(pool)
-
-	err := pph.k8sClient.Status().Update(context.Background(), pool, &client.UpdateOptions{})
-	if err != nil {
-		return true, fmt.Errorf("update %s/%s status failed, err %s", pool.GetNamespace(), pool.GetName(), err.Error())
-	}
-
-	// if portItem.external changed, update related portBinding
-	if err := pph.ensurePortBinding(pool); err != nil {
-		return true, errors.Wrapf(err, "pool[%s/%s] ensurePortBinding failed", pool.GetNamespace(), pool.GetName())
-	}
-
-	// update related cache
-	poolKey := ingresscommon.GetNamespacedNameKey(pool.GetName(), pool.GetNamespace())
-	pph.ensureCache(poolKey, pool.GetAllocatePolicy(), tmpItemsStatus, successDeletedKeyMap, failedDeletedKeyMap,
-		newItemStatusList, updateItemStatusMap)
-
-	if len(failedDeletedKeyMap) != 0 || shouldRetry {
-		return true, nil
-	}
-	return false, nil
+	return newItemStatusList, updateItemStatusMap, shouldRetry
 }
 
-// OnDelete delete port pool
+// applyItemDeletions keeps pending items visible and preserves the order of surviving statuses.
+func applyItemDeletions(pool *networkextensionv1.PortPool, deleted, failed map[string]struct{}) {
+	remaining := make([]*networkextensionv1.PortPoolItemStatus, 0)
+	for _, status := range pool.Status.PoolItemStatuses {
+		if _, ok := deleted[status.GetKey()]; ok {
+			continue
+		}
+		if _, ok := failed[status.GetKey()]; ok {
+			status.Status = constant.PortPoolItemStatusDeleting
+		}
+		remaining = append(remaining, status)
+	}
+	pool.Status.PoolItemStatuses = remaining
+}
+
+// deletePortPool retains the finalizer until a later pass sees an empty status list.
+// Each pass persists partial progress so cleanup can continue after a controller restart.
 func (pph *PortPoolHandler) deletePortPool(pool *networkextensionv1.PortPool) (bool, error) {
 	if len(pool.Status.PoolItemStatuses) == 0 {
 		pool.Finalizers = common.RemoveString(pool.Finalizers, constant.FinalizerNameBcsIngressController)
@@ -173,6 +240,7 @@ func (pph *PortPoolHandler) deletePortPool(pool *networkextensionv1.PortPool) (b
 	}
 
 	poolItemHandler := &PortPoolItemHandler{
+		Cloud:         pph.cloud,
 		PortPoolName:  pool.Name,
 		Namespace:     pph.namespace,
 		DefaultRegion: pph.region,
@@ -185,7 +253,8 @@ func (pph *PortPoolHandler) deletePortPool(pool *networkextensionv1.PortPool) (b
 	pph.poolCache.Lock()
 	defer pph.poolCache.Unlock()
 
-	// collect delete results
+	// The lock spans deletion checks and cache updates so allocations see their outcomes together.
+	// Check every item even when another item still has bindings.
 	successDeletedKeyMap := make(map[string]struct{})
 	failedDeletedKeyMap := make(map[string]struct{})
 	for _, itemStatus := range pool.Status.PoolItemStatuses {
@@ -199,23 +268,16 @@ func (pph *PortPoolHandler) deletePortPool(pool *networkextensionv1.PortPool) (b
 		}
 	}
 
-	// delete from port pool status
+	// Record pending deletions in Kubernetes before changing the allocator.
 	tmpItemsStatus := pool.Status.PoolItemStatuses
-	pool.Status.PoolItemStatuses = make([]*networkextensionv1.PortPoolItemStatus, 0)
-	for _, itemStatus := range tmpItemsStatus {
-		if _, ok := successDeletedKeyMap[itemStatus.GetKey()]; !ok {
-			if _, inOk := failedDeletedKeyMap[itemStatus.GetKey()]; inOk {
-				itemStatus.Status = constant.PortPoolItemStatusDeleting
-			}
-			pool.Status.PoolItemStatuses = append(pool.Status.PoolItemStatuses, itemStatus)
-		}
-	}
+	applyItemDeletions(pool, successDeletedKeyMap, failedDeletedKeyMap)
 	if err := pph.k8sClient.Status().Update(context.Background(), pool, &client.UpdateOptions{}); err != nil {
 		return true, fmt.Errorf("update pool %s/%s failed when port pool was deleted, err %s",
 			pool.GetNamespace(), pool.GetName(), err.Error())
 	}
 
-	// delete item from pool cache
+	// Evict successfully removed items by their original keys.
+	// Pending items remain in the cache with their deleting status.
 	poolKey := ingresscommon.GetNamespacedNameKey(pool.GetName(), pool.GetNamespace())
 	for _, itemStatus := range tmpItemsStatus {
 		itemKey := itemStatus.GetKey()
@@ -231,63 +293,73 @@ func (pph *PortPoolHandler) deletePortPool(pool *networkextensionv1.PortPool) (b
 	return true, nil
 }
 
-// if poolItem.external changed, update related portBinding
-func (pph *PortPoolHandler) ensurePortBinding(pool *networkextensionv1.PortPool) error {
-	for i, poolItem := range pool.Spec.PoolItems {
-		portBindingList := &networkextensionv1.PortBindingList{}
-		labelKey := utils.GenPortBindingLabel(pool.GetName(), pool.GetNamespace())
-		if err := pph.k8sClient.List(context.Background(), portBindingList,
-			client.MatchingLabels{labelKey: poolItem.ItemName}); err != nil {
+// ensurePortBinding propagates per-item settings and resolved targets to existing allocations.
+// Each binding can contain assignments from more than one pool.
+func (pph *PortPoolHandler) ensurePortBinding(ctx context.Context, pool *networkextensionv1.PortPool) error {
+	statuses := make(map[string]*networkextensionv1.PortPoolItemStatus)
+	for _, status := range pool.Status.PoolItemStatuses {
+		statuses[status.ItemName] = status
+	}
+	labelKey := utils.GenPortBindingLabel(pool.Name, pool.Namespace)
+	for _, poolItem := range pool.Spec.PoolItems {
+		poolStatus, ok := statuses[poolItem.ItemName]
+		if !ok {
+			return fmt.Errorf("pool %s/%s item %s has no status", pool.Namespace, pool.Name, poolItem.ItemName)
+		}
+		bindings := &networkextensionv1.PortBindingList{}
+		if err := pph.k8sClient.List(ctx, bindings, client.MatchingLabels{labelKey: poolItem.ItemName}); err != nil {
 			return errors.Wrapf(err, "list portBinding with label['%s'='%s'] failed", labelKey, poolItem.ItemName)
 		}
-
-		poolStatus := pool.Status.PoolItemStatuses[i]
-		for _, portBinding := range portBindingList.Items {
-			changed := false
-			cpPortBinding := portBinding.DeepCopy()
-			for idx, portBindingItem := range cpPortBinding.Spec.PortBindingList {
-				// check if same item
-				if portBindingItem.GetKey() != poolItem.GetKey() ||
-					portBindingItem.PoolName != pool.Name ||
-					portBindingItem.PoolNamespace != pool.Namespace {
-					continue
-				}
-				// check if external changed
-				if portBindingItem.External != poolItem.External {
-					cpPortBinding.Spec.PortBindingList[idx].External = poolItem.External
-					changed = true
-				}
-				// 支持用户新增LBID
-				if !reflect.DeepEqual(portBindingItem.LoadBalancerIDs, poolItem.LoadBalancerIDs) {
-					cpPortBinding.Spec.PortBindingList[idx].LoadBalancerIDs = poolItem.LoadBalancerIDs
-					changed = true
-				}
-				if !reflect.DeepEqual(portBindingItem.PoolItemLoadBalancers, poolStatus.PoolItemLoadBalancers) {
-					cpPortBinding.Spec.PortBindingList[idx].PoolItemLoadBalancers = poolStatus.PoolItemLoadBalancers
-					changed = true
-				}
-				// 支持portBinding上附加拨测任务
-				if !reflect.DeepEqual(portBindingItem.UptimeCheck, poolItem.UptimeCheck) {
-					cpPortBinding.Spec.PortBindingList[idx].UptimeCheck = poolItem.UptimeCheck
-					changed = true
-				}
+		for _, binding := range bindings.Items {
+			updated := binding.DeepCopy()
+			if !applyPoolItemToBinding(pool, poolItem, poolStatus, updated) {
+				continue
 			}
 
-			if changed {
-				blog.Infof("pool[%s/%s].poolItem[%s] changed, update related portBinding", pool.GetNamespace(),
-					pool.GetName(), poolItem.ItemName)
-				if err := pph.k8sClient.Update(context.Background(), cpPortBinding,
-					&client.UpdateOptions{}); err != nil {
-					return errors.Wrapf(err, "update portBinding[%s/%s] failed", cpPortBinding.GetNamespace(),
-						cpPortBinding.GetName())
-				}
+			// Write all changed assignments together to avoid updating the same binding repeatedly.
+			blog.Infof("pool[%s/%s].poolItem[%s] changed, update related portBinding", pool.Namespace,
+				pool.Name, poolItem.ItemName)
+			if err := pph.k8sClient.Update(ctx, updated, &client.UpdateOptions{}); err != nil {
+				return errors.Wrapf(err, "update portBinding[%s/%s] failed", updated.Namespace, updated.Name)
 			}
 		}
 	}
-
 	return nil
 }
 
+func applyPoolItemToBinding(pool *networkextensionv1.PortPool, poolItem *networkextensionv1.PortPoolItem,
+	poolStatus *networkextensionv1.PortPoolItemStatus, binding *networkextensionv1.PortBinding) bool {
+	changed := false
+	for _, item := range binding.Spec.PortBindingList {
+		// The label selects candidate binding objects. Match each assignment to its pool and item.
+		if item.GetKey() != poolItem.GetKey() || item.PoolName != pool.Name || item.PoolNamespace != pool.Namespace {
+			continue
+		}
+		// Copy allocation settings directly from the desired item.
+		if item.External != poolItem.External {
+			item.External = poolItem.External
+			changed = true
+		}
+		// A pool may gain load balancer IDs after a port was bound.
+		if !reflect.DeepEqual(item.LoadBalancerIDs, poolItem.LoadBalancerIDs) {
+			item.LoadBalancerIDs = poolItem.LoadBalancerIDs
+			changed = true
+		}
+		// Resolved load balancers come from item status and can change independently of the requested IDs.
+		if !reflect.DeepEqual(item.PoolItemLoadBalancers, poolStatus.PoolItemLoadBalancers) {
+			item.PoolItemLoadBalancers = poolStatus.PoolItemLoadBalancers
+			changed = true
+		}
+		// Propagate uptime checks to the listeners managed through this binding.
+		if !reflect.DeepEqual(item.UptimeCheck, poolItem.UptimeCheck) {
+			item.UptimeCheck = poolItem.UptimeCheck
+			changed = true
+		}
+	}
+	return changed
+}
+
+// ensureCache applies persisted additions, updates and deletion outcomes under one lock.
 func (pph *PortPoolHandler) ensureCache(poolKey string, allocatePolicy string, tmpItemsStatus []*networkextensionv1.
 	PortPoolItemStatus,
 	successDeletedKeyMap, failedDeletedKeyMap map[string]struct{}, newItemStatusList []*networkextensionv1.
@@ -309,7 +381,8 @@ func (pph *PortPoolHandler) ensureCache(poolKey string, allocatePolicy string, t
 			blog.Infof("delete port pool %s item %s", poolKey, itemStatus.ItemName)
 		}
 	}
-	// add item to pool cache
+	// New items need their allocation range initialized with the pool policy.
+	// A cache insertion error is logged while the other items still receive their updates.
 	for _, itemStatus := range newItemStatusList {
 		if err := pph.poolCache.AddPortPoolItem(poolKey, allocatePolicy, itemStatus); err != nil {
 			blog.Warnf("failed to add port pool %s item %v to cache, err %s", poolKey, itemStatus, err.Error())
@@ -317,7 +390,7 @@ func (pph *PortPoolHandler) ensureCache(poolKey string, allocatePolicy string, t
 			blog.Infof("add port pool %s item %v to cache", poolKey, itemStatus)
 		}
 	}
-	// update item status
+	// Existing items retain their allocated ports when their status is refreshed.
 	for _, itemStatus := range updateItemStatusMap {
 		pph.poolCache.SetPortPoolItemStatus(poolKey, itemStatus) // nolint
 		blog.Infof("set port pool %s item %s status to %s", poolKey, itemStatus.ItemName, itemStatus.Status)

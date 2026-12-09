@@ -1094,7 +1094,7 @@ func TestAllocContigIdempotentConc(t *testing.T) {
 
 func TestRangesOverlap(t *testing.T) {
 	tests := []struct {
-		name                           string
+		name                       string
 		aStart, aEnd, bStart, bEnd int
 		want                       bool
 	}{

@@ -25,10 +25,12 @@ import (
 	k8slabels "k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/ibm"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/utils"
@@ -37,11 +39,13 @@ import (
 
 // MappingConverter mapping generator
 type MappingConverter struct {
-	cli              client.Client
-	lbs              []*cloud.LoadBalanceObject
-	ingressName      string
-	ingressNamespace string
-	mapping          *networkextensionv1.IngressPortMapping
+	defaultPoolWithCert bool
+	cloud               string
+	cli                 client.Client
+	lbs                 []*cloud.LoadBalanceObject
+	ingressName         string
+	ingressNamespace    string
+	mapping             *networkextensionv1.IngressPortMapping
 	// if true, ingress can only select service, endpoint and workload in the same namespace
 	isNamespaced bool
 	// exemptNamespaces namespaces exempt from namespace scope restriction.
@@ -233,22 +237,24 @@ func (mg *MappingConverter) DoConvert() ([]networkextensionv1.Listener, error) {
 
 			// contruct converter for every single segment listener
 			newSegConverter := &segmentListenerConverter{
-				ingressName:       mg.ingressName,
-				ingressNamespace:  mg.ingressNamespace,
-				protocol:          mg.mapping.Protocol,
-				region:            lb.Region,
-				lbID:              lb.LbID,
-				startPort:         startPort,
-				endPort:           endPort,
-				rsStartPort:       rsStartPort,
-				hostPort:          mg.mapping.HostPort,
-				ignoreSegment:     mg.mapping.IgnoreSegment,
-				segmentLength:     mg.mapping.SegmentLength,
-				pod:               pod,
-				listenerAttr:      mg.mapping.ListenerAttribute,
-				routes:            mg.mapping.Routes,
-				certs:             mg.mapping.Certificate,
-				isTCPUDPPortReuse: mg.isTCPUDPPortReuse,
+				defaultPoolWithCert: mg.defaultPoolWithCert,
+				cloud:               mg.cloud,
+				ingressName:         mg.ingressName,
+				ingressNamespace:    mg.ingressNamespace,
+				protocol:            mg.mapping.Protocol,
+				region:              lb.Region,
+				lbID:                lb.LbID,
+				startPort:           startPort,
+				endPort:             endPort,
+				rsStartPort:         rsStartPort,
+				hostPort:            mg.mapping.HostPort,
+				ignoreSegment:       mg.mapping.IgnoreSegment,
+				segmentLength:       mg.mapping.SegmentLength,
+				pod:                 pod,
+				listenerAttr:        mg.mapping.ListenerAttribute,
+				routes:              mg.mapping.Routes,
+				certs:               mg.mapping.Certificate,
+				isTCPUDPPortReuse:   mg.isTCPUDPPortReuse,
 			}
 			listeners, err := newSegConverter.generateSegmentListener()
 			if err != nil {
@@ -262,22 +268,24 @@ func (mg *MappingConverter) DoConvert() ([]networkextensionv1.Listener, error) {
 
 // segmentListenerConverter converter for segment listener
 type segmentListenerConverter struct {
-	ingressName       string
-	ingressNamespace  string
-	protocol          string
-	region            string
-	lbID              string
-	startPort         int
-	endPort           int
-	rsStartPort       int
-	hostPort          bool
-	ignoreSegment     bool
-	segmentLength     int
-	pod               *k8scorev1.Pod
-	listenerAttr      *networkextensionv1.IngressListenerAttribute
-	routes            []networkextensionv1.IngressPortMappingLayer7Route
-	certs             *networkextensionv1.IngressListenerCertificate
-	isTCPUDPPortReuse bool
+	defaultPoolWithCert bool
+	cloud               string
+	ingressName         string
+	ingressNamespace    string
+	protocol            string
+	region              string
+	lbID                string
+	startPort           int
+	endPort             int
+	rsStartPort         int
+	hostPort            bool
+	ignoreSegment       bool
+	segmentLength       int
+	pod                 *k8scorev1.Pod
+	listenerAttr        *networkextensionv1.IngressListenerAttribute
+	routes              []networkextensionv1.IngressPortMappingLayer7Route
+	certs               *networkextensionv1.IngressListenerCertificate
+	isTCPUDPPortReuse   bool
 }
 
 func (slc *segmentListenerConverter) generateSegmentListener() ([]networkextensionv1.Listener, error) {
@@ -343,12 +351,10 @@ func (slc *segmentListenerConverter) generateListener(start, end, rsStart int) (
 		li.Labels[networkextensionv1.LabelKeyForUptimeCheckListener] = networkextensionv1.LabelValueTrue
 	}
 
-	if slc.certs == nil && len(slc.routes) == 0 {
+	li.Spec.Certificate = slc.certs
+	if (slc.certs == nil || slc.defaultPoolWithCert) && len(slc.routes) == 0 {
 		li.Spec.TargetGroup = slc.generateListenerTargetGroup(rsStart)
 		return li, nil
-	}
-	if slc.certs != nil {
-		li.Spec.Certificate = slc.certs
 	}
 	li.Spec.Rules = slc.generateListenerRules(rsStart)
 	return li, nil
@@ -373,7 +379,11 @@ func (slc *segmentListenerConverter) generateListenerTargetGroup(rsPort int) *ne
 	targetGroup := &networkextensionv1.ListenerTargetGroup{
 		TargetGroupProtocol: slc.protocol,
 	}
-	if slc.pod == nil || len(slc.pod.Status.PodIP) == 0 {
+	if slc.pod == nil {
+		return targetGroup
+	}
+	isIBM := slc.cloud == constant.CloudIBM
+	if isIBM && (!slc.hostPort || slc.pod.Status.HostIP == "") || !isIBM && slc.pod.Status.PodIP == "" {
 		return targetGroup
 	}
 	backend := networkextensionv1.ListenerBackend{
@@ -382,11 +392,23 @@ func (slc *segmentListenerConverter) generateListenerTargetGroup(rsPort int) *ne
 		Weight: networkextensionv1.DefaultWeight,
 	}
 	// if hostPort is specified, use hostPort as backend port
-	if hostPort := GetPodHostPortByPort(slc.pod, int32(rsPort)); slc.hostPort &&
-		hostPort != 0 {
-		backend.IP = slc.pod.Status.HostIP
-		backend.Port = int(hostPort)
+	if slc.hostPort {
+		hostPort := slc.lookupHostPort(int32(rsPort))
+		if isIBM && hostPort == 0 {
+			return targetGroup
+		}
+		if hostPort != 0 {
+			backend.IP = slc.pod.Status.HostIP
+			backend.Port = int(hostPort)
+		}
 	}
 	targetGroup.Backends = append(targetGroup.Backends, backend)
 	return targetGroup
+}
+
+func (slc *segmentListenerConverter) lookupHostPort(rsPort int32) int32 {
+	if slc.cloud == constant.CloudIBM {
+		return ibm.FindPodHostPort(slc.pod, intstr.FromInt(int(rsPort)), slc.protocol)
+	}
+	return GetPodHostPortByPort(slc.pod, rsPort)
 }

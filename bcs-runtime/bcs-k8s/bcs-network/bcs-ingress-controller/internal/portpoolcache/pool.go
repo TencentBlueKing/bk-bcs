@@ -19,6 +19,7 @@ import (
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
 
@@ -27,13 +28,15 @@ type CachePool struct {
 	PoolKey        string
 	ItemList       []*CachePoolItem
 	AllocatePolicy string
+	cloud          string
 }
 
 // NewCachePool create cache pool
-func NewCachePool(key string, allocatePolicy string) *CachePool {
+func NewCachePool(key, allocatePolicy, cloud string) *CachePool {
 	return &CachePool{
 		PoolKey:        key,
 		AllocatePolicy: allocatePolicy,
+		cloud:          cloud,
 	}
 }
 
@@ -60,7 +63,7 @@ func (cp *CachePool) AddPoolItem(itemStatus *networkextensionv1.PortPoolItemStat
 	if cp.HasItem(itemStatus.GetKey()) {
 		return fmt.Errorf("item %s of pool %s already exists", itemStatus.GetKey(), cp.GetKey())
 	}
-	poolItem, err := NewCachePoolItem(cp.GetKey(), itemStatus)
+	poolItem, err := NewCachePoolItem(cp.GetKey(), cp.cloud, itemStatus)
 	if err != nil {
 		return fmt.Errorf("new cache pool item failed, err %s", err.Error())
 	}
@@ -140,7 +143,8 @@ func (cp *CachePool) AllocatePortBinding(protocol, itemName string) (
 			}, nil
 		}
 	}
-	return nil, AllocatedPortItem{}, fmt.Errorf("no available port in pool %s for protocol %s", cp.PoolKey, protocol)
+	return nil, AllocatedPortItem{}, cp.allocationError(protocol, itemName,
+		fmt.Errorf("no available port in pool %s for protocol %s", cp.PoolKey, protocol))
 }
 
 // AllocateAllProtocolPortBinding allocate ports with all protocols, if itemName is set,
@@ -186,7 +190,28 @@ func (cp *CachePool) AllocateAllProtocolPortBinding(itemName string) (
 		}
 		return item.ItemStatus, retMap, nil
 	}
-	return nil, nil, fmt.Errorf("no suitable item in pool %s", cp.PoolKey)
+	return nil, nil, cp.allocationError("", itemName, fmt.Errorf("no suitable item in pool %s", cp.PoolKey))
+}
+
+func (cp *CachePool) allocationError(protocol, itemName string, err error) error {
+	if cp.cloud != constant.CloudIBM {
+		return err
+	}
+	for _, item := range cp.ItemList {
+		if (itemName != "" && item.ItemStatus.ItemName != itemName) || !item.allocationBlocked() {
+			continue
+		}
+		if protocol != "" {
+			if _, ok := item.PortListMap[protocol]; !ok {
+				continue
+			}
+		} else if len(item.ProtocolList) < 2 {
+			continue
+		}
+		return fmt.Errorf("%w; IBM item %s is not Ready (status=%q): %s",
+			err, item.ItemStatus.ItemName, item.Status, item.ItemStatus.Message)
+	}
+	return err
 }
 
 // ReleasePortBinding release port to port pool cache

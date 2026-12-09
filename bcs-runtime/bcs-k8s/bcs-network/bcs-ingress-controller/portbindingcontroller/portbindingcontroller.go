@@ -125,7 +125,7 @@ func (pbr *PortBindingReconciler) Reconcile(req ctrl.Request) (ctrl.Result, erro
 			return res, err1
 		}
 
-		pbhandler = newPodPortBindingHandler(pbr.ctx, pbr.k8sClient, pbr.eventer, pod)
+		pbhandler = newPodPortBindingHandler(pbr.ctx, pbr.k8sClient, pbr.eventer, pod, pbr.opts.Cloud)
 	case networkextensionv1.PortBindingTypeNode:
 		if !pbr.checkPortAllocate(node) {
 			return ctrl.Result{Requeue: true, RequeueAfter: time.Second * 10}, nil
@@ -135,7 +135,7 @@ func (pbr *PortBindingReconciler) Reconcile(req ctrl.Request) (ctrl.Result, erro
 		if !valid {
 			return res, err1
 		}
-		pbhandler = newNodePortBindingHandler(pbr.ctx, pbr.k8sClient, pbr.eventer, node, pbr.nodeBindCache)
+		pbhandler = newNodePortBindingHandler(pbr.ctx, pbr.k8sClient, pbr.eventer, node, pbr.nodeBindCache, pbr.opts.Cloud)
 	default:
 		blog.Warnf("unknown portBindingType: %s", portBindingType)
 		return ctrl.Result{
@@ -323,12 +323,12 @@ func (pbr *PortBindingReconciler) cleanPortBinding(portBinding *networkextension
 	var pbhandler iPortBindingHandler
 	switch portBinding.Status.PortBindingType {
 	case networkextensionv1.PortBindingTypeNode:
-		pbhandler = newNodePortBindingHandler(pbr.ctx, pbr.k8sClient, pbr.eventer, nil, pbr.nodeBindCache)
+		pbhandler = newNodePortBindingHandler(pbr.ctx, pbr.k8sClient, pbr.eventer, nil, pbr.nodeBindCache, pbr.opts.Cloud)
 	case networkextensionv1.PortBindingTypePod:
-		pbhandler = newPodPortBindingHandler(pbr.ctx, pbr.k8sClient, pbr.eventer, nil)
+		pbhandler = newPodPortBindingHandler(pbr.ctx, pbr.k8sClient, pbr.eventer, nil, pbr.opts.Cloud)
 	default:
 		// support low version, use pod portbinding handler as default
-		pbhandler = newPodPortBindingHandler(pbr.ctx, pbr.k8sClient, pbr.eventer, nil)
+		pbhandler = newPodPortBindingHandler(pbr.ctx, pbr.k8sClient, pbr.eventer, nil, pbr.opts.Cloud)
 	}
 	// change port binding status to PortBindingStatusCleaned
 	retry, err := pbhandler.cleanPortBinding(portBinding)
@@ -373,7 +373,7 @@ func (pbr *PortBindingReconciler) getPortBindingPredicate() predicate.Predicate 
 			if !okNew || !okOld {
 				return true
 			}
-			// todo 确认status的比较是否需要？
+			// Status changes can require reconciliation even when the spec stays the same.
 			if reflect.DeepEqual(newPoolBinding.Spec, oldPoolBinding.Spec) &&
 				reflect.DeepEqual(newPoolBinding.Status.PortBindingStatusList,
 					oldPoolBinding.Status.PortBindingStatusList) &&
@@ -482,7 +482,7 @@ func (pbr *PortBindingReconciler) podPortBindingPreCheck(portBindingType string,
 		return false, res, err
 	}
 
-	if len(pod.Status.PodIP) == 0 {
+	if pbr.opts.Cloud != constant.CloudIBM && len(pod.Status.PodIP) == 0 {
 		blog.V(5).Infof("pod %s/%s has not pod ip, requeue it", pod.GetName(), pod.GetNamespace())
 		return false, ctrl.Result{
 			Requeue:      true,
@@ -500,7 +500,7 @@ func (pbr *PortBindingReconciler) nodePortBindingPreCheck(portBindingType string
 		return false, res, err
 	}
 
-	if !pbr.isNodeValid(node) {
+	if pbr.opts.Cloud != constant.CloudIBM && !pbr.isNodeValid(node) {
 		return false, ctrl.Result{
 			Requeue:      true,
 			RequeueAfter: 3 * time.Second,

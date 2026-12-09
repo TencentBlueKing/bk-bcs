@@ -196,6 +196,9 @@ func (ir *IngressReconciler) addFinalizerForIngress(ingress *networkextensionv1.
 	if err := ir.Client.Update(context.Background(), ingress, &client.UpdateOptions{}); err != nil {
 		blog.Warnf("add finalizer for ingress %s/%s failed, err %s",
 			ingress.GetName(), ingress.GetNamespace(), err.Error())
+		if ir.Option.Cloud == constant.CloudIBM {
+			return err
+		}
 	}
 	blog.V(3).Infof("add finalizer for ingress %s/%s successfully", ingress.GetName(), ingress.GetNamespace())
 	return nil

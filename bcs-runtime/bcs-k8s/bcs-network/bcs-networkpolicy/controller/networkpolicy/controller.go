@@ -1021,7 +1021,7 @@ func (npc *NetworkPolicyController) getIngressNetworkPolicyEnabledPods(nodeIP st
 			}
 			_, ok := policy.TargetPods[pod.Status.PodIP]
 			if ok && (policy.PolicyType == "both" || policy.PolicyType == "ingress") {
-				blog.V(2).Infof("Found pod name: " + pod.ObjectMeta.Name + " namespace: " + pod.ObjectMeta.Namespace + " for which network policies need to be applied.")
+				blog.V(2).Info("Found pod name: " + pod.ObjectMeta.Name + " namespace: " + pod.ObjectMeta.Namespace + " for which network policies need to be applied.")
 				nodePods[pod.Status.PodIP] = controller.PodInfo{IP: pod.Status.PodIP,
 					Name:      pod.ObjectMeta.Name,
 					Namespace: pod.ObjectMeta.Namespace,
@@ -1054,7 +1054,7 @@ func (npc *NetworkPolicyController) getEgressNetworkPolicyEnabledPods(nodeIP str
 			}
 			_, ok := policy.TargetPods[pod.Status.PodIP]
 			if ok && (policy.PolicyType == "both" || policy.PolicyType == "egress") {
-				blog.V(2).Infof("Found pod name: " + pod.ObjectMeta.Name + " namespace: " + pod.ObjectMeta.Namespace + " for which network policies need to be applied.")
+				blog.V(2).Info("Found pod name: " + pod.ObjectMeta.Name + " namespace: " + pod.ObjectMeta.Namespace + " for which network policies need to be applied.")
 				nodePods[pod.Status.PodIP] = controller.PodInfo{IP: pod.Status.PodIP,
 					Name:      pod.ObjectMeta.Name,
 					Namespace: pod.ObjectMeta.Namespace,

@@ -22,7 +22,7 @@ import (
 
 const (
 	// LibCallStatusErr error shows during lib call
-	LibCallStatusErr = "err"
+	LibCallStatusErr        = "err"
 	LibCallStatusPartialErr = "partial_err"
 	// LibCallStatusTimeout timeout during lib call
 	LibCallStatusTimeout = "timeout"
@@ -30,6 +30,10 @@ const (
 	LibCallStatusOK = "ok"
 	// LibCallStatusExceedLimit lib call exceed limit
 	LibCallStatusExceedLimit = "exceed_limit"
+	// LibCallStatusConflict lib call conflicts with resource state
+	LibCallStatusConflict = "conflict"
+	// LibCallStatusRateLimited lib call is rate limited
+	LibCallStatusRateLimited = "rate_limited"
 	// LibCallStatusLBLock operate lb is locked
 	LibCallStatusLBLock = "lb_lock"
 
@@ -68,7 +72,7 @@ var (
 		Help:      "The total number of requests for bkbcs ingress controller to call other system api",
 	}, []string{"system", "handler", "method", "status"})
 	// LibRequestTotal exposes lib-layer outbound request counter for tests and dashboards.
-	LibRequestTotal = requestsTotalLib
+	LibRequestTotal   = requestsTotalLib
 	requestLatencyLib = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: "bkbcs_ingressctrl",
 		Subsystem: "lib",

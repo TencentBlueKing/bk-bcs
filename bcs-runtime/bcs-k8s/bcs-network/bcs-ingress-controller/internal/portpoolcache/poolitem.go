@@ -17,6 +17,7 @@ import (
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
 
@@ -26,6 +27,7 @@ type CachePoolItem struct {
 	PoolKey      string
 	ProtocolList []string
 	Status       string
+	cloud        string
 	// ItemStatus is port pool item in original PortPool applied by user
 	ItemStatus *networkextensionv1.PortPoolItemStatus
 	// key: protocol, value: port list
@@ -34,6 +36,9 @@ type CachePoolItem struct {
 
 // GetAllocatablePortNum return allocatable port num for protocol, if protocol is "", return all protocol's port
 func (cpi *CachePoolItem) GetAllocatablePortNum(protocol string) int {
+	if cpi.allocationBlocked() {
+		return 0
+	}
 	if protocol != "" {
 		list, ok := cpi.PortListMap[protocol]
 		if !ok {
@@ -63,9 +68,13 @@ func (cpi *CachePoolItem) GetAllocatablePortNum(protocol string) int {
 	return availablePortNum
 }
 
+func (cpi *CachePoolItem) allocationBlocked() bool {
+	return cpi.cloud == constant.CloudIBM && cpi.Status != constant.PortPoolItemStatusReady
+}
+
 // NewCachePoolItem create pool item object
 func NewCachePoolItem(
-	poolKey string, itemStatus *networkextensionv1.PortPoolItemStatus) (*CachePoolItem, error) {
+	poolKey, cloud string, itemStatus *networkextensionv1.PortPoolItemStatus) (*CachePoolItem, error) {
 	if itemStatus == nil {
 		return nil, fmt.Errorf("original item status cannot be empty")
 	}
@@ -74,6 +83,7 @@ func NewCachePoolItem(
 	}
 	newItem := &CachePoolItem{
 		PoolKey:      poolKey,
+		cloud:        cloud,
 		ProtocolList: itemStatus.Protocol,
 		ItemStatus:   itemStatus,
 		Status:       itemStatus.Status,
@@ -118,6 +128,9 @@ func (cpi *CachePoolItem) IncreaseEndPort(endPort int) error {
 
 // AllocateAllProtocolPort allocate one port with all protocol
 func (cpi *CachePoolItem) AllocateAllProtocolPort() map[string]*CachePort {
+	if cpi.allocationBlocked() {
+		return nil
+	}
 	retMap := make(map[string]*CachePort)
 	if len(cpi.ProtocolList) < 2 {
 		// Note: AllocateAllProtocolPort方法需要同时分配TCP、UDP协议端口
@@ -152,6 +165,9 @@ func (cpi *CachePoolItem) AllocateAllProtocolPort() map[string]*CachePort {
 
 // Allocate allocate one port with given protocol
 func (cpi *CachePoolItem) Allocate(protocol string) *CachePort {
+	if cpi.allocationBlocked() {
+		return nil
+	}
 	list, ok := cpi.PortListMap[protocol]
 	if !ok {
 		return nil

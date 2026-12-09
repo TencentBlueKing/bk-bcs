@@ -15,8 +15,10 @@ package webhookserver
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
+	v1 "k8s.io/api/admission/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	k8slabels "k8s.io/apimachinery/pkg/labels"
 	k8sselection "k8s.io/apimachinery/pkg/selection"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
@@ -31,7 +34,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (s *Server) validatePortPool(newPool *networkextensionv1.PortPool) error {
+func (s *Server) checkPortPoolTargetsOnAdmit(newPool, oldPool *networkextensionv1.PortPool,
+	found bool, operation v1.Operation) error {
+	if s.ingressConverter == nil || s.ingressConverter.GetCloud() != constant.CloudIBM {
+		return nil
+	}
+	if operation == v1.Update && found && finalizerRemoval(oldPool, newPool) &&
+		reflect.DeepEqual(oldPool.Spec, newPool.Spec) {
+		return nil
+	}
+	return s.ingressConverter.CheckPortPoolTargets(newPool)
+}
+
+func (s *Server) validatePortPool(newPool *networkextensionv1.PortPool, operation v1.Operation) error {
 	if err := s.checkPortPool(newPool); err != nil {
 		return err
 	}
@@ -52,21 +67,16 @@ func (s *Server) validatePortPool(newPool *networkextensionv1.PortPool) error {
 			return err
 		}
 	}
-	// if err := s.checkPortPoolConflicts(newPool); err != nil {
-	// 	return err
-	// }
-	// if err := s.checkPortPoolConflictWithPort(newPool); err != nil {
-	// 	return err
-	// }
-	err := s.conflictHandler.IsPortPoolConflict(newPool)
-	if err != nil {
+	if err := s.checkPortPoolTargetsOnAdmit(newPool, oldPool, found, operation); err != nil {
 		return err
 	}
-	return nil
+	return s.conflictHandler.IsPortPoolConflict(newPool)
 }
 
 func (s *Server) checkPortPool(newPool *networkextensionv1.PortPool) error {
-	if newPool.GetAllocatePolicy() != networkextensionv1.PortPoolAllocatePolicyAverage && newPool.GetAllocatePolicy() != networkextensionv1.PortPoolAllocatePolicyDefault {
+	switch newPool.GetAllocatePolicy() {
+	case networkextensionv1.PortPoolAllocatePolicyAverage, networkextensionv1.PortPoolAllocatePolicyDefault:
+	default:
 		return fmt.Errorf("only support allocate policy in ['default', 'average', ''], " +
 			"empty policy is regarded as default")
 	}
@@ -77,43 +87,57 @@ func (s *Server) checkPortPool(newPool *networkextensionv1.PortPool) error {
 		if err := item.Validate(); err != nil {
 			return err
 		}
-		if item.SegmentLength == 0 || item.SegmentLength == 1 {
-			if item.EndPort-item.StartPort > constant.MaxPortQuantityForEachLoadbalancer {
+		if (item.EndPort-item.StartPort)/item.GetSegmentLength() > constant.MaxPortQuantityForEachLoadbalancer {
+			if item.GetSegmentLength() == 1 {
 				return fmt.Errorf("too many port for item %s", item.ItemName)
 			}
-		} else {
-			if (item.EndPort-item.StartPort)/item.SegmentLength > constant.MaxPortQuantityForEachLoadbalancer {
-				return fmt.Errorf("too many port segment for item %s", item.ItemName)
-			}
+			return fmt.Errorf("too many port segment for item %s", item.ItemName)
 		}
-		if _, ok := itemNameMap[item.ItemName]; ok {
-			return fmt.Errorf("duplicated item name %s", item.ItemName)
+		isARN, err := checkPoolItemLBs(item, lbPortMap, itemNameMap)
+		if err != nil {
+			return err
 		}
-		itemNameMap[item.ItemName] = struct{}{}
+		if err := checkPoolItemProtocol(item, isARN); err != nil {
+			return err
+		}
+	}
+	if pv, ok := s.ingressValidater.(cloud.PortPoolValidater); ok {
+		if err := pv.ValidatePortPool(newPool); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-		isARN := false
-		for _, lbIDStr := range item.LoadBalancerIDs {
-			lbID, err := getLbIDFromRegionID(lbIDStr)
-			if err != nil {
-				return fmt.Errorf("lbIDStr %s of item %s is invalid", lbIDStr, item.ItemName)
-			}
-			for port := item.StartPort; port < item.EndPort; port++ {
-				lbPort := common.GetListenerName(lbID, int(port))
-				if itemName, ok := lbPortMap[lbPort]; ok {
-					return fmt.Errorf("lbID %s of item %s conflicts with id of item %s", lbID, item.ItemName, itemName)
-				}
-				if arn.IsARN(lbID) {
-					isARN = true
-				}
-				lbPortMap[lbPort] = item.ItemName
-			}
+func checkPoolItemLBs(item *networkextensionv1.PortPoolItem, lbPortMap map[string]string,
+	itemNameMap map[string]struct{}) (bool, error) {
+	if _, ok := itemNameMap[item.ItemName]; ok {
+		return false, fmt.Errorf("duplicated item name %s", item.ItemName)
+	}
+	itemNameMap[item.ItemName] = struct{}{}
+	isARN := false
+	for _, lbIDStr := range item.LoadBalancerIDs {
+		lbID, err := getLbIDFromRegionID(lbIDStr)
+		if err != nil {
+			return false, fmt.Errorf("lbIDStr %s of item %s is invalid", lbIDStr, item.ItemName)
 		}
+		for port := item.StartPort; port < item.EndPort; port++ {
+			lbPort := common.GetListenerName(lbID, int(port))
+			if itemName, ok := lbPortMap[lbPort]; ok {
+				return false, fmt.Errorf("lbID %s of item %s conflicts with id of item %s", lbID, item.ItemName, itemName)
+			}
+			if arn.IsARN(lbID) {
+				isARN = true
+			}
+			lbPortMap[lbPort] = item.ItemName
+		}
+	}
+	return isARN, nil
+}
 
-		// check protocol
-		if isARN && item.Protocol != constant.ProtocolTCP &&
-			item.Protocol != constant.ProtocolUDP {
-			return fmt.Errorf("protocol %s of item %s invalid", item.Protocol, item.ItemName)
-		}
+func checkPoolItemProtocol(item *networkextensionv1.PortPoolItem, isARN bool) error {
+	if isARN && item.Protocol != constant.ProtocolTCP && item.Protocol != constant.ProtocolUDP {
+		return fmt.Errorf("protocol %s of item %s invalid", item.Protocol, item.ItemName)
 	}
 	return nil
 }

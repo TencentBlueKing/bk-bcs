@@ -14,6 +14,7 @@ package aws
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -135,14 +136,14 @@ func (sw *SdkWrapper) DescribeLoadBalancers(region string, input *elbv2.Describe
 			errMsg := fmt.Sprintf("DescribeLoadBalancers req[%s] out of maxRetry %d", common.ToJsonString(input),
 				maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("DescribeLoadBalancers req[%s] failed, err %s", common.ToJsonString(input),
 				err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("DescribeLoadBalancers req[%s] failed, err: %s", common.ToJsonString(input), err.Error())
 		return nil, rerr.Unwrap()
@@ -177,13 +178,13 @@ func (sw *SdkWrapper) CreateListener(region string, input *elbv2.CreateListenerI
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("CreateListener out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("CreateListener failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("CreateListener failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -215,13 +216,13 @@ func (sw *SdkWrapper) DescribeListeners(region string, input *elbv2.DescribeList
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("DescribeListeners out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("DescribeListeners failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("DescribeListeners failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -253,13 +254,13 @@ func (sw *SdkWrapper) DeleteListener(region string, input *elbv2.DeleteListenerI
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("DeleteListener out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("DeleteListener failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("DeleteListener failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -291,13 +292,13 @@ func (sw *SdkWrapper) ModifyListener(region string, input *elbv2.ModifyListenerI
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("ModifyListener out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("ModifyListener failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("ModifyListener failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -329,13 +330,13 @@ func (sw *SdkWrapper) CreateRule(region string, input *elbv2.CreateRuleInput) (
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("CreateRule req[%s] out of maxRetry %d", common.ToJsonString(input), maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("CreateRule req[%s] failed, err %s", common.ToJsonString(input), err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("CreateRule req[%s] failed, err: %s", common.ToJsonString(input), err.Error())
 		return nil, rerr.Unwrap()
@@ -367,13 +368,13 @@ func (sw *SdkWrapper) DescribeRules(region string, input *elbv2.DescribeRulesInp
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("DescribeRules req[%s] out of maxRetry %d", common.ToJsonString(input), maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("DescribeRules req[%s] failed, err %s", common.ToJsonString(input), err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("DescribeRules req[%s] failed, err: %s", common.ToJsonString(input), err.Error())
 		return nil, rerr.Unwrap()
@@ -405,13 +406,13 @@ func (sw *SdkWrapper) DeleteRule(region string, input *elbv2.DeleteRuleInput) (
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("DeleteRule out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("DeleteRule failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("DeleteRule failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -446,13 +447,13 @@ func (sw *SdkWrapper) ModifyRule(region string, input *elbv2.ModifyRuleInput) (
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("ModifyRule out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("ModifyRule failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("ModifyRule failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -484,13 +485,13 @@ func (sw *SdkWrapper) CreateTargetGroup(region string, input *elbv2.CreateTarget
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("CreateTargetGroup out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("CreateTargetGroup failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("CreateTargetGroup failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -522,13 +523,13 @@ func (sw *SdkWrapper) RegisterTargets(region string, input *elbv2.RegisterTarget
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("RegisterTargets out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("RegisterTargets failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("RegisterTargets failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -560,13 +561,13 @@ func (sw *SdkWrapper) DeregisterTargets(region string, input *elbv2.DeregisterTa
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("DeregisterTargets out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("DeregisterTargets failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("DeregisterTargets failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -598,7 +599,7 @@ func (sw *SdkWrapper) DescribeTargetGroups(region string, input *elbv2.DescribeT
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("DescribeTargetGroups out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if strings.Contains(err.Error(), "response error StatusCode: 400") {
 			blog.Warnf("DescribeTargetGroups not found: %v, raw error: %s", input.Names, err.Error())
@@ -608,7 +609,7 @@ func (sw *SdkWrapper) DescribeTargetGroups(region string, input *elbv2.DescribeT
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("DescribeTargetGroups failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("DescribeTargetGroups failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -640,13 +641,13 @@ func (sw *SdkWrapper) DeleteTargetGroup(region string, input *elbv2.DeleteTarget
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("DeleteTargetGroup out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("DeleteTargetGroup failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("DeleteTargetGroup failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -678,13 +679,13 @@ func (sw *SdkWrapper) DescribeTargetGroupAttributes(region string, input *elbv2.
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("DescribeTargetGroupAttributes out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("DescribeTargetGroupAttributes failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("DescribeTargetGroupAttributes failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -716,13 +717,13 @@ func (sw *SdkWrapper) ModifyTargetGroup(region string, input *elbv2.ModifyTarget
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("ModifyTargetGroup out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("ModifyTargetGroup failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("ModifyTargetGroup failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -754,13 +755,13 @@ func (sw *SdkWrapper) ModifyTargetGroupAttributes(region string, input *elbv2.Mo
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("ModifyTargetGroupAttributes out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("ModifyTargetGroupAttributes failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("ModifyTargetGroupAttributes failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()
@@ -793,13 +794,13 @@ func (sw *SdkWrapper) DescribeTargetHealth(region string, input *elbv2.DescribeT
 			mf(metrics.LibCallStatusTimeout)
 			errMsg := fmt.Sprintf("DescribeTargetHealth out of maxRetry %d", maxRetry)
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		if rerr.IsOperationError() {
 			mf(metrics.LibCallStatusErr)
 			errMsg := fmt.Sprintf("DescribeTargetHealth failed, err %s", err.Error())
 			blog.Errorf(errMsg)
-			return nil, fmt.Errorf(errMsg)
+			return nil, errors.New(errMsg)
 		}
 		blog.Errorf("DescribeTargetHealth failed, err: %s", err.Error())
 		return nil, rerr.Unwrap()

@@ -13,6 +13,7 @@
 package common
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
@@ -177,5 +178,23 @@ func TestInLayer7Protocol(t *testing.T) {
 		if InLayer7Protocol(protocol) {
 			t.Errorf("InLayer7Protocol(%q) = true, want false", protocol)
 		}
+	}
+}
+
+func TestPortPoolItemProtocols(t *testing.T) {
+	for _, tc := range []struct {
+		name, protocol string
+		want           []string
+	}{
+		{"default", "", []string{constant.ProtocolTCP, constant.ProtocolUDP}},
+		{"explicit UDP", constant.ProtocolUDP, []string{constant.ProtocolUDP}},
+		{"explicit order", "UDP,TCP", []string{constant.ProtocolUDP, constant.ProtocolTCP}},
+		{"explicit TCP", constant.ProtocolTCP, []string{constant.ProtocolTCP}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := GetPortPoolItemProtocols(tc.protocol); !reflect.DeepEqual(tc.want, got) {
+				t.Fatalf("protocols = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

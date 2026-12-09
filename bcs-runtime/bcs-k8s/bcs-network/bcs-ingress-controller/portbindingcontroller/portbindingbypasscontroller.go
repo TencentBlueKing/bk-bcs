@@ -55,7 +55,7 @@ func NewPortBindingByPassReconciler(ctx context.Context, k8sClient client.Client
 		ctx:       ctx,
 		k8sClient: k8sClient,
 		monitorHelper: apiclient.NewPortBindingItemMonitorHelper(
-			opts.UptimeCheckDisabled,
+			opts.UptimeCheckDisabled, opts.Cloud,
 		),
 		opts:    opts,
 		eventer: eventer,

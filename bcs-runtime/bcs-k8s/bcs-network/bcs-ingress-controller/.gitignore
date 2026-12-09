@@ -3,8 +3,6 @@
 .codebuddy/
 .claude/
 .codex/
-.agents/
-project.json
 .graph-engineering/
 .advance.lock
 execution-log.jsonl
@@ -16,3 +14,11 @@ graphify-out/
 GRAPH_REPORT.md
 graph.json
 manifest.json
+
+.cursor
+.codebuddy
+.claude
+.codex
+/project.json
+/.agents
+docs/reqs

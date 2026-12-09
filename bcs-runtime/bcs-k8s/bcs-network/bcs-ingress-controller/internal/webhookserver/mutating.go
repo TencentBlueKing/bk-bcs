@@ -26,6 +26,7 @@ import (
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/portpoolcache"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/pkg/common"
@@ -48,48 +49,52 @@ type portEntry struct {
 	ItemName      string `json:"itemName,omitempty"`
 }
 
-// combine container port info into port entry format
-func getPortEntryListFromPod(pod *k8scorev1.Pod, annotationPorts []*annotationPort) ([]*portEntry, error) {
-	var retPorts []*portEntry
-	for _, port := range annotationPorts {
-		tmpEntry := &portEntry{
-			PoolNamespace: port.poolNamespace,
-			PoolName:      port.poolName,
-			Protocol:      port.protocol,
-			HostPort:      port.hostPort,
-			ItemName:      port.itemName,
-		}
-		if len(port.poolNamespace) == 0 {
-			tmpEntry.PoolNamespace = pod.GetNamespace()
-		}
-		found := false
-		for _, container := range pod.Spec.Containers {
-			for _, containerPort := range container.Ports {
-				if port.portIntOrStr == containerPort.Name {
-					found = true
-					tmpEntry.Port = int(containerPort.ContainerPort)
-					if len(port.protocol) == 0 {
-						tmpEntry.Protocol = string(containerPort.Protocol)
-					}
-					break
+func matchPodPort(pod *k8scorev1.Pod, port *annotationPort) (int, string, bool) {
+	portNumber, numErr := strconv.Atoi(port.portIntOrStr)
+	var matchedPort int
+	proto := port.protocol
+	found := false
+	for _, container := range pod.Spec.Containers {
+		for _, containerPort := range container.Ports {
+			if port.portIntOrStr == containerPort.Name ||
+				(numErr == nil && int32(portNumber) == containerPort.ContainerPort) {
+				matchedPort = int(containerPort.ContainerPort)
+				found = true
+				if len(port.protocol) == 0 {
+					proto = string(containerPort.Protocol)
 				}
-				portNumber, err := strconv.Atoi(port.portIntOrStr)
-				if err != nil {
-					continue
-				}
-				if int32(portNumber) == containerPort.ContainerPort {
-					found = true
-					tmpEntry.Port = int(containerPort.ContainerPort)
-					if len(port.protocol) == 0 {
-						tmpEntry.Protocol = string(containerPort.Protocol)
-					}
-					break
-				}
+				break
 			}
 		}
+	}
+	return matchedPort, proto, found
+}
+
+// combine container port info into port entry format
+func getPortEntryListFromPod(pod *k8scorev1.Pod, annotationPorts []*annotationPort, validater cloud.Validater) ([]*portEntry, error) {
+	pv, hasPodValidater := validater.(cloud.PodPortValidater)
+	var retPorts []*portEntry
+	for _, port := range annotationPorts {
+		matchedPort, proto, found := matchPodPort(pod, port)
 		if !found {
 			// if ports in annotations are not found in container ports, return err
 			return nil, fmt.Errorf("port %s not found with container port name or port number", port.portIntOrStr)
+		}
+		tmpEntry := &portEntry{
+			PoolNamespace: port.poolNamespace,
+			PoolName:      port.poolName,
+			Protocol:      proto,
+			Port:          matchedPort,
+			HostPort:      port.hostPort,
+			ItemName:      port.itemName,
+		}
+		if len(tmpEntry.PoolNamespace) == 0 {
+			tmpEntry.PoolNamespace = pod.GetNamespace()
+		}
+		if hasPodValidater {
+			if err := pv.ValidatePodPortEntry(pod, tmpEntry.Protocol, tmpEntry.Port, tmpEntry.HostPort, port.portIntOrStr); err != nil {
+				return nil, err
+			}
 		}
 		retPorts = append(retPorts, tmpEntry)
 	}
@@ -218,7 +223,7 @@ func (s *Server) mutatingPod(pod *k8scorev1.Pod) ([]PatchOperation, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse annotation failed, err %s", err.Error())
 	}
-	portEntryList, err := getPortEntryListFromPod(pod, annotationPorts)
+	portEntryList, err := getPortEntryListFromPod(pod, annotationPorts, s.ingressValidater)
 	if err != nil {
 		return nil, fmt.Errorf("match container ports for pod %s/%s failed, err %s",
 			pod.GetName(), pod.GetNamespace(), err.Error())
@@ -244,7 +249,7 @@ func (s *Server) mutatingPod(pod *k8scorev1.Pod) ([]PatchOperation, error) {
 	// patch annotations
 	var retPatches []PatchOperation
 	annotationPortsPatch, err := s.generatePortsAnnotationPatch(
-		pod.Annotations, portPoolItemStatusList, portItemListArr, portEntryList)
+		pod, pod.Annotations, portPoolItemStatusList, portItemListArr, portEntryList)
 	if err != nil {
 		s.cleanAllocatedResource(portItemListArr)
 		return nil, fmt.Errorf("generate ports of port pool annotations failed, err %s", err.Error())
@@ -321,6 +326,11 @@ func (s *Server) patchPodByBinding(
 // generate container annotations patch object by existed portbinding object
 func (s *Server) generatePortsAnnoPatchByBinding(
 	pod *k8scorev1.Pod, portBinding *networkextensionv1.PortBinding) (PatchOperation, error) {
+	for _, item := range portBinding.Spec.PortBindingList {
+		if err := s.validateHostPortRange(pod, item); err != nil {
+			return PatchOperation{}, err
+		}
+	}
 	portValues, err := json.Marshal(portBinding.Spec.PortBindingList)
 	if err != nil {
 		return PatchOperation{}, fmt.Errorf("encoding portbinding list to json failed, err %s", err)
@@ -350,7 +360,7 @@ func (s *Server) generateContainerEnvPatchByBinding(
 		envPatchOp = constant.PatchOperationAdd
 	}
 	for _, binding := range portBinding.Spec.PortBindingList {
-		vipList := genVipList(binding.PoolItemLoadBalancers)
+		vipList := s.genVipList(binding.PoolItemLoadBalancers)
 		envs = append(envs, k8scorev1.EnvVar{
 			Name:  constant.EnvVIPsPrefixForPortPoolPort + binding.Protocol + "_" + strconv.Itoa(binding.RsStartPort),
 			Value: getPortEnvValue(binding.StartPort, binding.EndPort, vipList),
@@ -364,7 +374,7 @@ func (s *Server) generateContainerEnvPatchByBinding(
 }
 
 // generate container annotations patch object by port entry list
-func (s *Server) generatePortsAnnotationPatch(annotations map[string]string,
+func (s *Server) generatePortsAnnotationPatch(pod *k8scorev1.Pod, annotations map[string]string,
 	portPoolItemStatusList []*networkextensionv1.PortPoolItemStatus,
 	portItemList [][]portpoolcache.AllocatedPortItem,
 	portEntryList []*portEntry) (PatchOperation, error) {
@@ -382,7 +392,7 @@ func (s *Server) generatePortsAnnotationPatch(annotations map[string]string,
 		}, portpool); err1 != nil {
 			return PatchOperation{}, fmt.Errorf("get port pool[%s/%s] failed, err %s", poolNamespace, poolName, err1.Error())
 		}
-		var poolItem *networkextensionv1.PortPoolItem = nil
+		var poolItem *networkextensionv1.PortPoolItem
 		for _, item := range portpool.Spec.PoolItems {
 			if item.ItemName == portPoolItemStatusList[index].ItemName {
 				poolItem = item
@@ -408,6 +418,9 @@ func (s *Server) generatePortsAnnotationPatch(annotations map[string]string,
 				External:              portPoolItemStatusList[index].External,
 				UptimeCheck:           poolItem.UptimeCheck,
 			}
+			if err := s.validateHostPortRange(pod, tmpPort); err != nil {
+				return PatchOperation{}, err
+			}
 			generatedPortList = append(generatedPortList, tmpPort)
 		}
 	}
@@ -429,6 +442,16 @@ func (s *Server) generatePortsAnnotationPatch(annotations map[string]string,
 	}, nil
 }
 
+func (s *Server) validateHostPortRange(pod *k8scorev1.Pod, item *networkextensionv1.PortBindingItem) error {
+	if pod == nil {
+		return nil
+	}
+	if pv, ok := s.ingressValidater.(cloud.PodPortValidater); ok {
+		return pv.ValidatePodHostPortRange(pod, item.RsStartPort, item.EndPort-item.StartPort+1, item.Protocol)
+	}
+	return nil
+}
+
 // generate container environments patch object by port entry list
 func (s *Server) generateContainerEnvPatch(
 	patchPath string, index int, container k8scorev1.Container,
@@ -442,7 +465,7 @@ func (s *Server) generateContainerEnvPatch(
 		envPatchOp = constant.PatchOperationAdd
 	}
 	for index, portEntry := range portEntryList {
-		vipList := genVipList(portPoolItemStatusList[index].PoolItemLoadBalancers)
+		vipList := s.genVipList(portPoolItemStatusList[index].PoolItemLoadBalancers)
 		for _, item := range portItemList[index] {
 			envs = append(envs, k8scorev1.EnvVar{
 				Name:  constant.EnvVIPsPrefixForPortPoolPort + item.Protocol + "_" + strconv.Itoa(portEntry.Port),
@@ -497,7 +520,12 @@ func (s *Server) removePortBindingAnnotation(portBinding *networkextensionv1.Por
 	return nil
 }
 
-func genVipList(lbs []*networkextensionv1.IngressLoadBalancer) []string {
+func (s *Server) genVipList(lbs []*networkextensionv1.IngressLoadBalancer) []string {
+	if projector, ok := s.ingressValidater.(interface {
+		PodVIPs([]*networkextensionv1.IngressLoadBalancer) []string
+	}); ok {
+		return projector.PodVIPs(lbs)
+	}
 	var vipList []string
 	for _, lbObj := range lbs {
 		if len(lbObj.IPs) != 0 {

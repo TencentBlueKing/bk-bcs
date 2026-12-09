@@ -51,7 +51,8 @@ func (s *Server) mutatingNode(node *k8scorev1.Node) ([]PatchOperation, error) {
 	}
 
 	// check for existed port binding
-	portBinding, err := s.checkExistedPortBinding(node.GetName(), node.GetNamespace(), portEntryList, node.GetAnnotations())
+	portBinding, err := s.checkExistedPortBinding(
+		node.GetName(), node.GetNamespace(), portEntryList, node.GetAnnotations())
 	if err != nil {
 		return nil, errors.Wrapf(err, "check portbinding existed failed")
 	}
@@ -61,21 +62,22 @@ func (s *Server) mutatingNode(node *k8scorev1.Node) ([]PatchOperation, error) {
 	}
 
 	blog.Infof("node '%s/%s' do port inject", node.GetNamespace(), node.GetName())
+	return s.buildNodePortPatch(node, portEntryList)
+}
 
+func (s *Server) buildNodePortPatch(node *k8scorev1.Node, portEntryList []*portEntry) ([]PatchOperation, error) {
 	portPoolItemStatusList, portItemListArr, err := s.portAllocate(portEntryList)
 	if err != nil {
 		return nil, err
 	}
 
 	// patch annotations
-	var retPatches []PatchOperation
 	annotationPortsPatch, err := s.generatePortsAnnotationPatch(
-		node.Annotations, portPoolItemStatusList, portItemListArr, portEntryList)
+		nil, node.Annotations, portPoolItemStatusList, portItemListArr, portEntryList)
 	if err != nil {
 		s.cleanAllocatedResource(portItemListArr)
 		return nil, fmt.Errorf("generate ports of port pool annotations failed, err %s", err.Error())
 	}
-	retPatches = append(retPatches, annotationPortsPatch)
 
 	for _, itemList := range portItemListArr {
 		for _, item := range itemList {
@@ -83,7 +85,7 @@ func (s *Server) mutatingNode(node *k8scorev1.Node) ([]PatchOperation, error) {
 		}
 	}
 
-	return retPatches, nil
+	return []PatchOperation{annotationPortsPatch}, nil
 }
 
 // combine container port info into port entry format

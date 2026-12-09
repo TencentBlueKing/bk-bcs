@@ -137,8 +137,19 @@ type ListenerHealthCheck struct {
 	HTTPCheckMethod string `json:"httpCheckMethod,omitempty"`
 }
 
+// IBMSessionPersistence configures IBM load balancer pool persistence.
+type IBMSessionPersistence struct {
+	Type       string  `json:"type"`
+	CookieName *string `json:"cookieName,omitempty"`
+}
+
 // IngressListenerAttribute attribute for listener
 type IngressListenerAttribute struct {
+	// IBMSNIListenerPort is the HTTPS helper listener port for an IBM TCP SNI route.
+	IBMSNIListenerPort int `json:"ibmSniListenerPort,omitempty"`
+
+	IBMSessionPersistence *IBMSessionPersistence `json:"ibmSessionPersistence,omitempty"`
+
 	SessionTime     int    `json:"sessionTime,omitempty"`
 	// +kubebuilder:validation:Enum=NORMAL;QUIC_CID
 	// +optional

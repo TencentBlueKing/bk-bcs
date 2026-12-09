@@ -25,6 +25,10 @@ const (
 	ListenerMethodEnsureListener = "ensureListener"
 	// ListenerMethodDeleteListener delete listener
 	ListenerMethodDeleteListener = "deleteListener"
+	// ListenerBatchSuccess means every listener in the ensure batch was synced.
+	ListenerBatchSuccess = "success"
+	// ListenerBatchFail means the ensure batch or an individual item failed.
+	ListenerBatchFail = "fail"
 )
 
 var (
@@ -58,18 +62,12 @@ func init() {
 
 // ReportHandleListenerMetric report listener handle metric
 func ReportHandleListenerMetric(batchSize int, isBulkMode bool, method string, err error, startTime time.Time) {
-	batchSizeStr := strconv.Itoa(batchSize)
-
-	isBulk := "true"
-	if !isBulkMode {
-		isBulk = "false"
-	}
-
-	status := "success"
+	status := ListenerBatchSuccess
 	if err != nil {
-		status = "fail"
+		status = ListenerBatchFail
 	}
-
+	batchSizeStr := strconv.Itoa(batchSize)
+	isBulk := strconv.FormatBool(isBulkMode)
 	handleLatencyListener.WithLabelValues(batchSizeStr, isBulk, method, status).Observe(time.Since(startTime).Seconds())
 	handleTotalListener.WithLabelValues(batchSizeStr, isBulk, method, status).Inc()
 }

@@ -53,6 +53,7 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/aws"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/azure"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/gcp"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/ibm"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/namespacedlb"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/namespacedssl"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/tencentcloud"
@@ -105,7 +106,7 @@ func main() {
 	go StartSignalHandler(cancel, 3)
 
 	// init port pool cache
-	portPoolCache := portpoolcache.NewCache()
+	portPoolCache := portpoolcache.NewCache(opts.Cloud)
 	go portPoolCache.Start()
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
@@ -178,7 +179,7 @@ func main() {
 	nodeCache := nodecache.NewNodeCache(mgr.GetClient(), nodeClient, opts.NodeExternalWorkerEnable,
 		opts.NodeExternalIPConfigmap, opts.PodNamespace)
 	// ingressCache 缓存ingress相关的service/workload信息，避免量大时影响ingress调谐时间
-	ingressCache := ingresscache.NewDefaultCache()
+	ingressCache := ingresscache.NewDefaultCache(opts.Cloud)
 	if err = (&ingressctrl.IngressReconciler{
 		Ctx:                             ctx,
 		Client:                          mgr.GetClient(),
@@ -369,6 +370,7 @@ func initHttpServer(op *option.ControllerOption, mgr manager.Manager, nodeCache 
 			IsTCPUDPPortReuse: op.IsTCPUDPPortReuse,
 			Eventer:           nil,
 			ExemptNamespaces:  parseExemptNamespaces(op.NamespaceScopeExemptNamespaces),
+			Cloud:             op.Cloud,
 		},
 	}
 	// aga supporter can only be init when use
@@ -399,6 +401,8 @@ func initClient(ctx context.Context, opts *option.ControllerOption, cli client.C
 		return initGCPClient(ctx, opts, cli, eventWatcher, exemptNsMap)
 	case constant.CloudAzure:
 		return initAzureClient(ctx, opts, cli, eventWatcher, exemptNsMap)
+	case constant.CloudIBM:
+		return initIBMClient(ctx, opts, cli, eventWatcher, exemptNsMap)
 	default:
 		blog.Errorf("unknown cloud type '%s'", opts.Cloud)
 		os.Exit(1)
@@ -490,6 +494,44 @@ func initGCPClient(ctx context.Context, opts *option.ControllerOption, cli clien
 			exemptNsMap, "gclb")
 	}
 	return gcp.NewGclbValidater(), lbClient, native.NewNativeNodeClient()
+}
+
+// initIBMClient builds the IBM ALB client. With namespace scope disabled it uses the global credentials;
+// with namespace scope enabled it builds a per-namespace client from each namespace's Secret, and exempt
+// namespaces reuse the global client.
+func initIBMClient(ctx context.Context, opts *option.ControllerOption, cli client.Client,
+	eventWatcher eventer.WatchEventInterface, exemptNsMap map[string]struct{}) (
+	cloud.Validater, cloud.LoadBalance, cloudnode.NodeClient) {
+	var lbClient cloud.LoadBalance
+	if !opts.IsNamespaceScope {
+		alb, err := ibm.NewALB(ctx, cli, opts.BcsClusterID)
+		if err != nil {
+			blog.Errorf("init cloud failed, err %s", err.Error())
+			os.Exit(1)
+		}
+		lbClient = alb.SetDefaultRegion(opts.Region)
+	} else {
+		lbClient = newNamespacedLBWithExempt(ctx, cli, eventWatcher,
+			func(data map[string][]byte, c client.Client, watcher eventer.WatchEventInterface) (cloud.LoadBalance, error) {
+				lb, err := ibm.NewALBWithSecret(ctx, data, c, watcher, opts.BcsClusterID)
+				if err != nil {
+					return nil, err
+				}
+				if alb, ok := lb.(*ibm.ALB); ok {
+					alb.SetDefaultRegion(opts.Region)
+				}
+				return lb, nil
+			},
+			func() (cloud.LoadBalance, error) {
+				alb, err := ibm.NewALB(ctx, cli, opts.BcsClusterID)
+				if err != nil {
+					return nil, err
+				}
+				return alb.SetDefaultRegion(opts.Region), nil
+			},
+			exemptNsMap, "ibm alb")
+	}
+	return ibm.NewValidaterWithRegion(opts.Region), lbClient, native.NewNativeNodeClient()
 }
 
 func initAzureClient(ctx context.Context, opts *option.ControllerOption, cli client.Client,

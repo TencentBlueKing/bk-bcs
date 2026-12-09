@@ -35,3 +35,6 @@ const (
 	apigwApiScheme   = "https"
 	envNameApiGwHost = "BK_API_GW_HOST"
 )
+
+const dnsCheckModeAll = "all"
+const uptimeCheckFormatRaw = "raw"

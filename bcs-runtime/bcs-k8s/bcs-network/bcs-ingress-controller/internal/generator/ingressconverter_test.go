@@ -35,6 +35,7 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/mock"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/tencentcloud"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	listenerctrl "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/listenercontroller"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
@@ -106,10 +107,10 @@ func constructStatefulsetData(cli k8sclient.Client) {
 		"127.0.1.4",
 	}
 	hostIPs := []string{
-		"192.168.1.1", // nolint
-		"192.168.1.2", // nolint
-		"192.168.1.3", // nolint
-		"192.168.1.4", // nolint
+		"198.18.41.1",
+		"198.18.41.2",
+		"198.18.41.3",
+		"198.18.41.4",
 	}
 	containerPort := 8080
 	for i := 0; i < 4; i++ {
@@ -136,8 +137,15 @@ func constructStatefulsetData(cli k8sclient.Client) {
 				},
 			},
 			Status: k8scorev1.PodStatus{
+				Phase: k8scorev1.PodRunning,
+				Conditions: []k8scorev1.PodCondition{
+					{Type: k8scorev1.ContainersReady, Status: k8scorev1.ConditionTrue},
+				},
 				PodIP:  podIPs[i],
 				HostIP: hostIPs[i],
+				ContainerStatuses: []k8scorev1.ContainerStatus{
+					{State: k8scorev1.ContainerState{Running: &k8scorev1.ContainerStateRunning{}}},
+				},
 			},
 		})
 	}
@@ -163,10 +171,10 @@ func constructK8sData(cli k8sclient.Client) {
 		"127.0.0.4", // nolint
 	}
 	hostIPs := []string{
-		"192.168.0.1", // nolint
-		"192.168.0.2", // nolint
-		"192.168.0.3", // nolint
-		"192.168.0.4", // nolint
+		"198.18.40.1",
+		"198.18.40.2",
+		"198.18.40.3",
+		"198.18.40.4",
 	}
 	containerPort := 8080
 	labelAppValue := []string{
@@ -214,6 +222,9 @@ func constructK8sData(cli k8sclient.Client) {
 				Phase:  k8scorev1.PodRunning,
 				PodIP:  podIPs[i],
 				HostIP: hostIPs[i],
+				ContainerStatuses: []k8scorev1.ContainerStatus{
+					{State: k8scorev1.ContainerState{Running: &k8scorev1.ContainerStateRunning{}}},
+				},
 				Conditions: []k8scorev1.PodCondition{
 					{Type: k8scorev1.ContainersReady, Status: k8scorev1.ConditionTrue},
 				},
@@ -330,7 +341,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      common.GetListenerName("lb-1", 8000),
 						Namespace: "test",
 						Labels: map[string]string{
-							"ingress1": networkextensionv1.LabelValueForIngressName,
+							"ingress1":                                      networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind:         constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName:         "ingress1",
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueFalse,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
 							networkextensionv1.LabelKeyForLoadbalanceRegion: "testregion",
@@ -346,19 +359,19 @@ func TestIngressConvert(t *testing.T) {
 							TargetGroupProtocol: "TCP",
 							Backends: []networkextensionv1.ListenerBackend{
 								{
-									IP:     "192.168.0.1", // nolint
+									IP:     "198.18.40.1",
 									Port:   30021,
 									Weight: 10,
 								},
 								{
-									IP:     "192.168.0.2", // nolint
+									IP:     "198.18.40.2",
 									Port:   30021,
 									Weight: 10,
 								},
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "ingress1"},
 				},
 			},
 			hasErr: false,
@@ -401,7 +414,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      common.GetListenerName("lb-1", 8000),
 						Namespace: "test",
 						Labels: map[string]string{
-							"ingress1": networkextensionv1.LabelValueForIngressName,
+							"ingress1":                                      networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind:         constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName:         "ingress1",
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueFalse,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
 							networkextensionv1.LabelKeyForLoadbalanceRegion: "testregion",
@@ -429,7 +444,7 @@ func TestIngressConvert(t *testing.T) {
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "ingress1"},
 				},
 			},
 			hasErr: false,
@@ -477,7 +492,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      common.GetListenerName("lb-1", 8000),
 						Namespace: "test",
 						Labels: map[string]string{
-							"ingress1": networkextensionv1.LabelValueForIngressName,
+							"ingress1":                                      networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind:         constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName:         "ingress1",
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueFalse,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
 							networkextensionv1.LabelKeyForLoadbalanceRegion: "testregion",
@@ -497,12 +514,12 @@ func TestIngressConvert(t *testing.T) {
 									TargetGroupProtocol: "HTTP",
 									Backends: []networkextensionv1.ListenerBackend{
 										{
-											IP:     "192.168.0.1", // nolint
+											IP:     "198.18.40.1",
 											Port:   30021,
 											Weight: 10,
 										},
 										{
-											IP:     "192.168.0.2", // nolint
+											IP:     "198.18.40.2",
 											Port:   30021,
 											Weight: 10,
 										},
@@ -511,7 +528,7 @@ func TestIngressConvert(t *testing.T) {
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "ingress1"},
 				},
 			},
 			hasErr: false,
@@ -572,7 +589,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      common.GetListenerName("lb-1", 8000),
 						Namespace: "test",
 						Labels: map[string]string{
-							"ingress1": networkextensionv1.LabelValueForIngressName,
+							"ingress1":                                      networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind:         constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName:         "ingress1",
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueFalse,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
 							networkextensionv1.LabelKeyForLoadbalanceRegion: "testregion",
@@ -600,7 +619,7 @@ func TestIngressConvert(t *testing.T) {
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "ingress1"},
 				},
 			},
 			hasErr: false,
@@ -640,7 +659,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      GetSegmentListenerName("lb-1", 18001, 0),
 						Namespace: "test",
 						Labels: map[string]string{
-							"ingress1": networkextensionv1.LabelValueForIngressName,
+							"ingress1":                              networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind: constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName: "ingress1",
 							// if segment length is 1, don't use segment feature
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueFalse,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
@@ -664,7 +685,7 @@ func TestIngressConvert(t *testing.T) {
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "ingress1"},
 				},
 				GetSegmentListenerName("lb-1", 18002, 0): {
 					TypeMeta: k8smetav1.TypeMeta{},
@@ -672,7 +693,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      GetSegmentListenerName("lb-1", 18002, 0),
 						Namespace: "test",
 						Labels: map[string]string{
-							"ingress1": networkextensionv1.LabelValueForIngressName,
+							"ingress1":                              networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind: constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName: "ingress1",
 							// if segment length is 1, don't use segment feature
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueFalse,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
@@ -696,7 +719,7 @@ func TestIngressConvert(t *testing.T) {
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "ingress1"},
 				},
 			},
 			hasErr: false,
@@ -737,7 +760,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      GetSegmentListenerName("lb-1", 18010, 18019),
 						Namespace: "test",
 						Labels: map[string]string{
-							"ingress1": networkextensionv1.LabelValueForIngressName,
+							"ingress1":                              networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind: constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName: "ingress1",
 							// if segment length is 1, don't use segment feature
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueTrue,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
@@ -762,7 +787,7 @@ func TestIngressConvert(t *testing.T) {
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "ingress1"},
 				},
 				GetSegmentListenerName("lb-1", 18020, 18029): {
 					TypeMeta: k8smetav1.TypeMeta{},
@@ -770,7 +795,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      GetSegmentListenerName("lb-1", 18020, 18029),
 						Namespace: "test",
 						Labels: map[string]string{
-							"ingress1": networkextensionv1.LabelValueForIngressName,
+							"ingress1":                              networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind: constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName: "ingress1",
 							// if segment length is 1, don't use segment feature
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueTrue,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
@@ -795,7 +822,7 @@ func TestIngressConvert(t *testing.T) {
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "ingress1"},
 				},
 			},
 			hasErr: false,
@@ -837,7 +864,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      GetSegmentListenerName("lb-1", 18010, 18019),
 						Namespace: "test",
 						Labels: map[string]string{
-							"ingress1": networkextensionv1.LabelValueForIngressName,
+							"ingress1":                              networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind: constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName: "ingress1",
 							// if segment length is 1, don't use segment feature
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueTrue,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
@@ -862,7 +891,7 @@ func TestIngressConvert(t *testing.T) {
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "ingress1"},
 				},
 				GetSegmentListenerName("lb-1", 18020, 18029): {
 					TypeMeta: k8smetav1.TypeMeta{},
@@ -870,7 +899,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      GetSegmentListenerName("lb-1", 18020, 18029),
 						Namespace: "test",
 						Labels: map[string]string{
-							"ingress1": networkextensionv1.LabelValueForIngressName,
+							"ingress1":                              networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind: constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName: "ingress1",
 							// if segment length is 1, don't use segment feature
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueTrue,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
@@ -895,7 +926,7 @@ func TestIngressConvert(t *testing.T) {
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "ingress1"},
 				},
 			},
 			hasErr: false,
@@ -945,7 +976,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      GetSegmentListenerName("lb-1", 18001, 0),
 						Namespace: "test",
 						Labels: map[string]string{
-							"test-ingress-for-http-mapping": networkextensionv1.LabelValueForIngressName,
+							"test-ingress-for-http-mapping":         networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind: constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName: "test-ingress-for-http-mapping",
 							// if segment length is 1, don't use segment feature
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueFalse,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
@@ -989,7 +1022,7 @@ func TestIngressConvert(t *testing.T) {
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "test-ingress-for-http-mapping"},
 				},
 				GetSegmentListenerName("lb-1", 18002, 0): {
 					TypeMeta: k8smetav1.TypeMeta{},
@@ -997,7 +1030,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      GetSegmentListenerName("lb-1", 18002, 0),
 						Namespace: "test",
 						Labels: map[string]string{
-							"test-ingress-for-http-mapping": networkextensionv1.LabelValueForIngressName,
+							"test-ingress-for-http-mapping":         networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind: constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName: "test-ingress-for-http-mapping",
 							// if segment length is 1, don't use segment feature
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueFalse,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
@@ -1041,7 +1076,7 @@ func TestIngressConvert(t *testing.T) {
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "test-ingress-for-http-mapping"},
 				},
 			},
 			hasErr: false,
@@ -1094,7 +1129,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      GetListenerNameWithProtocol("lb-1", "tcp", 8000),
 						Namespace: "test",
 						Labels: map[string]string{
-							"ingress1": networkextensionv1.LabelValueForIngressName,
+							"ingress1":                                      networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind:         constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName:         "ingress1",
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueFalse,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
 							networkextensionv1.LabelKeyForLoadbalanceRegion: "testregion",
@@ -1110,19 +1147,19 @@ func TestIngressConvert(t *testing.T) {
 							TargetGroupProtocol: "TCP",
 							Backends: []networkextensionv1.ListenerBackend{
 								{
-									IP:     "192.168.0.1", // nolint
+									IP:     "198.18.40.1",
 									Port:   30021,
 									Weight: 10,
 								},
 								{
-									IP:     "192.168.0.2", // nolint
+									IP:     "198.18.40.2",
 									Port:   30021,
 									Weight: 10,
 								},
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "ingress1"},
 				},
 				GetListenerNameWithProtocol("lb-1", "udp", 8000): {
 					TypeMeta: k8smetav1.TypeMeta{},
@@ -1130,7 +1167,9 @@ func TestIngressConvert(t *testing.T) {
 						Name:      GetListenerNameWithProtocol("lb-1", "udp", 8000),
 						Namespace: "test",
 						Labels: map[string]string{
-							"ingress1": networkextensionv1.LabelValueForIngressName,
+							"ingress1":                                      networkextensionv1.LabelValueForIngressName,
+							networkextensionv1.LabelKeyForOwnerKind:         constant.KindIngress,
+							networkextensionv1.LabelKeyForOwnerName:         "ingress1",
 							networkextensionv1.LabelKeyForIsSegmentListener: networkextensionv1.LabelValueFalse,
 							networkextensionv1.LabelKeyForLoadbalanceID:     "lb-1",
 							networkextensionv1.LabelKeyForLoadbalanceRegion: "testregion",
@@ -1146,19 +1185,19 @@ func TestIngressConvert(t *testing.T) {
 							TargetGroupProtocol: "UDP",
 							Backends: []networkextensionv1.ListenerBackend{
 								{
-									IP:     "192.168.0.1", // nolint
+									IP:     "198.18.40.1",
 									Port:   30021,
 									Weight: 10,
 								},
 								{
-									IP:     "192.168.0.2", // nolint
+									IP:     "198.18.40.2",
 									Port:   30021,
 									Weight: 10,
 								},
 							},
 						},
 					},
-					Status: networkextensionv1.ListenerStatus{},
+					Status: networkextensionv1.ListenerStatus{Ingress: "ingress1"},
 				},
 			},
 			isTCPUDPReuse: true,
@@ -1242,19 +1281,25 @@ func TestIngressConvert(t *testing.T) {
 				}
 			}
 
-			tmpListenerMap := make(map[string]networkextensionv1.Listener)
 			cli.List(context.TODO(), existedListeners, &k8sclient.ListOptions{})
-			for index := range existedListeners.Items {
-				tmpListenerMap[existedListeners.Items[index].GetName()] = existedListeners.Items[index]
-			}
-			for key, lis := range test.generatedListeners {
-				tmpLis := tmpListenerMap[key]
-				if !reflect.DeepEqual(lis, tmpLis) {
-					lisData, _ := json.Marshal(lis)
-					tmpData, _ := json.Marshal(tmpLis)
-					t.Errorf("\nexpect:\n%s\nbut get:\n%s", string(lisData), string(tmpData))
-				}
-			}
+			checkConvertedListeners(t, test.generatedListeners, existedListeners.Items)
 		})
+	}
+}
+
+func checkConvertedListeners(t *testing.T, expected map[string]networkextensionv1.Listener,
+	actual []networkextensionv1.Listener) {
+	t.Helper()
+	tmpListenerMap := make(map[string]networkextensionv1.Listener)
+	for index := range actual {
+		tmpListenerMap[actual[index].GetName()] = actual[index]
+	}
+	for key, lis := range expected {
+		tmpLis := tmpListenerMap[key]
+		if !reflect.DeepEqual(lis, tmpLis) {
+			lisData, _ := json.Marshal(lis)
+			tmpData, _ := json.Marshal(tmpLis)
+			t.Errorf("\nexpect:\n%s\nbut get:\n%s", string(lisData), string(tmpData))
+		}
 	}
 }

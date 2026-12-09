@@ -94,6 +94,19 @@ spec:
                       unHealthNum:
                         type: integer
                     type: object
+                  ibmSessionPersistence:
+                    description: IBMSessionPersistence configures IBM load balancer
+                      pool persistence.
+                    properties:
+                      cookieName:
+                        type: string
+                      type:
+                        type: string
+                    required:
+                    - type
+                    type: object
+                  ibmSniListenerPort:
+                    type: integer
                   keepAliveEnable:
                     type: integer
                   lbPolicy:
@@ -624,6 +637,19 @@ spec:
                     unHealthNum:
                       type: integer
                   type: object
+                ibmSessionPersistence:
+                  description: IBMSessionPersistence configures IBM load balancer
+                    pool persistence.
+                  properties:
+                    cookieName:
+                      type: string
+                    type:
+                      type: string
+                  required:
+                  - type
+                  type: object
+                ibmSniListenerPort:
+                  type: integer
                 keepAliveEnable:
                   type: integer
                 lbPolicy:

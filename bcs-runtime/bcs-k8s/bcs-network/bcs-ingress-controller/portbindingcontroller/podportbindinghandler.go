@@ -14,6 +14,7 @@ package portbindingcontroller
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
@@ -23,10 +24,12 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	k8smetav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8stypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/ibm"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/generator"
 )
@@ -39,9 +42,10 @@ type PodPortBindingHandler struct {
 }
 
 func newPodPortBindingHandler(ctx context.Context, k8sClient client.Client, eventer record.EventRecorder,
-	pod *k8scorev1.Pod) *PodPortBindingHandler {
+	pod *k8scorev1.Pod, cloud string) *PodPortBindingHandler {
 	ppbh := &PodPortBindingHandler{pod: pod}
 	ppbh.portBindingHandler = newPortBindingHandler(ctx, k8sClient, eventer)
+	ppbh.cloud = cloud
 	ppbh.portBindingHandler.generateTargetGroup = ppbh.generateTargetGroup
 	ppbh.portBindingHandler.postPortBindingUpdate = ppbh.postPortBindingUpdate
 	ppbh.portBindingHandler.postPortBindingClean = ppbh.postPortBindingClean
@@ -50,10 +54,32 @@ func newPodPortBindingHandler(ctx context.Context, k8sClient client.Client, even
 	return ppbh
 }
 
-func (p *PodPortBindingHandler) generateTargetGroup(item *networkextensionv1.PortBindingItem) *networkextensionv1.
-	ListenerTargetGroup {
+func (p *PodPortBindingHandler) validatePodHostPort(portBinding *networkextensionv1.PortBinding,
+	item *networkextensionv1.PortBindingItem, hostPort int32) bool {
+	if !item.HostPort || hostPort <= 0 {
+		message := fmt.Sprintf("IBM backend port %d requires positive spec.containers[].ports[].hostPort", item.RsStartPort)
+		if !item.HostPort {
+			message = fmt.Sprintf("IBM backend port %d requires /hostport annotation suffix", item.RsStartPort)
+		}
+		blog.Warnf("pod %s/%s: %s", p.pod.Namespace, p.pod.Name, message)
+		p.recordEvent(portBinding, k8scorev1.EventTypeWarning, ReasonPortBindingEnsureFailed, message)
+		return false
+	}
+	if p.pod.Status.HostIP == "" {
+		blog.V(3).Infof("pod %s/%s hostIP is empty, skip generating IBM target group",
+			p.pod.Namespace, p.pod.Name)
+		return false
+	}
+	return true
+}
+
+func (p *PodPortBindingHandler) generateTargetGroup(portBinding *networkextensionv1.PortBinding,
+	item *networkextensionv1.PortBindingItem) *networkextensionv1.ListenerTargetGroup {
+	if item == nil {
+		return nil
+	}
 	if p.pod == nil {
-		blog.Warnf("%v", errors.New("empty node"))
+		blog.Warnf("%v", errors.New("empty pod"))
 		return nil
 	}
 	backend := networkextensionv1.ListenerBackend{
@@ -61,8 +87,14 @@ func (p *PodPortBindingHandler) generateTargetGroup(item *networkextensionv1.Por
 		Port:   item.RsStartPort,
 		Weight: networkextensionv1.DefaultWeight,
 	}
-	if hostPort := generator.GetPodHostPortByPort(p.pod, int32(item.RsStartPort)); item.HostPort &&
-		hostPort != 0 {
+	if p.cloud == constant.CloudIBM {
+		hostPort := ibm.FindPodHostPort(p.pod, intstr.FromInt(item.RsStartPort), item.Protocol)
+		if !p.validatePodHostPort(portBinding, item, hostPort) {
+			return nil
+		}
+		backend.IP = p.pod.Status.HostIP
+		backend.Port = int(hostPort)
+	} else if hostPort := generator.GetPodHostPortByPort(p.pod, int32(item.RsStartPort)); item.HostPort && hostPort != 0 {
 		backend.IP = p.pod.Status.HostIP
 		backend.Port = int(hostPort)
 	}
@@ -94,29 +126,7 @@ func (p *PodPortBindingHandler) postPortBindingUpdate(portBinding *networkextens
 }
 
 func (p *PodPortBindingHandler) postPortBindingClean(portBinding *networkextensionv1.PortBinding) error {
-	// 使用statefulset + 端口保留的情况下， 清理注解可能导致误清理新建Pod的注解
-	// 由于Pod只在创建时会分配端口，因此不需要清理注解
-	// pod := &k8scorev1.Pod{}
-	// if err := p.k8sClient.Get(p.ctx, k8stypes.NamespacedName{Namespace: portBinding.GetNamespace(),
-	// 	Name: portBinding.GetName()}, pod); err != nil {
-	// 	if k8serrors.IsNotFound(err) {
-	// 		blog.Infof("pod '%s/%s' has been deleted, do not clean annotation", portBinding.GetNamespace(),
-	// 			portBinding.GetName())
-	// 		return nil
-	// 	}
-	// 	blog.Warnf("get pod '%s/%s' failed, err %s", portBinding.GetNamespace(), portBinding.GetName(),
-	// 		err.Error())
-	// 	return errors.Wrapf(err, "get pod '%s/%s' failed", portBinding.GetNamespace(), portBinding.GetName())
-	// }
-	//
-	// delete(pod.Annotations, constant.AnnotationForPortPoolBindings)
-	// delete(pod.Annotations, constant.AnnotationForPortPoolBindingStatus)
-	// if err := p.k8sClient.Update(context.TODO(), pod, &client.UpdateOptions{}); err != nil {
-	// 	blog.Warnf("remove annotation from pod %s/%s failed, err %s", portBinding.GetName(),
-	// 		portBinding.GetNamespace(), err.Error())
-	// 	return errors.Wrapf(err, "remove annotation from pod %s/%s failed", portBinding.GetName(),
-	// 		portBinding.GetNamespace())
-	// }
+	// A replacement StatefulSet Pod may already own the retained port and its annotations.
 	return nil
 }
 

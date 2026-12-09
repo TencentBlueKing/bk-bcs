@@ -54,6 +54,14 @@ func TestMatchLbStrWithID(t *testing.T) {
 			lbID:    "ap-shenzhen:ap-shenzhen:lb-123",
 			isValid: false,
 		},
+		{cloud: constant.CloudIBM, lbID: "id", isValid: true},
+		{cloud: constant.CloudIBM, lbID: "r:id", isValid: true},
+		{cloud: constant.CloudIBM, lbID: "a:b:c", isValid: false},
+		{cloud: constant.CloudIBM, lbID: ":id", isValid: false},
+		{cloud: constant.CloudIBM, lbID: "r:", isValid: false},
+		{cloud: constant.CloudIBM, lbID: "", isValid: false},
+		{cloud: constant.CloudIBM, lbID: "r: id", isValid: false},
+		{cloud: constant.CloudIBM, lbID: "r:i\td", isValid: false},
 	}
 	for i, c := range testCases {
 		if MatchLbStrWithID(c.cloud, c.lbID) != c.isValid {

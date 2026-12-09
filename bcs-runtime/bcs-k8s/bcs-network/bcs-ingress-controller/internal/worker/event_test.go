@@ -19,8 +19,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
 
 // TestListenerEvent test listener event
@@ -36,8 +34,7 @@ func TestListenerEvent(t *testing.T) {
 			newEvent := NewListenerEvent(
 				EventAdd,
 				name,
-				ns,
-				&networkextensionv1.Listener{})
+				ns)
 			if newEvent.Key() != ns+"/"+name {
 				t.Errorf("failed")
 			}

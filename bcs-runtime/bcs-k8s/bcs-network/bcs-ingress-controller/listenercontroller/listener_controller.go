@@ -100,12 +100,14 @@ func (lc *ListenerReconciler) getListenerEventHandler(listener *networkextension
 	ehandler, ok := lc.WorkerMap[listener.Spec.LoadbalancerID]
 	if !ok {
 		newHandlerOption := worker.EventHandlerOption{
-			Region:          region,
-			LbID:            listener.Spec.LoadbalancerID,
-			LbClient:        lc.CloudLb,
-			K8sCli:          lc.Client,
-			ListenerEventer: lc.ListenerEventer,
-			IsBulkMode:      lc.Option.IsBulkMode,
+			Cloud:                lc.Option.Cloud,
+			PendingRetryInterval: lc.Option.PendingRetryInterval,
+			Region:               region,
+			LbID:                 listener.Spec.LoadbalancerID,
+			LbClient:             lc.CloudLb,
+			K8sCli:               lc.Client,
+			ListenerEventer:      lc.ListenerEventer,
+			IsBulkMode:           lc.Option.IsBulkMode,
 		}
 		newHandler := worker.NewEventHandler(newHandlerOption)
 		go newHandler.RunQueueRecving()

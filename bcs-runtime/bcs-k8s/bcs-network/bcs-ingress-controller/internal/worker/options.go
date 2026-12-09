@@ -13,6 +13,8 @@
 package worker
 
 import (
+	"time"
+
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -21,10 +23,12 @@ import (
 
 // EventHandlerOption handler for listener event
 type EventHandlerOption struct {
-	Region          string
-	LbID            string
-	LbClient        cloud.LoadBalance
-	K8sCli          client.Client
-	ListenerEventer record.EventRecorder
-	IsBulkMode      bool
+	Cloud                string
+	PendingRetryInterval time.Duration
+	Region               string
+	LbID                 string
+	LbClient             cloud.LoadBalance
+	K8sCli               client.Client
+	ListenerEventer      record.EventRecorder
+	IsBulkMode           bool
 }

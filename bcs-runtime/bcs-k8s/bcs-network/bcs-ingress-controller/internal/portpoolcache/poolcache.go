@@ -28,12 +28,14 @@ import (
 type Cache struct {
 	sync.Mutex
 	portPoolMap map[string]*CachePool
+	cloud       string
 }
 
 // NewCache create new cache
-func NewCache() *Cache {
+func NewCache(cloud string) *Cache {
 	return &Cache{
 		portPoolMap: make(map[string]*CachePool),
+		cloud:       cloud,
 	}
 }
 
@@ -77,7 +79,7 @@ func (c *Cache) AddPortPoolItem(poolKey string, allocatePolicy string, itemStatu
 	// 	return fmt.Errorf("item %s in pool %s is not ready, cannot add to cache", itemStatus.GetKey(), poolKey)
 	// }
 	if _, ok := c.portPoolMap[poolKey]; !ok {
-		c.portPoolMap[poolKey] = NewCachePool(poolKey, allocatePolicy)
+		c.portPoolMap[poolKey] = NewCachePool(poolKey, allocatePolicy, c.cloud)
 	}
 	if c.portPoolMap[poolKey].HasItem(itemStatus.GetKey()) {
 		return fmt.Errorf("item %s in pool %s already exists", itemStatus.GetKey(), poolKey)

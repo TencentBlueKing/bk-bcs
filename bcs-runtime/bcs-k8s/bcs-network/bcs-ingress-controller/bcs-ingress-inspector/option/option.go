@@ -65,6 +65,11 @@ type ControllerOption struct {
 	// IsNamespaceScope if the ingress can only be associated with the service and workload in the same namespace
 	IsNamespaceScope bool
 
+	// Cloud selects the cloud provider.
+	Cloud string
+	// NamespaceScopeExemptNamespaces lists namespaces exempt from namespace scope.
+	NamespaceScopeExemptNamespaces string
+
 	// IsTCPUDPReuse if the loadbalancer provider support tcp udp port reuse
 	// if enabled, we will find protocol info in 4 layer listener name
 	IsTCPUDPPortReuse bool
@@ -131,6 +136,9 @@ func (op *ControllerOption) BindFromCommandLine() {
 	flag.StringVar(&op.NodePortBindingNs, "node_portbinding_ns", "default",
 		"namespace that node portbinding will be created in ")
 
+	flag.StringVar(&op.Cloud, "cloud", "tencentcloud", "cloud mode for controller")
+	flag.StringVar(&op.NamespaceScopeExemptNamespaces, "namespace_scope_exempt_namespaces", "",
+		"comma-separated namespaces exempt from namespace scope restriction")
 	flag.BoolVar(&op.IsNamespaceScope, "is_namespace_scope", false,
 		"if the ingress can only be associated with the service and workload in the same namespace")
 	flag.BoolVar(&op.IsTCPUDPPortReuse, "is_tcp_udp_port_reuse", false,

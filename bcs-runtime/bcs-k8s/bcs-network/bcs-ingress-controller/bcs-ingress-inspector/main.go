@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -149,6 +150,12 @@ func initHttpServer(op *option.ControllerOption, mgr manager.Manager,
 	// server.SetInsecureServer(op.Conf.InsecureAddress, op.Conf.InsecurePort)
 	server.SetInsecureServer(op.Address, op.HttpServerPort)
 	ws := server.NewWebService("/ingresscontroller", []restful.FilterFunction{globalLoggingFilter})
+	exemptNamespaces := make(map[string]struct{})
+	for _, ns := range strings.Split(op.NamespaceScopeExemptNamespaces, ",") {
+		if ns = strings.TrimSpace(ns); ns != "" {
+			exemptNamespaces[ns] = struct{}{}
+		}
+	}
 	httpServerClient := &httpsvr.HttpServerClient{
 		Mgr: mgr,
 		// NodeCache: nodeCache,
@@ -159,6 +166,8 @@ func initHttpServer(op *option.ControllerOption, mgr manager.Manager,
 			IsNamespaced:      op.IsNamespaceScope,
 			IsTCPUDPPortReuse: op.IsTCPUDPPortReuse,
 			Eventer:           nil, // do not need to send event in inspector
+			Cloud:             op.Cloud,
+			ExemptNamespaces:  exemptNamespaces,
 		},
 	}
 	httpsvr.InitRouters(ws, httpServerClient)

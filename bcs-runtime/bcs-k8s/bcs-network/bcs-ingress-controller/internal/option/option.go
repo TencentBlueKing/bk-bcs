@@ -77,6 +77,9 @@ type ControllerOption struct {
 	// PortBindingCheckInterval check interval for portbinding
 	PortBindingCheckInterval time.Duration
 
+	// PendingRetryInterval is the uniform retry interval for pending cloud operations.
+	PendingRetryInterval time.Duration
+
 	// ServerCertFile server cert file path
 	ServerCertFile string
 	// ServerKeyFile server key file path
@@ -233,6 +236,7 @@ func (op *ControllerOption) SetFromEnv() {
 // BindFromCommandLine 读取命令行参数并绑定
 func (op *ControllerOption) BindFromCommandLine() {
 	var checkIntervalStr string
+	var pendingRetryIntervalStr string
 	var verbosity int
 	flag.StringVar(&op.Address, "address", "127.0.0.1", "address for controller")
 	flag.IntVar(&op.MetricPort, "metric_port", 8081, "metric port for controller")
@@ -248,6 +252,9 @@ func (op *ControllerOption) BindFromCommandLine() {
 			"only takes effect when is_namespace_scope is true")
 	flag.StringVar(&checkIntervalStr, "portbinding_check_interval", "3m",
 		"check interval of port binding, golang time format")
+
+	flag.StringVar(&pendingRetryIntervalStr, "pending_retry_interval", "10s",
+		"uniform retry interval for pending cloud operations, positive golang duration")
 
 	flag.StringVar(&op.LogDir, "log_dir", "./logs", "If non-empty, write log files in this directory")
 	flag.Uint64Var(&op.LogMaxSize, "log_max_size", 500, "Max size (MB) per log file.")
@@ -305,4 +312,11 @@ func (op *ControllerOption) BindFromCommandLine() {
 		os.Exit(1)
 	}
 	op.PortBindingCheckInterval = checkInterval
+
+	pendingRetryInterval, err := time.ParseDuration(pendingRetryIntervalStr)
+	if err != nil || pendingRetryInterval <= 0 {
+		fmt.Fprintf(os.Stderr, "pending_retry_interval %q must be a positive duration\n", pendingRetryIntervalStr)
+		os.Exit(1)
+	}
+	op.PendingRetryInterval = pendingRetryInterval
 }

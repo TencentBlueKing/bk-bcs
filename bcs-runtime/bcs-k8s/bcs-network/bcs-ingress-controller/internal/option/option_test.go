@@ -14,6 +14,10 @@ package option
 
 import (
 	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -42,5 +46,50 @@ func TestCertificateCheckEnabledFlag(t *testing.T) {
 	}
 	if !enabled {
 		t.Fatal("certificate_check_enabled=true should set enabled to true")
+	}
+}
+
+func TestPendingRetryInterval(t *testing.T) {
+	if interval, helper := os.LookupEnv("TEST_PENDING_RETRY_INTERVAL"); helper {
+		flag.CommandLine = flag.NewFlagSet("controller", flag.ExitOnError)
+		os.Args = []string{"controller"}
+		if interval != "default" {
+			os.Args = append(os.Args, "--pending_retry_interval="+interval)
+		}
+		var op ControllerOption
+		op.BindFromCommandLine()
+		fmt.Print(op.PendingRetryInterval)
+		os.Exit(0)
+	}
+
+	for _, tc := range []struct {
+		name, interval, want string
+		invalid              bool
+	}{
+		{name: "default", interval: "default", want: "10s"},
+		{name: "explicit", interval: "2.5s", want: "2.5s"},
+		{name: "no upper limit", interval: "10m", want: "10m0s"},
+		{name: "invalid", interval: "invalid", invalid: true},
+		{name: "empty", interval: "", invalid: true},
+		{name: "zero", interval: "0s", invalid: true},
+		{name: "negative", interval: "-1s", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestPendingRetryInterval$")
+			cmd.Env = append(os.Environ(), "TEST_PENDING_RETRY_INTERVAL="+tc.interval)
+			output, err := cmd.CombinedOutput()
+			if tc.invalid {
+				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+					t.Fatalf("invalid interval must exit 1: %v, output %s", err, output)
+				}
+				if !strings.Contains(string(output), "pending_retry_interval") {
+					t.Fatalf("missing flag diagnostic: %s", output)
+				}
+				return
+			}
+			if err != nil || string(output) != tc.want {
+				t.Fatalf("interval = %q, err = %v, want %q", output, err, tc.want)
+			}
+		})
 	}
 }

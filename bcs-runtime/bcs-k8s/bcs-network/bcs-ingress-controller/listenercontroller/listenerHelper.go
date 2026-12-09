@@ -72,8 +72,8 @@ func (l *ListenerHelper) run() {
 }
 
 func (l *ListenerHelper) doDeleteListeners() {
-	listenerList := make([]networkextensionv1.Listener, 0, len(l.toDeleteListeners))
 	l.Lock()
+	listenerList := make([]networkextensionv1.Listener, 0, len(l.toDeleteListeners))
 	// 取出listener 再删除， 避免长时间占用锁
 	for _, listener := range l.toDeleteListeners {
 		listenerList = append(listenerList, listener)

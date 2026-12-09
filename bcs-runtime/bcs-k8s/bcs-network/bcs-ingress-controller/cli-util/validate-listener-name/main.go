@@ -65,12 +65,12 @@ func main() {
 
 	handler, err := pkg.NewHandler(ctx, mgr.GetClient(), opts)
 	if err != nil {
-		log.Fatalf(err.Error())
+		log.Fatal(err.Error())
 	}
 
 	lbListenerMap, notReadyListeners, err := handler.LoadListener()
 	if err != nil {
-		log.Fatalf(err.Error())
+		log.Fatal(err.Error())
 	}
 
 	if len(notReadyListeners) != 0 {

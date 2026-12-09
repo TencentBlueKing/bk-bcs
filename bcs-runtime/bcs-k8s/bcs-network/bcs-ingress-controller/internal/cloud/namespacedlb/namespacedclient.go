@@ -15,6 +15,7 @@ package namespacedlb
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -115,8 +116,9 @@ func (nc *NamespacedLB) isExempt(ns string) bool {
 
 func (nc *NamespacedLB) reloadNsClient() {
 	nc.clientLock.Lock()
-	defer nc.clientLock.Unlock()
-	for ns := range nc.nsClientSet {
+	versions := maps.Clone(nc.ncClientResourceVersionMap)
+	nc.clientLock.Unlock()
+	for ns, previous := range versions {
 		// exempt namespaces reuse defaultClient so there is no per-ns secret to reload
 		if nc.isExempt(ns) {
 			continue
@@ -128,15 +130,17 @@ func (nc *NamespacedLB) reloadNsClient() {
 		}
 
 		// 如果secret发生变化， 需要重新重新初始化client
-		if resourceVersion != nc.ncClientResourceVersionMap[ns] {
+		if resourceVersion != previous {
 			newClient, err1 := nc.newLBFunc(cloudSecret, nc.k8sClient, nc.eventWatcher)
 			if err1 != nil {
-				blog.Errorf("create client for namespace [%s] failed, err %s", ns, err.Error())
+				blog.Errorf("create client for namespace [%s] failed, err %s", ns, err1.Error())
 				continue
 			}
 
+			nc.clientLock.Lock()
 			nc.nsClientSet[ns] = newClient
 			nc.ncClientResourceVersionMap[ns] = resourceVersion
+			nc.clientLock.Unlock()
 			blog.Infof("namespace[%s] cloud secret changed, reload client", ns)
 		}
 	}
@@ -205,19 +209,24 @@ func (nc *NamespacedLB) getNsClient(ns string) (cloud.LoadBalance, error) {
 	if nc.isExempt(ns) {
 		return nc.defaultClient, nil
 	}
+	nc.clientLock.Lock()
 	tmpClient, ok := nc.nsClientSet[ns]
-	if !ok {
-		newClient, resourceVersion, err := nc.initNsClient(ns)
-		if err != nil {
-			return nil, err
-		}
-		nc.clientLock.Lock()
-		defer nc.clientLock.Unlock()
-		nc.nsClientSet[ns] = newClient
-		nc.ncClientResourceVersionMap[ns] = resourceVersion
-		return newClient, nil
+	nc.clientLock.Unlock()
+	if ok {
+		return tmpClient, nil
 	}
-	return tmpClient, nil
+	newClient, resourceVersion, err := nc.initNsClient(ns)
+	if err != nil {
+		return nil, err
+	}
+	nc.clientLock.Lock()
+	defer nc.clientLock.Unlock()
+	if existing, ok := nc.nsClientSet[ns]; ok {
+		return existing, nil
+	}
+	nc.nsClientSet[ns] = newClient
+	nc.ncClientResourceVersionMap[ns] = resourceVersion
+	return newClient, nil
 }
 
 // DescribeLoadBalancerWithNs describe loadbalances with ns
@@ -228,6 +237,20 @@ func (nc *NamespacedLB) DescribeLoadBalancerWithNs(ns, region, lbID, name,
 	if err != nil {
 		return nil, err
 	}
+	return tmpClient.DescribeLoadBalancer(region, lbID, name, loadBalanceType)
+}
+
+// DescribeCleanupLBWithNs delegates cleanup reads so finalizer removal skips VPC ConfigMap checks when supported.
+func (nc *NamespacedLB) DescribeCleanupLBWithNs(ns, region, lbID, name,
+	loadBalanceType string) (*cloud.LoadBalanceObject, error) {
+	tmpClient, err := nc.getNsClient(ns)
+	if err != nil {
+		return nil, err
+	}
+	if c, ok := tmpClient.(cloud.CleanupDescriber); ok {
+		return c.DescribeCleanupLB(region, lbID, name, loadBalanceType)
+	}
+	blog.V(4).Infof("namespaced client for ns %s does not implement CleanupDescriber, falling back to DescribeLoadBalancer", ns)
 	return tmpClient.DescribeLoadBalancer(region, lbID, name, loadBalanceType)
 }
 

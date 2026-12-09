@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	k8scorev1 "k8s.io/api/core/v1"
 	k8smetav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -225,8 +226,24 @@ func MatchLbStrWithID(cloud string, lbID string) bool {
 		}
 	case constant.CloudAzure:
 		return true
+	case constant.CloudIBM:
+		return isIBMLbID(lbID)
 	}
 	return false
+}
+
+// isIBMLbID match [region:]id, shape only; region format is checked by the ibm client
+func isIBMLbID(lbID string) bool {
+	splits := strings.Split(lbID, ":")
+	if len(splits) > 2 || strings.IndexFunc(lbID, unicode.IsControl) >= 0 {
+		return false
+	}
+	for _, s := range splits {
+		if s == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // MatchLbStrWithName check region info format
@@ -246,8 +263,7 @@ func MatchLbStrWithName(lbName string) bool {
 	return lbName != ""
 }
 
-// GetPodHostPortByPort get pod host port by container port,
-// if hostPort is not exist, or container port is not exist, return 0
+// GetPodHostPortByPort gets the host port of the first matching container port.
 func GetPodHostPortByPort(pod *k8scorev1.Pod, port int32) int32 {
 	for _, container := range pod.Spec.Containers {
 		for _, cp := range container.Ports {

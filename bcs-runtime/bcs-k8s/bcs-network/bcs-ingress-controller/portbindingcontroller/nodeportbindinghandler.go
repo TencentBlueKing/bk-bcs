@@ -147,9 +147,10 @@ type nodePortBindingHandler struct {
 }
 
 func newNodePortBindingHandler(ctx context.Context, k8sClient client.Client, eventer record.EventRecorder,
-	node *k8scorev1.Node, bindCache *NodePortBindingCache) *nodePortBindingHandler {
+	node *k8scorev1.Node, bindCache *NodePortBindingCache, cloud string) *nodePortBindingHandler {
 	npbh := &nodePortBindingHandler{node: node, bindCache: bindCache}
 	npbh.portBindingHandler = newPortBindingHandler(ctx, k8sClient, eventer)
+	npbh.cloud = cloud
 	npbh.portBindingHandler.generateTargetGroup = npbh.generateTargetGroup
 	npbh.portBindingHandler.postPortBindingUpdate = npbh.postPortBindingUpdate
 	npbh.portBindingHandler.postPortBindingClean = npbh.postPortBindingClean
@@ -159,8 +160,8 @@ func newNodePortBindingHandler(ctx context.Context, k8sClient client.Client, eve
 }
 
 // generateTargetGroup use node internal ip as target group
-func (n *nodePortBindingHandler) generateTargetGroup(item *networkextensionv1.PortBindingItem) *networkextensionv1.
-	ListenerTargetGroup {
+func (n *nodePortBindingHandler) generateTargetGroup(_ *networkextensionv1.PortBinding,
+	item *networkextensionv1.PortBindingItem) *networkextensionv1.ListenerTargetGroup {
 	if n.node == nil {
 		blog.Warnf("generate target group for empty node")
 		return nil
@@ -171,6 +172,10 @@ func (n *nodePortBindingHandler) generateTargetGroup(item *networkextensionv1.Po
 			nodeIP = address.Address
 			break
 		}
+	}
+	if n.cloud == constant.CloudIBM && (nodeIP == "" || item.RsStartPort <= 0) {
+		blog.Warnf("node %s requires NodeInternalIP and backend port for IBM binding", n.node.Name)
+		return nil
 	}
 	backend := networkextensionv1.ListenerBackend{
 		IP:     nodeIP,

@@ -62,19 +62,28 @@ type EventHandler struct {
 
 	// if use bulk cloud interface
 	isBulkMode bool
+
+	isIBM                bool
+	pendingRetryInterval time.Duration
 }
 
 // NewEventHandler create event handler
 func NewEventHandler(opt EventHandlerOption) *EventHandler {
+	interval := opt.PendingRetryInterval
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
 	return &EventHandler{
-		ctx:             context.Background(),
-		lbID:            opt.LbID,
-		region:          opt.Region,
-		lbClient:        opt.LbClient,
-		k8sCli:          opt.K8sCli,
-		isBulkMode:      opt.IsBulkMode,
-		listenerEventer: opt.ListenerEventer,
-		eventRecvCache:  NewEventCache(),
+		isIBM:                opt.Cloud == constant.CloudIBM,
+		pendingRetryInterval: interval,
+		ctx:                  context.Background(),
+		lbID:                 opt.LbID,
+		region:               opt.Region,
+		lbClient:             opt.LbClient,
+		k8sCli:               opt.K8sCli,
+		isBulkMode:           opt.IsBulkMode,
+		listenerEventer:      opt.ListenerEventer,
+		eventRecvCache:       NewEventCache(),
 		// does a simple eventQueueBackoffBaseDuration*2^<failures> limit
 		eventQueue: workqueue.NewRateLimitingQueue(
 			workqueue.NewItemExponentialFailureRateLimiter(
@@ -145,20 +154,36 @@ func (h *EventHandler) handleQueue() bool {
 }
 
 func (h *EventHandler) doHandleMulti() error {
+	deleting, segments, ensure := h.collectListeners()
+	// Delete first, then reconcile port ranges before single ports. The cloud
+	// selects its bulk API from the first Listener, so the two kinds stay separate.
+	if h.isBulkMode {
+		h.handleBulkListeners(deleting, segments, ensure)
+		return nil
+	}
+	h.handleListeners(deleting, "delete listener", h.deleteListener)
+	h.handleListeners(segments, "ensure segment listener", h.ensureListener)
+	h.handleListeners(ensure, "ensure listener", h.ensureListener)
+	return nil
+}
+
+func (h *EventHandler) collectListeners() (deleting, segments, ensure []*networkextensionv1.Listener) {
+	// Prevent the queue receiver from adding events while draining the cache.
+	// Successfully read items stay in flight through reconciliation outside the lock.
 	h.queueLock.Lock()
-	var listenerEnsureList []*networkextensionv1.Listener
-	var listenerDeleteList []*networkextensionv1.Listener
-	var segListenerEnsureList []*networkextensionv1.Listener
+	defer h.queueLock.Unlock()
 	for _, event := range h.eventRecvCache.List() {
 		blog.Infof("[worker %s] eventType: %s, listener: %s/%s",
 			h.lbID, event.Type, event.Name, event.Namespace)
-		// 实际处理时再获取listener，避免listener短时间内的多次变化被拆分到多次处理中
+		// Re-read the Listener so edits made during the batching window are coalesced.
 		listener := &networkextensionv1.Listener{}
 		nsName := k8stypes.NamespacedName{
 			Namespace: event.Namespace,
 			Name:      event.Name,
 		}
 		if err := h.k8sCli.Get(context.TODO(), nsName, listener); err != nil {
+			// A missing Listener has no work left. Other read errors leave its
+			// state unknown, so request a retry before releasing the in-flight item.
 			if k8serrors.IsNotFound(err) {
 				blog.Infof("listener '%s' is deleted, skip", nsName.String())
 				h.eventQueue.Forget(nsName)
@@ -172,87 +197,97 @@ func (h *EventHandler) doHandleMulti() error {
 			continue
 		}
 
-		// 根据事件类型区分处理
+		// An IBM update can become a deletion while queued. Use the current
+		// deletion timestamp so that finalizer cleanup can proceed on that pass.
+		if h.isIBM && listener.DeletionTimestamp != nil {
+			deleting = append(deleting, listener)
+			continue
+		}
 		switch event.Type {
 		case EventAdd, EventUpdate:
 			if listener.Spec.EndPort > 0 {
-				segListenerEnsureList = append(segListenerEnsureList, listener)
+				segments = append(segments, listener)
 				continue
 			}
-			listenerEnsureList = append(listenerEnsureList, listener)
+			ensure = append(ensure, listener)
 		case EventDelete:
-			listenerDeleteList = append(listenerDeleteList, listener)
+			deleting = append(deleting, listener)
 		}
 	}
-	// 取出监听器后清空缓存
 	h.eventRecvCache.Clean()
-	h.queueLock.Unlock()
+	return deleting, segments, ensure
+}
 
-	if h.isBulkMode {
-		if len(listenerDeleteList) > 0 {
-			if err := h.deleteMultiListeners(listenerDeleteList); err != nil {
-				blog.Warnf("delete multiple listeners failed, err %s", err.Error())
-			}
-		}
-		if len(segListenerEnsureList) > 0 {
-			if err := h.ensureMultiListeners(segListenerEnsureList); err != nil {
-				blog.Warnf("ensure multiple segment listeners failed, err %s", err.Error())
-			}
-		}
-		if len(listenerEnsureList) > 0 {
-			if err := h.ensureMultiListeners(listenerEnsureList); err != nil {
-				blog.Warnf("ensure multiple listeners failed, err %s", err.Error())
-			}
-		}
-	} else {
-		for _, delLi := range listenerDeleteList {
-			obj := k8stypes.NamespacedName{
-				Namespace: delLi.GetNamespace(),
-				Name:      delLi.GetName(),
-			}
-			if err := h.deleteListener(delLi); err != nil {
-				blog.Warnf("delete listener %s failed, requeue later", obj.String())
-				h.eventQueue.AddRateLimited(obj)
-				h.eventQueue.Done(obj)
-			} else {
-				blog.V(3).Infof("delete listener %s successfully", obj.String())
-				h.eventQueue.Forget(obj)
-				h.eventQueue.Done(obj)
-			}
-		}
-		for _, segLi := range segListenerEnsureList {
-			obj := k8stypes.NamespacedName{
-				Namespace: segLi.GetNamespace(),
-				Name:      segLi.GetName(),
-			}
-			if err := h.ensureListener(segLi); err != nil {
-				blog.Warnf("ensure segment listener %s failed, requeue later", obj.String())
-				h.eventQueue.AddRateLimited(obj)
-				h.eventQueue.Done(obj)
-			} else {
-				blog.V(3).Infof("ensure segment listener %s successfully", obj.String())
-				h.eventQueue.Forget(obj)
-				h.eventQueue.Done(obj)
-			}
-		}
-		for _, li := range listenerEnsureList {
-			obj := k8stypes.NamespacedName{
-				Namespace: li.GetNamespace(),
-				Name:      li.GetName(),
-			}
-			if err := h.ensureListener(li); err != nil {
-				blog.Warnf("ensure listener %s failed, requeue later", obj.String())
-				h.eventQueue.AddRateLimited(obj)
-				h.eventQueue.Done(obj)
-			} else {
-				blog.V(3).Infof("ensure listener %s successfully", obj.String())
-				h.eventQueue.Forget(obj)
-				h.eventQueue.Done(obj)
-			}
+func (h *EventHandler) handleBulkListeners(deleting, segments, ensure []*networkextensionv1.Listener) {
+	if err := h.deleteMultiListeners(deleting); err != nil {
+		blog.Warnf("delete multiple listeners failed, err %s", err.Error())
+	}
+	for _, batch := range h.ensureBatches(segments) {
+		if err := h.ensureMultiListeners(batch); err != nil {
+			blog.Warnf("ensure multiple segment listeners failed, err %s", err.Error())
 		}
 	}
+	for _, batch := range h.ensureBatches(ensure) {
+		if err := h.ensureMultiListeners(batch); err != nil {
+			blog.Warnf("ensure multiple listeners failed, err %s", err.Error())
+		}
+	}
+}
 
-	return nil
+func (h *EventHandler) handleListeners(listeners []*networkextensionv1.Listener, action string,
+	handle func(*networkextensionv1.Listener) error) {
+	for _, li := range listeners {
+		obj := k8stypes.NamespacedName{Namespace: li.GetNamespace(), Name: li.GetName()}
+		if err := handle(li); err != nil {
+			h.retryListener(obj, err, action)
+		} else {
+			blog.V(3).Infof("%s %s successfully", action, obj.String())
+			h.eventQueue.Forget(obj)
+		}
+		// Finish the item after deciding whether to retry or clear its backoff.
+		h.eventQueue.Done(obj)
+	}
+}
+
+func (h *EventHandler) retryListener(obj k8stypes.NamespacedName, err error, action string) {
+	if h.isIBM && cloud.IsPending(err) {
+		// IBM is waiting on cloud state. Reset the failure backoff before polling again.
+		h.eventQueue.Forget(obj)
+		h.eventQueue.AddAfter(obj, h.pendingRetryInterval)
+		return
+	}
+	blog.Warnf("%s %s failed, requeue later", action, obj.String())
+	h.eventQueue.AddRateLimited(obj)
+}
+
+func (h *EventHandler) ensureBatches(listeners []*networkextensionv1.Listener) [][]*networkextensionv1.Listener {
+	if len(listeners) == 0 {
+		return nil
+	}
+	if !h.isIBM {
+		return [][]*networkextensionv1.Listener{listeners}
+	}
+	// IBM selects the cloud client using the first namespace in the batch.
+	// Grouping by namespace also keeps equal names from sharing one result entry.
+	var batches [][]*networkextensionv1.Listener
+	indexes := make(map[string]int)
+	for _, listener := range listeners {
+		index, ok := indexes[listener.Namespace]
+		if !ok {
+			index = len(batches)
+			indexes[listener.Namespace] = index
+			batches = append(batches, nil)
+		}
+		batches[index] = append(batches[index], listener)
+	}
+	return batches
+}
+
+func (h *EventHandler) deferPending(li *networkextensionv1.Listener, pending error) error {
+	if err := h.patchListenerStatus(li, "", networkextensionv1.ListenerStatusNotSynced, pending.Error()); err != nil {
+		return err
+	}
+	return pending
 }
 
 func (h *EventHandler) ensureMultiListeners(listeners []*networkextensionv1.Listener) error {
@@ -261,45 +296,76 @@ func (h *EventHandler) ensureMultiListeners(listeners []*networkextensionv1.List
 	}
 
 	startTime := time.Now()
+	snapshots := listeners
+	if h.isIBM {
+		// Keep the original spec for the status write even if the cloud adapter
+		// mutates its input. The patch compares this spec against the current CR.
+		snapshots = make([]*networkextensionv1.Listener, len(listeners))
+		for i, listener := range listeners {
+			snapshots[i] = listener.DeepCopy()
+		}
+	}
 	var listenerIDMap map[string]cloud.Result
 	var err error
-	// 通过EndPort区分端口段监听器
 	if listeners[0].Spec.EndPort > 0 {
 		listenerIDMap, err = h.lbClient.EnsureMultiSegmentListeners(h.region, h.lbID, listeners)
 	} else {
 		listenerIDMap, err = h.lbClient.EnsureMultiListeners(h.region, h.lbID, listeners)
 	}
 
-	// 返回error时认为这批监听器全部处理失败
-	if err != nil {
-		for _, li := range listeners {
-			obj := k8stypes.NamespacedName{
-				Namespace: li.GetNamespace(),
-				Name:      li.GetName(),
-			}
-			h.recordListenerFailedEvent(li, err)
-			if inErr := h.patchListenerStatus(li, "", networkextensionv1.ListenerStatusNotSynced,
-				err.Error()); inErr != nil {
-				blog.Warnf("patch listener id of %s/%s failed, err %s", li.GetName(), li.GetNamespace(), inErr.Error())
-			}
-			h.eventQueue.AddRateLimited(obj)
+	if h.isIBM && cloud.IsPending(err) {
+		// On a pending batch, try to mark each Listener NotSynced before polling again.
+		// A failed status patch takes the ordinary rate-limited retry path.
+		for _, li := range snapshots {
+			obj := k8stypes.NamespacedName{Namespace: li.Namespace, Name: li.Name}
+			h.retryListener(obj, h.deferPending(li, err), "ensure listener")
 			h.eventQueue.Done(obj)
 		}
-		metrics.ReportHandleListenerMetric(len(listeners), h.isBulkMode, metrics.ListenerMethodEnsureListener,
-			err, startTime)
+		return nil
+	}
+	if err != nil {
+		h.failEnsureBatch(snapshots, err, startTime)
 		return err
 	}
-	// 不发success事件，避免Listener量大时Event事件影响etcd性能
+	h.applyEnsureResults(snapshots, listenerIDMap, startTime)
+	return nil
+}
+
+func (h *EventHandler) failEnsureBatch(listeners []*networkextensionv1.Listener, err error, startTime time.Time) {
+	// A batch error makes any returned per-Listener result unusable. Requeue
+	// the whole batch and report its size once, after updating each Listener.
 	for _, li := range listeners {
-		obj := k8stypes.NamespacedName{
-			Namespace: li.GetNamespace(),
-			Name:      li.GetName(),
+		obj := k8stypes.NamespacedName{Namespace: li.GetNamespace(), Name: li.GetName()}
+		h.recordListenerFailedEvent(li, err)
+		if inErr := h.patchListenerStatus(li, "", networkextensionv1.ListenerStatusNotSynced,
+			err.Error()); inErr != nil {
+			blog.Warnf("patch listener id of %s/%s failed, err %s", li.GetName(), li.GetNamespace(), inErr.Error())
 		}
-		listenerResult, ok := listenerIDMap[li.GetName()]
+		h.eventQueue.AddRateLimited(obj)
+		h.eventQueue.Done(obj)
+	}
+	metrics.ReportHandleListenerMetric(len(listeners), h.isBulkMode, metrics.ListenerMethodEnsureListener,
+		err, startTime)
+}
+
+func (h *EventHandler) applyEnsureResults(listeners []*networkextensionv1.Listener,
+	results map[string]cloud.Result, startTime time.Time) {
+	pending := false
+	for _, li := range listeners {
+		obj := k8stypes.NamespacedName{Namespace: li.GetNamespace(), Name: li.GetName()}
+		listenerResult, ok := results[li.GetName()]
+		// IBM may return pending for one Listener alongside final results for its peers.
+		if h.isIBM && cloud.IsPending(listenerResult.Err) {
+			pending = true
+			h.retryListener(obj, h.deferPending(li, listenerResult.Err), "ensure listener")
+			h.eventQueue.Done(obj)
+			continue
+		}
 		if !ok || listenerResult.IsError {
+			// A missing result is a failure even when the cloud returned no batch error.
 			blog.Warnf("ensure listener %s/%s failed, requeue", li.GetName(), li.GetNamespace())
 			msg := "ensure multi listener failed"
-			if ok {
+			if listenerResult.Err != nil {
 				msg = listenerResult.Err.Error()
 			}
 			h.recordListenerFailedEvent(li, errors.New(msg))
@@ -312,36 +378,60 @@ func (h *EventHandler) ensureMultiListeners(listeners []*networkextensionv1.List
 			h.eventQueue.Done(obj)
 			continue
 		}
-		if listenerResult.Warning != "" {
-			if inErr := h.handleListenerEnsureWarning(li, listenerResult.Res, listenerResult.Warning); inErr != nil {
-				blog.Warnf("patch listener warning status of %s/%s failed, err %s",
-					li.GetName(), li.GetNamespace(), inErr.Error())
-				metrics.ReportHandleListenerMetric(len(listeners), h.isBulkMode, metrics.ListenerMethodEnsureListener,
-					inErr, startTime)
-				h.eventQueue.AddRateLimited(obj)
-				h.eventQueue.Done(obj)
-				continue
-			}
-		} else if inErr := h.patchListenerStatus(li, listenerResult.Res, networkextensionv1.ListenerStatusSynced,
-			"multi ensure success"); inErr != nil {
-			blog.Warnf("patch listener id of %s/%s failed, err %s", li.GetName(), li.GetNamespace(), inErr.Error())
+		if inErr := h.patchEnsureResult(li, listenerResult); inErr != nil {
+			// A successful cloud call still needs a retry if the result could
+			// not be persisted to the Listener.
 			metrics.ReportHandleListenerMetric(len(listeners), h.isBulkMode, metrics.ListenerMethodEnsureListener,
 				inErr, startTime)
 			h.eventQueue.AddRateLimited(obj)
 			h.eventQueue.Done(obj)
 			continue
 		}
+		// Avoid generating success Events for large batches to limit etcd writes.
 		blog.V(3).Infof("ensure listener %s/%s from cloud successfully", li.GetName(), li.GetNamespace())
 		h.eventQueue.Forget(obj)
 		h.eventQueue.Done(obj)
 	}
-	metrics.ReportHandleListenerMetric(len(listeners), h.isBulkMode, metrics.ListenerMethodEnsureListener,
-		nil, startTime)
-	return nil
+	// Legacy clouds report a completed API call even with per-Listener failures.
+	// Omit the batch completion metric while any IBM result is still pending.
+	if !pending {
+		metrics.ReportHandleListenerMetric(len(listeners), h.isBulkMode, metrics.ListenerMethodEnsureListener,
+			nil, startTime)
+	}
+}
+
+func (h *EventHandler) patchEnsureResult(li *networkextensionv1.Listener, result cloud.Result) error {
+	// A cloud warning carries a valid Listener ID and still counts as synced.
+	if result.Warning != "" {
+		err := h.handleListenerEnsureWarning(li, result.Res, result.Warning)
+		if err != nil {
+			blog.Warnf("patch listener warning status of %s/%s failed, err %s",
+				li.GetName(), li.GetNamespace(), err.Error())
+		}
+		return err
+	}
+	err := h.patchListenerStatus(li, result.Res, networkextensionv1.ListenerStatusSynced, "multi ensure success")
+	if err != nil {
+		blog.Warnf("patch listener id of %s/%s failed, err %s", li.GetName(), li.GetNamespace(), err.Error())
+	}
+	return err
 }
 
 func (h *EventHandler) deleteMultiListeners(listeners []*networkextensionv1.Listener) error {
 	if len(listeners) == 0 {
+		return nil
+	}
+
+	if h.isIBM {
+		for _, li := range listeners {
+			obj := k8stypes.NamespacedName{Namespace: li.Namespace, Name: li.Name}
+			if err := h.deleteListener(li); err != nil {
+				h.retryListener(obj, err, "delete listener")
+			} else {
+				h.eventQueue.Forget(obj)
+			}
+			h.eventQueue.Done(obj)
+		}
 		return nil
 	}
 
@@ -457,16 +547,23 @@ func (h *EventHandler) Run() {
 
 func (h *EventHandler) ensureListener(li *networkextensionv1.Listener) error {
 	startTime := time.Now()
+	snapshot := li
+	if h.isIBM {
+		snapshot = li.DeepCopy()
+	}
 	var listenerID string
 	var err error
 	// 通过EndPort区分端口段监听器
 	if li.Spec.EndPort > 0 {
 		listenerID, err = h.lbClient.EnsureSegmentListener(h.region, li)
+		if h.isIBM && cloud.IsPending(err) {
+			return h.deferPending(snapshot, err)
+		}
 		if err != nil {
 			h.recordListenerFailedEvent(li, err)
 			metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodEnsureListener, err, startTime)
 			blog.Errorf("cloud lb client EnsureSegmentListener failed, err %s", err.Error())
-			if inErr := h.patchListenerStatus(li, "", networkextensionv1.ListenerStatusNotSynced,
+			if inErr := h.patchListenerStatus(snapshot, "", networkextensionv1.ListenerStatusNotSynced,
 				err.Error()); inErr != nil {
 				blog.Warnf("patch listener id of %s/%s failed, err %s", li.GetName(), li.GetNamespace(), inErr.Error())
 			}
@@ -474,11 +571,14 @@ func (h *EventHandler) ensureListener(li *networkextensionv1.Listener) error {
 		}
 	} else {
 		listenerID, err = h.lbClient.EnsureListener(h.region, li)
+		if h.isIBM && cloud.IsPending(err) {
+			return h.deferPending(snapshot, err)
+		}
 		if err != nil {
 			var warnErr *cloud.ListenerEnsureWarning
 			if errors.As(err, &warnErr) {
 				metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodEnsureListener, nil, startTime)
-				if inErr := h.handleListenerEnsureWarning(li, warnErr.ListenerID, warnErr.Message); inErr != nil {
+				if inErr := h.handleListenerEnsureWarning(snapshot, warnErr.ListenerID, warnErr.Message); inErr != nil {
 					blog.Warnf("patch listener warning status of %s/%s failed, err %s",
 						li.GetName(), li.GetNamespace(), inErr.Error())
 					return fmt.Errorf("patch listener warning status failed, err %s", inErr.Error())
@@ -488,15 +588,18 @@ func (h *EventHandler) ensureListener(li *networkextensionv1.Listener) error {
 			h.recordListenerFailedEvent(li, err)
 			metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodEnsureListener, err, startTime)
 			blog.Errorf("cloud lb client EnsureListener failed, err %s", err.Error())
-			if inErr := h.patchListenerStatus(li, "", networkextensionv1.ListenerStatusNotSynced,
+			if inErr := h.patchListenerStatus(snapshot, "", networkextensionv1.ListenerStatusNotSynced,
 				err.Error()); inErr != nil {
 				blog.Warnf("patch listener id of %s/%s failed, err %s", li.GetName(), li.GetNamespace(), inErr.Error())
 			}
 			return fmt.Errorf("cloud lb client EnsureListener failed, err %s", err.Error())
 		}
 	}
-	if err = h.patchListenerStatus(li, listenerID, networkextensionv1.ListenerStatusSynced,
+	if err = h.patchListenerStatus(snapshot, listenerID, networkextensionv1.ListenerStatusSynced,
 		"ensure success"); err != nil {
+		if h.isIBM && cloud.IsPending(err) {
+			return err
+		}
 		metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodEnsureListener, err, startTime)
 		blog.Errorf("patch listener id %s to k8s apiserver failed, err %s", listenerID, err.Error())
 		return fmt.Errorf("update listener id %s to k8s apiserver failed, err %s", listenerID, err.Error())
@@ -516,10 +619,13 @@ func (h *EventHandler) deleteListener(li *networkextensionv1.Listener) error {
 		protocolLayer = constant.ProtocolLayerApplication
 	}
 	// 删除时判断LB是否存在,避免监听器删除接口调用失败，进而导致相关资源无法释放
-	if h.lbClient.IsNamespaced() {
-		_, err = h.lbClient.DescribeLoadBalancerWithNs(li.Namespace, h.region, h.lbID, "", protocolLayer)
-	} else {
-		_, err = h.lbClient.DescribeLoadBalancer(h.region, h.lbID, "", protocolLayer)
+	// The IBM adapter checks the parent as part of deletion.
+	if !h.isIBM {
+		if h.lbClient.IsNamespaced() {
+			_, err = h.lbClient.DescribeLoadBalancerWithNs(li.Namespace, h.region, h.lbID, "", protocolLayer)
+		} else {
+			_, err = h.lbClient.DescribeLoadBalancer(h.region, h.lbID, "", protocolLayer)
+		}
 	}
 	if err != nil && err != cloud.ErrLoadbalancerNotFound {
 		h.recordListenerDeleteFailedEvent(li, err)
@@ -531,6 +637,9 @@ func (h *EventHandler) deleteListener(li *networkextensionv1.Listener) error {
 	if err == nil {
 		if li.Spec.EndPort > 0 {
 			err = h.lbClient.DeleteSegmentListener(h.region, li)
+			if h.isIBM && cloud.IsPending(err) {
+				return err
+			}
 			if err != nil {
 				h.recordListenerDeleteFailedEvent(li, err)
 				metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodDeleteListener, err, startTime)
@@ -539,6 +648,9 @@ func (h *EventHandler) deleteListener(li *networkextensionv1.Listener) error {
 			}
 		} else {
 			err = h.lbClient.DeleteListener(h.region, li)
+			if h.isIBM && cloud.IsPending(err) {
+				return err
+			}
 			if err != nil {
 				h.recordListenerDeleteFailedEvent(li, err)
 				metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodDeleteListener, err, startTime)

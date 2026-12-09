@@ -21,19 +21,23 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/ibm/routeprotocol"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
 
 // Cache store how much ingress related to resource
 type Cache struct {
+	cloud         string
 	serviceCache  cacheUnit
 	workloadCache cacheUnit
 }
 
 // NewDefaultCache return new cache
-func NewDefaultCache() *Cache {
+func NewDefaultCache(cloud string) *Cache {
 	return &Cache{
+		cloud:         cloud,
 		serviceCache:  cacheUnit{ingressMap: make(map[string]mapset.Set)},
 		workloadCache: cacheUnit{ingressMap: make(map[string]mapset.Set)},
 	}
@@ -53,7 +57,8 @@ func (c *Cache) Add(ingress *networkextensionv1.Ingress) {
 				c.serviceCache.add(svcKey, ingressKey)
 			}
 		}
-		if common.InLayer7Protocol(rule.Protocol) {
+		if common.InLayer7Protocol(rule.Protocol) ||
+			c.cloud == constant.CloudIBM && routeprotocol.TCPSNI(rule.Protocol, rule.ListenerAttribute) {
 			for _, httpRoute := range rule.Routes {
 				for _, route := range httpRoute.Services {
 					ns := route.ServiceNamespace
@@ -86,7 +91,8 @@ func (c *Cache) Remove(ingress *networkextensionv1.Ingress) {
 				c.serviceCache.remove(svcKey, ingressKey)
 			}
 		}
-		if common.InLayer7Protocol(rule.Protocol) {
+		if common.InLayer7Protocol(rule.Protocol) ||
+			c.cloud == constant.CloudIBM && routeprotocol.TCPSNI(rule.Protocol, rule.ListenerAttribute) {
 			for _, httpRoute := range rule.Routes {
 				for _, route := range httpRoute.Services {
 					ns := route.ServiceNamespace

@@ -44,8 +44,10 @@ type portBindingHandler struct {
 	eventer     record.EventRecorder
 	itemHandler *portBindingItemHandler
 
-	portBindingType       string
-	generateTargetGroup   func(item *networkextensionv1.PortBindingItem) *networkextensionv1.ListenerTargetGroup
+	cloud               string
+	portBindingType     string
+	generateTargetGroup func(portBinding *networkextensionv1.PortBinding,
+		item *networkextensionv1.PortBindingItem) *networkextensionv1.ListenerTargetGroup
 	postPortBindingUpdate func(portBinding *networkextensionv1.PortBinding) error
 	postPortBindingClean  func(portBinding *networkextensionv1.PortBinding) error
 }
@@ -75,7 +77,7 @@ func (pbh *portBindingHandler) ensurePortBinding(portBinding *networkextensionv1
 				curStatus = tmpStatus
 			}
 		}
-		targetGroup := pbh.generateTargetGroup(item)
+		targetGroup := pbh.generateTargetGroup(portBinding, item)
 		itemStatus := pbh.itemHandler.ensureItem(portBinding, targetGroup, item, curStatus)
 		newBindingStatusList = append(newBindingStatusList, itemStatus)
 	}
@@ -170,7 +172,7 @@ func (pbh *portBindingHandler) cleanPortBinding(portBinding *networkextensionv1.
 			}
 		}
 		// 将item对应监听器的targetGroup重新设置为空
-		itemStatus = pbh.itemHandler.deleteItem(item, itemStatus)
+		itemStatus = pbh.itemHandler.deleteItem(pbh.cloud, item, itemStatus)
 		newPortBindingStatusList = append(newPortBindingStatusList, itemStatus)
 	}
 

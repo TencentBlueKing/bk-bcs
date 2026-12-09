@@ -295,7 +295,7 @@ func (s *Server) validatingWebhook(ar v1.AdmissionReview) *v1.AdmissionResponse 
 		return errResponse(fmt.Errorf("decode %s to port pool failed, err %s", string(req.Object.Raw),
 			err.Error()))
 	}
-	if err := s.validatePortPool(portPool); err != nil {
+	if err := s.validatePortPool(portPool, req.Operation); err != nil {
 		blog.Warnf("PortPool %s/%s is invalid, err %s", portPool.GetName(), portPool.GetNamespace(), err.Error())
 		return errResponse(fmt.Errorf("PortPool %s/%s is invalid, err %s",
 			portPool.GetName(), portPool.GetNamespace(), err.Error()))

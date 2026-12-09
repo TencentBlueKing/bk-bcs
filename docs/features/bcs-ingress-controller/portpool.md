@@ -172,6 +172,8 @@ type PortBinding struct {
 * **portpools.networkextension.bkbcs.tencent.com: "true"**：该annotation表示pod需要进行端口注入
 * **ports.portpools.networkextension.bkbcs.tencent.com: "portpool-sample TCP 8000"**：该annotation指定pod需要的端口池，协议和后段容器的端口
 
+IBM 云必须在端口注解中为目标容器端口添加 `/hostport` 后缀，例如 `ports.portpools.networkextension.bkbcs.tencent.com: "<portpool-name> TCP 8080/hostport"`，并在匹配的 `spec.containers[].ports[]` 中声明 `containerPort: 8080` 和正的 `hostPort`（例如 `hostPort: 38080`）。缺少后缀或正的 `spec.containers[].ports[].hostPort` 时，Pod 创建会在端口分配前被拒绝。配置完整但 `status.hostIP` 尚为空的 Pod 允许创建，绑定保持 `NotReady` 并等待调度；HostIP 出现后使用 `HostIP:HostPort` 作为后端，监听器同步完成后绑定转为 `Ready`。
+
 ```yaml
 # 如果只指定端口池的名字，则默认查找pod所在命名空间的端口池
 ports.portpools.networkextension.bkbcs.tencent.com: |-
@@ -277,6 +279,8 @@ spec:
     - containerPort: 8000
       protocol: TCP
 ```
+
+IBM 云下，首次从 PortPool 分配端口和复用已有 PortBinding 时，新注入 Pod 的 `BCS_PORTPOOL_PORT_VIPLIST_*` 环境变量均只使用负载均衡器的 `DNSName`，例如 `alb.example.com:31000` 或端口段 `alb.example.com:31000-31002`，不包含 IP 快照。环境变量名称和端口格式不变；PortPool、PortBinding 及现有 annotation 中的 IP、DNS 信息仍保留用于状态观察和诊断。此规则不改变其他云的地址注入行为，也不更新已有 Pod 的环境变量。
 
 **应用程序如何获取端口信息？**
 

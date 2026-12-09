@@ -17,28 +17,29 @@ import (
 	"reflect"
 	"testing"
 
+	ingresscommon "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
 
 func getNewCache() (*Cache, error) {
-	cache := NewCache()
-	if err := cache.AddPortPoolItem("test1.ns1", &networkextensionv1.PortPoolItemStatus{
+	cache := NewCache("")
+	if err := cache.AddPortPoolItem(ingresscommon.GetNamespacedNameKey("test1", "ns1"), networkextensionv1.PortPoolAllocatePolicyDefault, &networkextensionv1.PortPoolItemStatus{
 		ItemName:        "item1",
 		LoadBalancerIDs: []string{"lb1", "lb2"},
 		StartPort:       30000,
 		EndPort:         31000,
-		Protocol:        []string{"TCP"},
+		Protocol:        []string{"TCP", "UDP"},
 		Status:          constant.PortBindingStatusReady,
 	}); err != nil {
 		return nil, err
 	}
-	if err := cache.AddPortPoolItem("test1.ns1", &networkextensionv1.PortPoolItemStatus{
+	if err := cache.AddPortPoolItem(ingresscommon.GetNamespacedNameKey("test1", "ns1"), networkextensionv1.PortPoolAllocatePolicyDefault, &networkextensionv1.PortPoolItemStatus{
 		ItemName:        "item2",
 		LoadBalancerIDs: []string{"lb3", "lb4"},
 		StartPort:       30000,
 		EndPort:         31000,
-		Protocol:        []string{"TCP"},
+		Protocol:        []string{"TCP", "UDP"},
 		Status:          constant.PortBindingStatusReady,
 	}); err != nil {
 		return nil, err
@@ -47,13 +48,13 @@ func getNewCache() (*Cache, error) {
 }
 
 func TestSetItemStatus(t *testing.T) {
-	poolKey := "test1.ns1"
+	poolKey := ingresscommon.GetNamespacedNameKey("test1", "ns1")
 	newStatus := &networkextensionv1.PortPoolItemStatus{
 		ItemName:        "item2",
 		LoadBalancerIDs: []string{"lb3", "lb4"},
 		StartPort:       30000,
 		EndPort:         32000,
-		Protocol:        []string{"TCP"},
+		Protocol:        []string{"TCP", "UDP"},
 		Status:          constant.PortBindingStatusReady,
 	}
 	cache, err := getNewCache()
@@ -77,13 +78,13 @@ func TestCacheAllocate(t *testing.T) {
 		t.Fatalf("failed to get new cache")
 	}
 
-	_, cachePortItem, err := cache.AllocatePortBinding("test1.ns1", "TCP")
+	_, cachePortItem, err := cache.AllocatePortBinding(ingresscommon.GetNamespacedNameKey("test1", "ns1"), "TCP", "")
 	if err != nil {
 		t.Fatalf("allocate port binding failed, err %s", err.Error())
 	}
 	expectItem := AllocatedPortItem{
-		PoolKey:     "test1.ns1",
-		PoolItemKey: networkextensionv1.GetPoolItemKey("item1", []string{"lb1", "lb2"}),
+		PoolKey:     ingresscommon.GetNamespacedNameKey("test1", "ns1"),
+		PoolItemKey: "item1",
 		Protocol:    "TCP",
 		StartPort:   30000,
 		EndPort:     0,
@@ -93,13 +94,13 @@ func TestCacheAllocate(t *testing.T) {
 		t.Fatalf("expect %v, but get %v", expectItem, cachePortItem)
 	}
 
-	_, cachePortItem, err = cache.AllocatePortBinding("test1.ns1", "TCP")
+	_, cachePortItem, err = cache.AllocatePortBinding(ingresscommon.GetNamespacedNameKey("test1", "ns1"), "TCP", "")
 	if err != nil {
 		t.Fatalf("allocate port binding failed, err %s", err.Error())
 	}
 	expectItem = AllocatedPortItem{
-		PoolKey:     "test1.ns1",
-		PoolItemKey: networkextensionv1.GetPoolItemKey("item1", []string{"lb1", "lb2"}),
+		PoolKey:     ingresscommon.GetNamespacedNameKey("test1", "ns1"),
+		PoolItemKey: "item1",
 		Protocol:    "TCP",
 		StartPort:   30001,
 		EndPort:     0,
@@ -109,11 +110,11 @@ func TestCacheAllocate(t *testing.T) {
 		t.Fatalf("expect %v, but get %v", expectItem, cachePortItem)
 	}
 
-	cache.ReleasePortBinding("test1.ns1", networkextensionv1.GetPoolItemKey("item1", []string{"lb1", "lb2"}), "TCP", 30001, 0)
+	cache.ReleasePortBinding(ingresscommon.GetNamespacedNameKey("test1", "ns1"), "item1", "TCP", 30001, 0)
 
-	if cache.portPoolMap["test1.ns1"].ItemList[0].PortListMap["TCP"].AllocatedPortNum != 1 {
+	if cache.portPoolMap[ingresscommon.GetNamespacedNameKey("test1", "ns1")].ItemList[0].PortListMap["TCP"].AllocatedPortNum != 1 {
 		t.Fatalf("allocated port number %d is not 1",
-			cache.portPoolMap["test1.ns1"].ItemList[0].PortListMap["TCP"].AllocatedPortNum)
+			cache.portPoolMap[ingresscommon.GetNamespacedNameKey("test1", "ns1")].ItemList[0].PortListMap["TCP"].AllocatedPortNum)
 	}
 }
 
@@ -129,11 +130,12 @@ func TestDeletePortPoolItem(t *testing.T) {
 		LoadBalancerIDs: []string{"lb3", "lb4"},
 		StartPort:       30000,
 		EndPort:         31000,
+		Protocol:        []string{"TCP", "UDP"},
 		Status:          constant.PortBindingStatusReady,
 	}
-	cache.DeletePortPoolItem("test1.ns1", networkextensionv1.GetPoolItemKey("item1", []string{"lb1", "lb2"}))
-	if !reflect.DeepEqual(cache.portPoolMap["test1.ns1"].ItemList[0].ItemStatus, testItem) {
-		t.Fatalf("expect %v but get %v", testItem, cache.portPoolMap["test1.ns1"].ItemList[0].ItemStatus)
+	cache.DeletePortPoolItem(ingresscommon.GetNamespacedNameKey("test1", "ns1"), "item1")
+	if !reflect.DeepEqual(cache.portPoolMap[ingresscommon.GetNamespacedNameKey("test1", "ns1")].ItemList[0].ItemStatus, testItem) {
+		t.Fatalf("expect %v but get %v", testItem, cache.portPoolMap[ingresscommon.GetNamespacedNameKey("test1", "ns1")].ItemList[0].ItemStatus)
 	}
 }
 
@@ -144,14 +146,17 @@ func TestSetPortBindingUsed(t *testing.T) {
 		t.Fatalf("failed to get new cache")
 	}
 
-	cache.SetPortBindingUsed("test1.ns1", networkextensionv1.GetPoolItemKey("item1", []string{"lb1", "lb2"}), "TCP", 30000, 0)
-	_, cachePortItem, err := cache.AllocatePortBinding("test1.ns1", "TCP")
+	cache.SetPortBindingUsed(&networkextensionv1.PortBindingItem{
+		PoolName: "test1", PoolNamespace: "ns1", PoolItemName: "item1",
+		LoadBalancerIDs: []string{"lb1", "lb2"}, Protocol: "TCP", StartPort: 30000,
+	}, networkextensionv1.PortBindingTypePod, "ns1", "pod1")
+	_, cachePortItem, err := cache.AllocatePortBinding(ingresscommon.GetNamespacedNameKey("test1", "ns1"), "TCP", "")
 	if err != nil {
 		t.Fatalf("allocate port binding failed, err %s", err.Error())
 	}
 	expectItem := AllocatedPortItem{
-		PoolKey:     "test1.ns1",
-		PoolItemKey: networkextensionv1.GetPoolItemKey("item1", []string{"lb1", "lb2"}),
+		PoolKey:     ingresscommon.GetNamespacedNameKey("test1", "ns1"),
+		PoolItemKey: "item1",
 		Protocol:    "TCP",
 		StartPort:   30001,
 		EndPort:     0,
@@ -168,10 +173,10 @@ func TestIsItemExisted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get new cache")
 	}
-	if !cache.IsItemExisted("test1.ns1", networkextensionv1.GetPoolItemKey("item1", []string{"lb1", "lb2"})) {
+	if !cache.IsItemExisted(ingresscommon.GetNamespacedNameKey("test1", "ns1"), "item1") {
 		t.Fatalf("pool test1.ns1, item item1-lb1,lb2 should be existed")
 	}
-	if cache.IsItemExisted("test1.ns1", "item1-lb1,lb22") {
+	if cache.IsItemExisted(ingresscommon.GetNamespacedNameKey("test1", "ns1"), "item1-lb1,lb22") {
 		t.Fatalf("pool test1.ns1, item item1-lb1,lb2 should not be existed")
 	}
 }
@@ -183,23 +188,26 @@ func TestAllocateAllProtocolPortBinding(t *testing.T) {
 		t.Fatalf("failed to get new cache")
 	}
 
-	cache.SetPortBindingUsed("test1.ns1", networkextensionv1.GetPoolItemKey("item1", []string{"lb1", "lb2"}), "TCP", 30000, 0)
-	_, mapItem, err := cache.AllocateAllProtocolPortBinding("test1.ns1")
+	cache.SetPortBindingUsed(&networkextensionv1.PortBindingItem{
+		PoolName: "test1", PoolNamespace: "ns1", PoolItemName: "item1",
+		LoadBalancerIDs: []string{"lb1", "lb2"}, Protocol: "TCP", StartPort: 30000,
+	}, networkextensionv1.PortBindingTypePod, "ns1", "pod1")
+	_, mapItem, err := cache.AllocateAllProtocolPortBinding(ingresscommon.GetNamespacedNameKey("test1", "ns1"), "")
 	if err != nil {
 		t.Fatalf("allocate port binding failed, err %s", err.Error())
 	}
 	expectMap := map[string]AllocatedPortItem{
 		"TCP": {
-			PoolKey:     "test1.ns1",
-			PoolItemKey: networkextensionv1.GetPoolItemKey("item1", []string{"lb1", "lb2"}),
+			PoolKey:     ingresscommon.GetNamespacedNameKey("test1", "ns1"),
+			PoolItemKey: "item1",
 			Protocol:    "TCP",
 			StartPort:   30001,
 			EndPort:     0,
 			IsUsed:      true,
 		},
 		"UDP": {
-			PoolKey:     "test1.ns1",
-			PoolItemKey: networkextensionv1.GetPoolItemKey("item1", []string{"lb1", "lb2"}),
+			PoolKey:     ingresscommon.GetNamespacedNameKey("test1", "ns1"),
+			PoolItemKey: "item1",
 			Protocol:    "UDP",
 			StartPort:   30001,
 			EndPort:     0,

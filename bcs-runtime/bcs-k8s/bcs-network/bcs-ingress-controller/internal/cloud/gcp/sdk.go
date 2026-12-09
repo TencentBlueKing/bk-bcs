@@ -14,6 +14,7 @@ package gcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -189,7 +190,7 @@ func (sw *SdkWrapper) ListNetworkEndpointGroups(project string) ([]*compute.Netw
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("ListNetworkEndpointGroups failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return nil, fmt.Errorf(errMsg)
+		return nil, errors.New(errMsg)
 	}
 	blog.V(3).Infof("ListNetworkEndpointGroups response: %s", common.ToJsonString(negs))
 	mf(metrics.LibCallStatusOK)
@@ -225,7 +226,7 @@ func (sw *SdkWrapper) CreateNetworkEndpointGroups(project, zone, name, network, 
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("CreateNetworkEndpointGroups failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 
 	// add default timeout to rpc call
@@ -235,7 +236,7 @@ func (sw *SdkWrapper) CreateNetworkEndpointGroups(project, zone, name, network, 
 		mf(metrics.LibCallStatusTimeout)
 		errMsg := fmt.Sprintf("CreateNetworkEndpointGroups failed, err %s", inErr.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 
 	blog.V(3).Infof("CreateNetworkEndpointGroups response: %s", common.ToJsonString(op))
@@ -341,7 +342,7 @@ func (sw *SdkWrapper) CreateForwardingRules(project, name, targetProxy, address 
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("CreateForwardingRules failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 
 	blog.V(3).Infof("CreateForwardingRules response: %s", common.ToJsonString(resp))
@@ -398,7 +399,7 @@ func (sw *SdkWrapper) CreateHealthChecks(project string, healthCheck *compute.He
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("CreateHealthChecks failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 	// add default timeout to rpc call
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -407,7 +408,7 @@ func (sw *SdkWrapper) CreateHealthChecks(project string, healthCheck *compute.He
 		mf(metrics.LibCallStatusTimeout)
 		errMsg := fmt.Sprintf("CreateHealthChecks failed, err %s", inErr.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 
 	blog.V(3).Infof("CreateHealthChecks response: %s", common.ToJsonString(resp))
@@ -434,7 +435,7 @@ func (sw *SdkWrapper) UpdateHealthChecks(project string, healthCheck *compute.He
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("UpdateHealthChecks failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 	// add default timeout to rpc call
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -443,7 +444,7 @@ func (sw *SdkWrapper) UpdateHealthChecks(project string, healthCheck *compute.He
 		mf(metrics.LibCallStatusTimeout)
 		errMsg := fmt.Sprintf("UpdateHealthChecks failed, err %s", inErr.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 
 	blog.V(3).Infof("UpdateHealthChecks response: %s", common.ToJsonString(resp))
@@ -500,7 +501,7 @@ func (sw *SdkWrapper) CreateBackendService(project string, backendService *compu
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("CreateBackendService failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 	// add default timeout to rpc call
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -509,7 +510,7 @@ func (sw *SdkWrapper) CreateBackendService(project string, backendService *compu
 		mf(metrics.LibCallStatusTimeout)
 		errMsg := fmt.Sprintf("CreateBackendService failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 
 	blog.V(3).Infof("CreateBackendService response: %s", common.ToJsonString(resp))
@@ -536,7 +537,7 @@ func (sw *SdkWrapper) ListComputeZones(project string) ([]*compute.Zone, error) 
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("ListComputeZones failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return nil, fmt.Errorf(errMsg)
+		return nil, errors.New(errMsg)
 	}
 	blog.V(3).Infof("ListComputeZones response: %s", common.ToJsonString(zones))
 	mf(metrics.LibCallStatusOK)
@@ -592,7 +593,7 @@ func (sw *SdkWrapper) CreateURLMap(project string, urlMap *compute.UrlMap) error
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("CreateURLMap failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 	// add default timeout to rpc call
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -601,7 +602,7 @@ func (sw *SdkWrapper) CreateURLMap(project string, urlMap *compute.UrlMap) error
 		mf(metrics.LibCallStatusTimeout)
 		errMsg := fmt.Sprintf("CreateURLMap failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 
 	blog.V(3).Infof("CreateURLMap response: %s", common.ToJsonString(resp))
@@ -658,7 +659,7 @@ func (sw *SdkWrapper) CreateTargetHTTPProxy(project string, targetHTTPProxy *com
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("CreateTargetHTTPProxy failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 	// add default timeout to rpc call
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -667,7 +668,7 @@ func (sw *SdkWrapper) CreateTargetHTTPProxy(project string, targetHTTPProxy *com
 		mf(metrics.LibCallStatusTimeout)
 		errMsg := fmt.Sprintf("CreateTargetHTTPProxy failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 
 	blog.V(3).Infof("CreateTargetHTTPProxy response: %s", common.ToJsonString(resp))
@@ -724,7 +725,7 @@ func (sw *SdkWrapper) CreateTargetHTTPSProxy(project string, targetHTTPSProxy *c
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("CreateTargetHTTPSProxy failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 	// add default timeout to rpc call
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -733,7 +734,7 @@ func (sw *SdkWrapper) CreateTargetHTTPSProxy(project string, targetHTTPSProxy *c
 		mf(metrics.LibCallStatusTimeout)
 		errMsg := fmt.Sprintf("CreateTargetHTTPSProxy failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 
 	blog.V(3).Infof("CreateTargetHTTPSProxy response: %s", common.ToJsonString(resp))
@@ -761,7 +762,7 @@ func (sw *SdkWrapper) PatchBackendService(project, name string, backendService *
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("PatchBackendService failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 	// add default timeout to rpc call
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -770,7 +771,7 @@ func (sw *SdkWrapper) PatchBackendService(project, name string, backendService *
 		mf(metrics.LibCallStatusTimeout)
 		errMsg := fmt.Sprintf("PatchBackendService failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 
 	blog.V(3).Infof("PatchBackendService response: %s", common.ToJsonString(resp))
@@ -797,7 +798,7 @@ func (sw *SdkWrapper) ListInstances(project string) (*compute.InstanceAggregated
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("ListInstances failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return nil, fmt.Errorf(errMsg)
+		return nil, errors.New(errMsg)
 	}
 	blog.V(3).Infof("ListInstances response: %s", common.ToJsonString(instances))
 	mf(metrics.LibCallStatusOK)
@@ -823,7 +824,7 @@ func (sw *SdkWrapper) ListNetworkEndpoints(project, zone, name string) (*compute
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("ListNetworkEndpoints failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return nil, fmt.Errorf(errMsg)
+		return nil, errors.New(errMsg)
 	}
 	blog.V(3).Infof("ListNetworkEndpoints response: %s", common.ToJsonString(endpoints))
 	mf(metrics.LibCallStatusOK)
@@ -851,7 +852,7 @@ func (sw *SdkWrapper) AttachNetworkEndpoints(project, zone, name string, endpoin
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("AttachNetworkEndpoints failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 	// add default timeout to rpc call
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -860,7 +861,7 @@ func (sw *SdkWrapper) AttachNetworkEndpoints(project, zone, name string, endpoin
 		mf(metrics.LibCallStatusTimeout)
 		errMsg := fmt.Sprintf("AttachNetworkEndpoints failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 
 	blog.V(3).Infof("AttachNetworkEndpoints response: %s", common.ToJsonString(resp))
@@ -889,7 +890,7 @@ func (sw *SdkWrapper) DetachNetworkEndpoints(project, zone, name string, endpoin
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("DetachNetworkEndpoints failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 	// add default timeout to rpc call
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -898,7 +899,7 @@ func (sw *SdkWrapper) DetachNetworkEndpoints(project, zone, name string, endpoin
 		mf(metrics.LibCallStatusTimeout)
 		errMsg := fmt.Sprintf("DetachNetworkEndpoints failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 
 	blog.V(3).Infof("DetachNetworkEndpoints response: %s", common.ToJsonString(resp))
@@ -925,7 +926,7 @@ func (sw *SdkWrapper) PatchURLMaps(project, name string, urlMap *compute.UrlMap)
 		mf(metrics.LibCallStatusErr)
 		errMsg := fmt.Sprintf("PatchURLMaps failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 	// add default timeout to rpc call
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
@@ -934,7 +935,7 @@ func (sw *SdkWrapper) PatchURLMaps(project, name string, urlMap *compute.UrlMap)
 		mf(metrics.LibCallStatusTimeout)
 		errMsg := fmt.Sprintf("PatchURLMaps failed, err %s", err.Error())
 		blog.Errorf(errMsg)
-		return fmt.Errorf(errMsg)
+		return errors.New(errMsg)
 	}
 
 	blog.V(3).Infof("PatchURLMaps response: %s", common.ToJsonString(resp))
