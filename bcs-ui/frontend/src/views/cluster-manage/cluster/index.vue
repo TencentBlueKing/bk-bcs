@@ -81,6 +81,7 @@
           @clear="searchValue = ''"
           @kubeconfig="goClusterToken"
           @webconsole="handleGotoConsole"
+          @upgrade="handleListUpgrade"
           @active-row="handleChangeDetail" />
       </template>
       <ClusterGuide v-else-if="!isLoading" />
@@ -90,12 +91,21 @@
         :cluster-id="activeClusterID"
         :active="activeTabName"
         :namespace="namespace"
+        :upgrade-task-id="upgradeTaskId"
         :perms="webAnnotations.perms"
         v-if="activeClusterID"
         ref="clusterDetailRef"
         @width-change="handleDetailWidthChange"
+        @master-upgrade="openMasterUpgrade"
+        @upgrade-task="handleDetailUpgradeTask"
         @active-row="handleChangeDetail" />
     </div>
+    <!-- 保持常驻：BKUI 仅在 value 变化时分配层级并挂载遮罩，打开状态挂载会丢失这两项 -->
+    <MasterUpgradeDialog
+      v-model="showUpgradeDialog"
+      :cluster="upgradeCluster"
+      @created="handleUpgradeCreated"
+      @task="handleDialogUpgradeTask" />
     <!-- 集群日志 -->
     <bcs-sideslider
       :is-show.sync="showLogDialog"
@@ -167,6 +177,15 @@ import { computed, defineComponent, onActivated, onMounted, ref, set, watch } fr
 
 import TaskLog from '@blueking/task-log/vue2';
 
+import { canManageUpgrade, isCurrentUpgradeProject, triggerUpgradeRefresh } from '../cluster-upgrade-api';
+import {
+  canInspectUpgradeCluster,
+  isSupportedUpgradeCluster,
+  UpgradeCluster,
+  UpgradeKind,
+  UpgradeScope,
+} from '../cluster-upgrade-contract';
+import MasterUpgradeDialog from '../components/master-upgrade-dialog.vue';
 import ClusterDetail from '../detail/index.vue';
 
 import ListMode from './cluster-list.vue';
@@ -200,6 +219,7 @@ export default defineComponent({
     SetAgentArea,
     BcsContent,
     TaskLog,
+    MasterUpgradeDialog,
   },
   props: {
     clusterId: {
@@ -218,10 +238,14 @@ export default defineComponent({
       type: String,
       default: '',
     },
+    upgradeTaskId: {
+      type: String,
+      default: '',
+    },
   },
   setup(props) {
     const { flagsMap } = useAppData();
-    const { curProject, isMaintainer } = useProject();
+    const { curProject, isMaintainer, projectID } = useProject();
 
     const hideSharedCluster = computed(() => $store.state.hideSharedCluster);
     const changeSharedClusterVisible = (v) => {
@@ -593,6 +617,9 @@ export default defineComponent({
     const activeTabName = computed<string>(() => props.active || 'overview');
     // 当前active 集群id
     const activeClusterID = ref(props.clusterId);
+    watch(() => props.clusterId, (clusterId) => {
+      activeClusterID.value = clusterId;
+    });
     watch(activeClusterID, () => {
       const isShared = clusterData.value.find(item => item.clusterID === activeClusterID.value)?.is_shared;
       if (!!isShared) {
@@ -601,23 +628,72 @@ export default defineComponent({
     }, { immediate: true });
     watch(curClusterList, () => {
       const activeCluster = curClusterList.value.find(item => item.clusterID === activeClusterID.value);
-      if (activeClusterID.value && !supportDetailStatusList.includes(activeCluster?.status)) {
+      if (activeClusterID.value && !supportDetailStatusList.includes(activeCluster?.status)
+        && !canInspectUpgradeCluster(activeCluster, projectID.value)) {
         handleChangeDetail('');
       }
     });
     // 切换详情页
     const clusterDetailRef = ref();
-    const handleChangeDetail = async (clusterID: string, active = activeTabName.value) => {
+    const handleChangeDetail = async (clusterID: string, active = activeTabName.value, upgradeTaskId = '') => {
       document.body?.click?.();// 关闭popover
-      if (activeClusterID.value === clusterID && activeTabName.value === active) {
-        clusterDetailRef.value?.showDetailPanel();
-        return;
-      };
-
-      await $router.replace({ query: { clusterId: clusterID, active } });
+      if (activeClusterID.value !== clusterID || activeTabName.value !== active
+        || props.upgradeTaskId !== upgradeTaskId) {
+        const query = { clusterId: clusterID, active, ...(upgradeTaskId ? { upgradeTaskId } : {}) };
+        await $router.replace({ query });
+      }
       activeClusterID.value = clusterID;
       clusterDetailRef.value?.showDetailPanel();
     };
+
+    const upgradeClusterID = ref('');
+    const showUpgradeDialog = ref(false);
+    const upgradeCluster = computed(() => clusterData.value.find(item => item.clusterID === upgradeClusterID.value
+      && isSupportedUpgradeCluster(item, projectID.value)));
+    watch(projectID, () => {
+      showUpgradeDialog.value = false;
+      upgradeClusterID.value = '';
+    });
+    function openMasterUpgrade(cluster: UpgradeCluster) {
+      const clusterID = cluster.clusterID || '';
+      if (!isSupportedUpgradeCluster(cluster, projectID.value) || cluster.status !== 'RUNNING'
+        || !canManageUpgrade({ projectID: projectID.value, clusterID })) return;
+      upgradeClusterID.value = clusterID;
+      showUpgradeDialog.value = true;
+    }
+    function handleListUpgrade({ cluster, kind, taskID, showTask }: {
+      cluster: ICluster, kind: UpgradeKind, taskID?: string, showTask: boolean
+    }) {
+      if (!isSupportedUpgradeCluster(cluster, projectID.value) || !canManageUpgrade(cluster)) return;
+      if (showTask) {
+        handleChangeDetail(cluster.clusterID, 'taskRecord', taskID);
+      } else if (kind === 'master') {
+        openMasterUpgrade(cluster);
+      } else if (cluster.status === 'RUNNING') {
+        // from=node 表示从节点列表进入，提交升级后回到节点列表 tab
+        $router.push({
+          name: 'batchUpgradeNode',
+          params: { clusterId: cluster.clusterID },
+          query: { from: 'node' },
+        });
+      }
+    }
+    function handleDetailUpgradeTask(taskID: string) {
+      handleChangeDetail(activeClusterID.value, 'taskRecord', taskID);
+    }
+    function handleDialogUpgradeTask(taskID: string) {
+      showUpgradeDialog.value = false;
+      handleChangeDetail(upgradeClusterID.value, 'taskRecord', taskID);
+    }
+    function handleUpgradeCreated(task: UpgradeScope & { taskID: string }) {
+      if (!isCurrentUpgradeProject(task) || task.clusterID !== upgradeClusterID.value) return;
+      $bkMessage({ theme: 'success', message: $i18n.t('cluster.upgrade.created') });
+      // 提交成功后关闭弹窗、刷新状态，并切到控制面配置 tab 查看升级中的控制面版本
+      showUpgradeDialog.value = false;
+      triggerUpgradeRefresh(task);
+      handleGetClusterList();
+      handleChangeDetail(task.clusterID, 'master');
+    }
 
     // 详情面板最大宽度
     const detailPanelMaxWidth = ref(1000);
@@ -706,6 +782,13 @@ export default defineComponent({
       webAnnotations,
       statusTextMap,
       handleGotoConsole,
+      upgradeCluster,
+      showUpgradeDialog,
+      openMasterUpgrade,
+      handleListUpgrade,
+      handleDetailUpgradeTask,
+      handleDialogUpgradeTask,
+      handleUpgradeCreated,
       contentRef,
       detailPanelMaxWidth,
       detailWidth,

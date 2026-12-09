@@ -62,7 +62,7 @@
       </PopoverSelector>
     </template>
     <!-- 正常状态 -->
-    <template v-else-if="normalStatusList.includes(row.status)">
+    <template v-else-if="normalStatusList.includes(row.status) || inspectableUpgrade">
       <bk-button text class="mr10" @click.stop="handleGotoClusterDetail(row, 'namespace')">
         {{ $t('k8s.namespace') }}
       </bk-button>
@@ -106,7 +106,11 @@
           {{ $t('cluster.detail.title.nodeList') }}
         </bk-button>
       </template>
-      <PopoverSelector offset="0, 10">
+      <PopoverSelector
+        ref="actionPopover"
+        offset="0, 10"
+        :on-show="openUpgradeMenu"
+        :on-hide="closeUpgradeMenu">
         <span class="bcs-icon-more-btn"><i class="bcs-icon bcs-icon-more"></i></span>
         <template #content>
           <ul class="bg-[#fff]">
@@ -164,6 +168,22 @@
             <li class="bcs-dropdown-item" @click.stop="handleGotoToken">KubeConfig</li>
             <template v-if="!row.is_shared">
               <li class="bcs-dropdown-item" @click.stop="handleGotoWebConsole(row)">WebConsole</li>
+              <!-- 升级控制面版本 / 升级节点版本，置灰原因与控制面配置、节点列表 tab 一致 -->
+              <template v-if="supported">
+                <li
+                  v-for="item in upgradeItems"
+                  :key="item.kind"
+                  :class="['bcs-dropdown-item', { disabled: item.disabled && canManage }]"
+                  :tabindex="0"
+                  :aria-disabled="item.disabled && canManage ? 'true' : undefined"
+                  :title="item.reason ? $t(`cluster.upgrade.reason.${item.reason}`) : undefined"
+                  v-authority="upgradeAuthority"
+                  @click.stop="handleUpgrade(item)"
+                  @keydown.enter.prevent.stop="handleUpgrade(item)"
+                  @keydown.space.prevent.stop="handleUpgrade(item)">
+                  {{ $t(item.label) }}
+                </li>
+              </template>
               <li
                 class="bcs-dropdown-item"
                 v-authority="{
@@ -223,7 +243,10 @@
   </div>
 </template>
 <script lang="ts">
-import { defineComponent, PropType, toRefs } from 'vue';
+import { computed, defineComponent, PropType, ref, toRefs } from 'vue';
+
+import { canInspectUpgradeCluster, UpgradeKind } from '../cluster-upgrade-contract';
+import useClusterUpgrade from '../use-cluster-upgrade';
 
 import PopoverSelector from '@/components/popover-selector.vue';
 import { ICluster, useProject } from '@/composables/use-app';
@@ -249,8 +272,42 @@ export default defineComponent({
     },
   },
   setup(props, { emit }) {
-    const { curProject } = useProject();
+    const { curProject, projectID } = useProject();
     const { clusterExtraInfo } = toRefs(props);
+    const inspectableUpgrade = computed(() => canInspectUpgradeCluster(props.row, projectID.value));
+    const actionPopover = ref<InstanceType<typeof PopoverSelector>>();
+    const menuVisible = ref(false);
+    const { supported, canManage, upgradeAuthority, tasks, blocked } = useClusterUpgrade(
+      () => props.row,
+      () => menuVisible.value,
+      true,
+    );
+    // 词条通过 item.label 动态渲染，这里显式保留引用，避免被 i18n 提取脚本当作未使用清理：
+    // $t('cluster.upgrade.upgradeMaster')
+    // $t('cluster.upgrade.upgradeNodes')
+    const kinds: UpgradeKind[] = ['master', 'node'];
+    const upgradeItems = computed(() => kinds.map((kind) => {
+      const reason = blocked(kind);
+      const task = reason === 'running' ? tasks.value?.active : tasks.value?.[kind];
+      const taskID = task?.taskID;
+      const showTask = ['running', 'failed'].includes(reason);
+      let label = kind === 'master' ? 'cluster.upgrade.upgradeMaster' : 'cluster.upgrade.upgradeNodes';
+      if (reason === 'failed') label = 'cluster.upgrade.viewFailure';
+      if (reason === 'running') label = 'cluster.upgrade.viewProgress';
+      return { kind, label, reason, taskID, showTask, disabled: !!reason && !showTask };
+    }).filter((item, index, items) => !item.showTask
+      || index === items.findIndex(other => other.showTask && other.taskID === item.taskID)));
+    const openUpgradeMenu = () => {
+      menuVisible.value = true;
+    };
+    const closeUpgradeMenu = () => {
+      menuVisible.value = false;
+    };
+    const handleUpgrade = (item: typeof upgradeItems.value[number]) => {
+      if (!canManage.value || item.disabled) return;
+      actionPopover.value?.hide();
+      emit('upgrade', { cluster: props.row, kind: item.kind, taskID: item.taskID, showTask: item.showTask });
+    };
     // 正常状态
     const normalStatusList = ['CONNECT-FAILURE', 'RUNNING'];
 
@@ -291,6 +348,15 @@ export default defineComponent({
     return {
       curProject,
       normalStatusList,
+      inspectableUpgrade,
+      actionPopover,
+      supported,
+      canManage,
+      upgradeAuthority,
+      upgradeItems,
+      openUpgradeMenu,
+      closeUpgradeMenu,
+      handleUpgrade,
       handleShowClusterLog,
       handleRetry,
       handleGotoClusterDetail,

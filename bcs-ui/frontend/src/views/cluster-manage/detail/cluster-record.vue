@@ -117,7 +117,7 @@
   </div>
 </template>
 <script lang="ts" setup>
-import { computed, onBeforeMount, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 
 import DatePicker from '@blueking/date-picker/vue2';
 import TaskLog from '@blueking/task-log/vue2';
@@ -142,11 +142,11 @@ import $store from '@/store/index';
 
 interface Props {
   clusterId: string
+  upgradeTaskId?: string
 }
 const props = defineProps<Props>();
 
 const hideRetryStatus = ref(['SUCCESS', 'RUNNING']);
-const curRoute = computed(() => $router.currentRoute);
 
 const timeRange = ref<Date[]>([]);
 
@@ -230,9 +230,12 @@ function handleClear() {
 const searchSelect = ref();
 
 // 获取集群操作日志
+let logsRequestSeq = 0;
 async function getOperationLogs() {
   if (!props.clusterId) return;
 
+  logsRequestSeq += 1;
+  const seq = logsRequestSeq;
   isLoading.value = true;
   const { results, count } = await clusterOperationLogs({
     startTime: timezoneToUTC(timeRange.value[0], timezone.value),
@@ -243,10 +246,22 @@ async function getOperationLogs() {
     v2: true,
     taskIDNull: true,
     ...searchParams.value,
-  }).catch(() => []);
+  }).catch(() => ({}));
+  // 并发场景下只应用最后一次请求的结果，避免旧响应覆盖新数据
+  if (seq !== logsRequestSeq) return;
   isLoading.value = false;
-  list.value = results;
-  pagination.value.count = count;
+  list.value = results || [];
+  pagination.value.count = count || 0;
+  // 列表数据就绪后用操作记录的 message 回填侧栏标题
+  syncOpenedTaskTitle();
+}
+
+// 侧栏标题取操作记录的 message；跳转打开时列表尚未加载完成，需等列表返回后再回填
+function syncOpenedTaskTitle() {
+  if (!isShowTaskDetail.value || !curRow.value.taskID) return;
+  const message = findListedMessage(curRow.value.taskID);
+  if (!message) return;
+  taskConfig.value.title = message;
 }
 
 // 下载集群操作日志
@@ -281,29 +296,69 @@ watch(tableRef, () => setTableColWByMemory(tableRef.value));
 // 显示任务详情
 const curRow = ref<Record<string, any>>({});
 const isShowTaskDetail = ref(false);
-const taskConfig = ref({
+const taskConfig = ref<{
+  loading: boolean
+  data: any[]
+  status: string
+  title: string
+}>({
   loading: false,
   data: [],
   status: '',
   title: '',
 });
+const defaultTaskTitle = () => String($i18n.t('cluster.title.opRecord'));
+// 在已加载的操作记录里查找该任务对应的描述
+const findListedMessage = (taskID: string) => list.value
+  .find(item => item?.taskID === taskID && item?.message)?.message || '';
+let detailRequestSeq = 0;
 async function showTaskDetail(row, loading = true) {
+  detailRequestSeq += 1;
+  const seq = detailRequestSeq;
+  // 切换任务时重置标题，同一任务的刷新保留已有标题避免闪烁
+  const switched = curRow.value.taskID !== row.taskID;
   curRow.value = row;
   isShowTaskDetail.value = true;
   taskConfig.value.loading = loading;
-  taskConfig.value.title = row.message;
+  taskConfig.value.title = row.message
+    || findListedMessage(row.taskID)
+    || (switched ? '' : taskConfig.value.title)
+    || defaultTaskTitle();
   await handleGetStepGroupData(row);
+  // 并发场景下只应用最后一次请求的结果，避免旧响应覆盖新数据
+  if (seq !== detailRequestSeq) return;
   taskConfig.value.loading = false;
 }
+// 跳转到操作记录页签后，自动打开对应任务的详情侧栏
+let pendingOpenTaskID = '';
+watch(() => props.upgradeTaskId, async (taskID) => {
+  if (!taskID) return;
+  if (isShowTaskDetail.value && curRow.value.taskID === taskID) return;
+  pendingOpenTaskID = taskID;
+  // 先清掉路由参数再打开详情，避免组件因 props 变化重建导致任务详情请求丢失
+  const query = { ...$router.currentRoute.query };
+  delete query.upgradeTaskId;
+  $router.replace({ query });
+  // BKUI 侧滑只在 is-show 由 false 变为 true 时才挂载遮罩并分配层级，
+  // 首帧即打开会丢失遮罩，故等组件挂载完成后再由 false 置为 true
+  await nextTick();
+  if (pendingOpenTaskID !== taskID) return;
+  // 标题等操作记录列表加载完成后由 syncOpenedTaskTitle 用 message 回填
+  showTaskDetail({ taskID, message: '' } as Record<string, any>);
+}, { immediate: true });
+
 // 获取任务详情数据
 async function handleGetStepGroupData(row) {
   if (!row.taskID) return;
 
-  const { status, step } = await clusterTaskRecords({
+  const res = await clusterTaskRecords({
     taskID: row.taskID,
-  }).catch(() => ({ status: '', step: [] }));
-  taskConfig.value.data = step;
-  taskConfig.value.status = status;
+  }).catch(() => null);
+  // 请求失败时按空数据处理，避免详情侧栏一直停留在加载态
+  const { status, step } = res || {};
+  const steps = Array.isArray(step) ? step : ([] as any[]);
+  taskConfig.value.data = steps;
+  taskConfig.value.status = status || '';
 }
 
 // 任务重试
@@ -395,14 +450,43 @@ function handleValueChange(v, info) {
     return;
   }
   const [start, end] = info;
-  timeRange.value = [start.formatText, end.formatText];
+  const nextRange = [start.formatText, end.formatText];
   zoneDate.value = v;
+  // 区间未变化时不刷新列表，避免日期组件初始化回填导致重复请求
+  const curStart = timezoneToUTC(timeRange.value[0], timezone.value);
+  const curEnd = timezoneToUTC(timeRange.value[1], timezone.value);
+  if (curStart === timezoneToUTC(nextRange[0], timezone.value)
+    && curEnd === timezoneToUTC(nextRange[1], timezone.value)) return;
+  timeRange.value = nextRange;
 }
 function handleTimezoneChange(value) {
   zoneDate.value = [];
   timezone.value = value;
 }
 
+// 初始化默认时间与 url 上的筛选条件
+function initFilterParams() {
+  const end = getDateInTimezone(timezone.value);
+  const start = getDateInTimezone(timezone.value);
+  start.setTime(start.getTime() - 3600 * 1000 * 24 * 7);
+  timeRange.value = [
+    start,
+    end,
+  ];
+  // 获取 query 参数
+  const { query } = $router.currentRoute;
+  const keys = Object.keys(query);
+  searchParams.value = searchSelectDataSource.value.reduce((acc, cur) => {
+    if (keys.includes(cur.id)) {
+      acc[cur.id] = query[cur.id];
+    }
+    return acc;
+  }, {});
+  handleFilterChange(searchParams.value);
+}
+initFilterParams();
+
+// 唯一的数据入口：初始化（immediate）以及时间/筛选条件变化时刷新列表
 watch(
   () => [
     timeRange.value,
@@ -413,39 +497,8 @@ watch(
     getOperationLogs();
     searchSelect.value?.hidePopper();
   },
+  { immediate: true },
 );
-
-watch(curRoute, () => {
-  const keys = Object.keys(searchParams.value);
-  searchParams.value = searchSelectDataSource.value.reduce((acc, cur) => {
-    if (keys.includes(cur.id)) {
-      acc[cur.id] = curRoute.value.query[cur.id];
-    }
-    return acc;
-  }, {});
-  handleFilterChange(searchParams.value);
-});
-
-onBeforeMount(() => {
-  // 初始化默认时间
-  const end = getDateInTimezone(timezone.value);
-  const start = getDateInTimezone(timezone.value);
-  start.setTime(start.getTime() - 3600 * 1000 * 24 * 7);
-  timeRange.value = [
-    start,
-    end,
-  ];
-  // 获取 query 参数
-  const keys = Object.keys(curRoute.value.query);
-  searchParams.value = searchSelectDataSource.value.reduce((acc, cur) => {
-    if (keys.includes(cur.id)) {
-      acc[cur.id] = curRoute.value.query[cur.id];
-    }
-    return acc;
-  }, {});
-  handleFilterChange(searchParams.value);
-  getOperationLogs();
-});
 
 onBeforeUnmount(() => {
   stop();

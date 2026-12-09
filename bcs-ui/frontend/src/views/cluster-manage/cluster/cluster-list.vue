@@ -8,7 +8,7 @@
     <bk-table-column :label="$t('cluster.labels.nameAndId')" :min-width="160" :show-overflow-tooltip="false">
       <template #default="{ row }">
         <bk-button
-          :disabled="!supportDetailStatusList.includes(row.status)"
+          :disabled="!canOpenDetail(row)"
           text
           @click.stop="handleChangeActiveRow(row)">
           <div class="flex items-center">
@@ -24,7 +24,7 @@
             </span>
           </div>
         </bk-button>
-        <div :class="supportDetailStatusList.includes(row.status) ? 'text-[#979BA5]' : 'text-[#dcdee5]'">
+        <div :class="canOpenDetail(row) ? 'text-[#979BA5]' : 'text-[#dcdee5]'">
           {{ row.clusterID }}
         </div>
       </template>
@@ -131,6 +131,7 @@
             @show-cluster-log="handleShowClusterLog"
             @retry="handleRetry"
             @goto-cluster-detail="handleGotoClusterDetail"
+            @upgrade="$emit('upgrade', $event)"
             @delete-cluster="handleDeleteCluster"
             @goto-dashboard="handleGotoDashborad"
             @goto-cluster-node="handleGotoClusterNode"
@@ -148,6 +149,8 @@
 </template>
 <script lang="ts">
 import { computed, defineComponent, PropType, toRefs } from 'vue';
+
+import { canInspectUpgradeCluster } from '../cluster-upgrade-contract';
 
 import tableCellAction from './table-cell-action.vue';
 
@@ -239,12 +242,14 @@ export default defineComponent({
     },
   },
   setup(props, ctx) {
-    const { curProject } = useProject();
+    const { curProject, projectID } = useProject();
     const {
       clusterList,
       highlightClusterId,
       statusTextMap,
       supportDetailStatusList } = toRefs(props);
+    const canOpenDetail = (row: ICluster) => supportDetailStatusList.value.includes(row.status)
+      || canInspectUpgradeCluster(row, projectID.value);
     const sortClusterList = computed(() => clusterList.value.sort((cur) => {
       if (cur.clusterID === highlightClusterId.value) return -1;
 
@@ -363,7 +368,7 @@ export default defineComponent({
 
     // 行点击事件
     const handleRowClick = (row, e, col) => {
-      if (col.property === 'action' || !supportDetailStatusList.value.includes(row.status)) return;
+      if (col.property === 'action' || !canOpenDetail(row)) return;
       handleChangeActiveRow(row);
     };
 
@@ -376,7 +381,7 @@ export default defineComponent({
       if (row.clusterID === props.activeClusterId) {
         classes += ' active-row';
       }
-      if (supportDetailStatusList.value.includes(row.status)) {
+      if (canOpenDetail(row)) {
         classes += ' cluster-row-clickable';
       }
       if (row.clusterID === props.highlightClusterId) {
@@ -396,6 +401,7 @@ export default defineComponent({
       providerNameList,
       providerNameMap,
       filterMethod,
+      canOpenDetail,
       handleGotoClusterOverview,
       handleGotoClusterDetail,
       handleGotoClusterNode,

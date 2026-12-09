@@ -1,5 +1,5 @@
 <template>
-  <component :is="masterProviderMap[provider]" :cluster-id="clusterId" v-if="provider"></component>
+  <component :is="masterProviderMap[provider]" :cluster-id="clusterId" v-if="provider" v-on="$listeners" />
 </template>
 <script lang="ts">
 import { Component, computed, defineComponent } from 'vue';

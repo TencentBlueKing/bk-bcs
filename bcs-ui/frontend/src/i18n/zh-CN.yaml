@@ -564,6 +564,125 @@ generic:
       vpcDesc: 和集群所属vpc一致
       networkDesc: 和集群网络类型一致
 cluster:
+  upgrade:
+    master: 控制面升级
+    node: 批量升级节点
+    upgradeMaster: 升级控制面版本
+    upgradeNodes: 升级节点版本
+    patch: 小版本升级
+    major: 大版本升级
+    introTitle: '确定要升级集群 {clusterID}（{clusterName}）的控制面版本吗？'
+    introDesc: 升级控制面 Kubernetes 版本建议您先阅读
+    upgradeGuide: BCS 集群升级说明
+    currentVersion: 当前版本
+    targetVersion: 目标版本
+    targetVersionLabel: 升级目标版本
+    masterVersion: 控制面版本
+    upgradeAction: 升级
+    retryAction: 重试
+    confirmRetryTitle: 确认重试升级？
+    confirmRetryContent: 将从失败步骤继续重试升级任务，已升级的步骤不受影响
+    status:
+      available: 有可用升级
+      none: 无可用升级
+      awaiting: 升级中
+      running: '升级中，目标版本 {version}'
+      failed: 升级失败
+    option:
+      patch: 当前大版本最高小版本
+      major: 升级 K8S 版本
+      patchUnavailable: 无可用小版本
+      majorUnavailable: 无可用大版本
+    patchNoArgs: 升级到最高小版本无需重新设置 Kubernetes 组件启动参数，原有设置（若有）会被保留
+    patchHint: '升级 Master 到当前大版本 {version} 下的最高小版本，'
+    patchDoc: 查看本次小版本更新说明
+    majorHint: '升级 Master 到下一个大版本 {version} 下的最高小版本，仅支持逐个大版本升级，'
+    majorDoc: 查看本次大版本更新内容
+    extraArgs: 自定义启动参数（选填）
+    argsSuffix: 自定义参数
+    addArg: 新增
+    argsReset: Master 大版本升级会将组件启动参数重置为 TKE 默认参数，如需保留或调整，请通过下方自定义参数配置。
+    argsInvalid: 请填写完整的参数键值。键以字母开头，仅支持字母、数字和连字符；值不能包含空格、分号、等号或换行，且同一组件内不能重复。
+    masterRisk: '我已了解：升级不可回退，升级期间禁止对控制面节点做其他变更'
+    submit: 提交
+    confirmMasterTitle: 确认升级控制面版本？
+    confirmMasterContent: '{clusterID}：{currentVersion} → {targetVersion}，升级不可回退'
+    next: 下一步
+    back: 返回
+    refresh: 刷新
+    confirm: 确认升级
+    viewRecords: 查看操作记录
+    viewFailure: 查看失败原因
+    viewProgress: 查看升级进度
+    available: 可升级
+    created: 已创建升级任务，可在操作记录中查看进度。
+    retryCreated: 已请求重试原升级任务。
+    permissionTip: 无集群管理权限，点击申请
+    error:
+      blocked: 集群状态或操作权限已变化，当前无法提交升级。请刷新后重试。
+      changed: 集群版本或可升级目标已变化，请刷新后重新确认。
+      unavailable: 暂时无法获取最新集群或任务状态，未提交升级。请刷新后重试。
+      unknown: 提交结果暂无法确认。请先查看操作记录，勿直接重复提交。
+      rejected: 升级请求被后端拒绝，请查看错误信息并刷新后重试。
+    reason:
+      noTarget: 暂无可用升级。
+      unsupported: 当前集群类型不支持升级。
+      permission: 缺少集群管理权限，无法执行升级。
+      loading: 正在获取集群升级状态。
+      unknown: 升级任务状态暂无法确认，请先查看操作记录。
+      unavailable: 暂时无法获取集群升级信息，请刷新后重试。
+      running: 集群已有升级任务进行中，暂不能提交新任务。
+      failed: 上一次控制面升级失败，请查看失败原因或重试原任务。
+      conflict: 节点可升级目标版本不一致，暂不支持批量升级。
+      clusterNotReady: 集群未处于运行状态，暂不能升级。
+      backend: 后端暂不允许升级到该版本，请刷新后重试。
+      patchLatest: 实例已是最新 Patch 版本。
+      minorLatest: 当前版本已是该 Minor 版本的最新版本。
+      minorOnly: 当前操作仅支持 Minor 版本升级。
+    noNodeVersion: 暂无节点版本信息。
+    nodeVersion: 节点版本
+    versionSeparator: '、'
+    versionTip:
+      available: 集群当前节点的版本分布，并有可用升级版本。
+      none: 集群当前节点版本已经全部是当前大版本的最高小版本，并无可用升级版本。
+      running: 集群已有升级任务进行中，节点版本会随升级过程变化。
+      failed: 上一次节点升级失败，请查看失败原因后重试。
+    batch: 批量升级
+    runtime: 运行时
+    nodePool: 节点池
+    searchNodes: 按节点 IP 或节点池搜索
+    nodeIntro: '当前集群 Master 版本为 {version}，节点仅支持升级至当前所在大版本的最高小版本。节点升级属于高危操作，升级过程中会驱逐节点上的 Pod，请在业务低峰期操作。'
+    nodeDoc: 节点升级说明
+    highestNodeVersion: 节点最高版本
+    nodeVersionHint: 小版本升级入口，即支持将目标节点的 Kubernetes 版本升级至当前所在大版本的最高小版本。
+    selectNodes: 选择节点
+    availableNodes: '当前集群有以下可用节点（共 {total} 项），已选择 {selected} 项'
+    nameID: 名称(ID)
+    version: 版本
+    runtimeVersion: 运行时版本
+    versionCurrentValue: '{version}(当前)'
+    versionTargetValue: '{version}(目标)'
+    runtimeLatest: 当前已为最新版本
+    nodeLatest: 当前已是目标版本
+    nodeLatestTip: 节点已是目标版本，无需升级
+    eligible: '可升级节点：{count} 台'
+    selected: '已选节点（{count}）'
+    selectedTitle: 已选节点
+    candidates: 待选节点
+    nodeUnavailable: 节点升级信息缺失或不唯一，暂不可升级。
+    nodeNotReady: 节点未处于运行状态，暂不可升级。
+    noMatchingNodes: 当前筛选条件下没有匹配的节点。
+    noSelectedNodes: 尚未选择升级节点。
+    confirmNodeTitle: '确认升级 {count} 个节点的 Kubernetes 版本？'
+    confirmNodeSubtitle: '目标版本 {version}，升级过程中会驱逐节点上的 Pod，升级不可回退'
+    filteredSelection: 全选当前筛选中的可升级节点
+    removeNode: 移除
+    podPercent: 最大不可用 Pod 占比
+    podPercentDesc: 升级过程中，不可用 Pod 数超过该占比将暂停升级
+    podPercentHint: 如果设置为 0，将跳过 Pod 状态检查
+    podPercentInvalid: 请输入 0 ~ 100 之间的数值。
+    taskSummary: '{cluster} · {versions}'
+    taskNodeSummary: '{cluster} · {count} 台节点 · 目标版本 {version}'
   tag:
     debug: 测试
     prod: 正式
@@ -1622,10 +1741,13 @@ cluster:
       diskIOAndUsage: 磁盘容量/IO使用率
     status:
       addNodeFailed: 上架失败
+      addCAFailed: 上架失败
       deleteNodeFailed: 下架失败
       scaleOKButRemoveFailed: '缩容成功,下架失败'
       applyFailure: 资源申请失败
       applying: 资源申请中
+      upgrading: 升级中
+      checkFailure: 校验失败
     create:
       text: 添加节点
       text1: 去添加节点

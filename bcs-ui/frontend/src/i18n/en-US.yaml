@@ -621,6 +621,141 @@ generic:
       vpcDesc: Consistent with the vpc of the cluster
       networkDesc: Consistent with the networkType of the cluster
 cluster:
+  upgrade:
+    master: Upgrade control plane
+    node: Batch upgrade nodes
+    upgradeMaster: Upgrade control plane version
+    upgradeNodes: Upgrade node version
+    patch: Patch upgrade
+    major: Major version upgrade
+    introTitle: 'Upgrade the control plane of cluster {clusterID} ({clusterName})?'
+    introDesc: Before upgrading the control plane Kubernetes version, see the
+    upgradeGuide: BCS cluster upgrade guide
+    currentVersion: Current version
+    targetVersion: Target version
+    targetVersionLabel: Upgrade target
+    masterVersion: Control plane version
+    upgradeAction: Upgrade
+    retryAction: Retry
+    confirmRetryTitle: Retry the upgrade?
+    confirmRetryContent: The upgrade resumes from the failed step. Steps that already succeeded are kept.
+    status:
+      available: Upgrade available
+      none: No upgrade available
+      awaiting: Upgrading
+      running: 'Upgrading to {version}'
+      failed: Upgrade failed
+    option:
+      patch: Latest patch in the current minor version
+      major: Upgrade Kubernetes to
+      patchUnavailable: No patch upgrade available
+      majorUnavailable: No major upgrade available
+    patchNoArgs: >-
+      A patch upgrade does not reset Kubernetes component arguments. Existing
+      arguments are preserved.
+    patchHint: 'Upgrade Master to the highest patch version within {version}, '
+    patchDoc: view the patch release notes
+    majorHint: 'Upgrade Master to the highest minor version within {version}. Major versions are upgraded one at a time, '
+    majorDoc: view the major release notes
+    extraArgs: Custom startup arguments (optional)
+    argsSuffix: ' custom arguments'
+    addArg: Add
+    argsReset: >-
+      A major Master upgrade resets component arguments to TKE defaults. Keep or
+      adjust them with the custom arguments below.
+    argsInvalid: >-
+      Enter a complete key and value. Start keys with a letter; use letters,
+      numbers, and hyphens. Values cannot contain spaces, semicolons, equals
+      signs, or line breaks, and keys cannot repeat within a component.
+    masterRisk: >-
+      I understand this upgrade cannot be rolled back and that control-plane
+      nodes must not be changed during the upgrade.
+    submit: Submit
+    confirmMasterTitle: Confirm control-plane upgrade?
+    confirmMasterContent: '{clusterID}: {currentVersion} → {targetVersion}. The upgrade cannot be rolled back.'
+    next: Continue
+    back: Back
+    refresh: Refresh
+    confirm: Confirm upgrade
+    viewRecords: View operation records
+    viewFailure: View failure reason
+    viewProgress: View upgrade progress
+    available: Upgrade available
+    created: Upgrade task created. View its progress in Operation Records.
+    retryCreated: Retry requested for the original upgrade task.
+    permissionTip: Cluster management permission is required. Click to apply.
+    error:
+      blocked: Cluster state or permission changed. Refresh and try again.
+      changed: The cluster version or upgrade target changed. Refresh and confirm again.
+      unavailable: Latest cluster or task state is unavailable. No upgrade was submitted.
+      unknown: The submission result is unknown. Check Operation Records before retrying.
+      rejected: The backend rejected the upgrade request. Check the error and refresh.
+    reason:
+      noTarget: No upgrade is available.
+      unsupported: This cluster type does not support upgrades.
+      permission: Cluster management permission is required to upgrade.
+      loading: Retrieving cluster upgrade status.
+      unknown: Upgrade task status is uncertain. Check Operation Records before retrying.
+      unavailable: Cluster upgrade information is unavailable. Refresh and try again.
+      running: An upgrade task is already running for this cluster.
+      failed: The previous control-plane upgrade failed. View its reason or retry the original task.
+      conflict: Eligible nodes have different target versions and cannot be upgraded in one batch.
+      clusterNotReady: The cluster is not running and cannot be upgraded.
+      backend: The backend currently blocks this target. Refresh and try again.
+      patchLatest: The instance is already on the latest patch version.
+      minorLatest: The current version is already the latest in this minor release.
+      minorOnly: This upgrade operation supports minor-version upgrades only.
+    noNodeVersion: No node version information is available.
+    nodeVersion: Node version
+    versionSeparator: ', '
+    versionTip:
+      available: Node versions running in this cluster, and at least one node has an available upgrade.
+      none: All nodes already run the latest minor version of the current major version, and no upgrade is available.
+      running: An upgrade task is running, and node versions change during the upgrade.
+      failed: The previous node upgrade failed. Check the failure reason and retry.
+    batch: Batch upgrade
+    runtime: Runtime
+    nodePool: Node pool
+    searchNodes: Search by node IP or node pool
+    nodeIntro: >-
+      The current cluster Master version is {version}. Nodes can only be upgraded
+      to the latest minor version of their current major version. Node upgrade is
+      a high-risk operation that evicts Pods on the nodes; perform it during off-peak hours.
+    nodeDoc: Node upgrade guide
+    highestNodeVersion: Highest node version
+    nodeVersionHint: >-
+      Minor version upgrade entry, which upgrades the target nodes to the latest
+      minor version of their current major version.
+    selectNodes: Select nodes
+    availableNodes: 'Available nodes in this cluster (total {total}), selected {selected}'
+    nameID: Name(ID)
+    version: Version
+    runtimeVersion: Runtime version
+    versionCurrentValue: '{version}(current)'
+    versionTargetValue: '{version}(target)'
+    runtimeLatest: Already the latest version
+    nodeLatest: Already the target version
+    nodeLatestTip: The node is already at the target version and does not need an upgrade
+    eligible: '{count} eligible nodes'
+    selected: 'Selected nodes ({count})'
+    selectedTitle: Selected nodes
+    candidates: Candidate nodes
+    nodeUnavailable: Node upgrade data is missing or ambiguous; this node cannot be upgraded.
+    nodeNotReady: The node is not running and cannot be upgraded.
+    noMatchingNodes: No nodes match the current filter.
+    noSelectedNodes: No upgrade nodes have been selected.
+    confirmNodeTitle: 'Upgrade the Kubernetes version of {count} nodes?'
+    confirmNodeSubtitle: >-
+      Target version {version}. Pods on the nodes are evicted during the upgrade,
+      and the upgrade cannot be rolled back.
+    filteredSelection: Select all eligible nodes in the current filter
+    removeNode: Remove
+    podPercent: Maximum unavailable Pods
+    podPercentDesc: The upgrade pauses when unavailable Pods exceed this percentage
+    podPercentHint: If set to 0, the Pod status check is skipped
+    podPercentInvalid: Enter a value between 0 and 100.
+    taskSummary: '{cluster} · {versions}'
+    taskNodeSummary: '{cluster} · {count} nodes · target {version}'
   tag:
     debug: Test
     prod: Prod
@@ -2017,10 +2152,13 @@ cluster:
       diskIOAndUsage: Disk capacity/IO usage rate
     status:
       addNodeFailed: Failed to be on the shelves
+      addCAFailed: Failed to be on the shelves
       deleteNodeFailed: Failure to get off the shelves
       scaleOKButRemoveFailed: 'Successful shrinking, failure to get off the shelves'
       applyFailure: Apply failure
       applying: Applying
+      upgrading: Upgrading
+      checkFailure: Check failed
     create:
       text: Nodes
       text1: Nodes

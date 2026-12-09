@@ -4,8 +4,8 @@
       class="add-btn"
       v-if="!labels.length"
       @click="handleAddLabel(0)">
-      <i class="bk-icon icon-plus-circle-shape mr5"></i>
-      {{$t('generic.button.add')}}
+      <i v-if="addIcon" class="bk-icon icon-plus-circle-shape mr5"></i>
+      {{ addText }}
     </span>
     <div
       v-for="(item, index) in labels"
@@ -40,7 +40,7 @@
           @change="handleLabelValueChange">
         </bcs-input>
       </Validate>
-      <i class="bk-icon icon-plus-circle ml15" @click="handleAddLabel(index)"></i>
+      <i v-if="labels.length < maxItem" class="bk-icon icon-plus-circle ml15" @click="handleAddLabel(index)"></i>
       <i
         :class="['bk-icon icon-minus-circle ml10', { disabled: disabledDelete }]"
         @click="handleDeleteLabel(index)">
@@ -74,6 +74,10 @@ export default defineComponent({
       type: Number,
       default: 1,
     },
+    maxItem: {
+      type: Number,
+      default: Infinity,
+    },
     disableDeleteItem: {
       type: Boolean,
       default: true,
@@ -101,6 +105,14 @@ export default defineComponent({
       default: false,
     },
     valueRequire: {
+      type: Boolean,
+      default: true,
+    },
+    addText: {
+      type: String,
+      default: $i18n.t('generic.button.add'),
+    },
+    addIcon: {
       type: Boolean,
       default: true,
     },
@@ -148,6 +160,7 @@ export default defineComponent({
       ctx.emit('value-change', newValue, oldValue);
     };
     const handleAddLabel = (index = 0) => {
+      if (labels.value.length >= props.maxItem) return;
       labels.value.splice(index + 1, 0, { key: '', value: '' });
     };
     const handleDeleteLabel = (index) => {

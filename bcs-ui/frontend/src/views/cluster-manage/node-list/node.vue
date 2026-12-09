@@ -25,46 +25,82 @@
         </template>
       </div>
     </bcs-alert>
-    <!-- 修改节点转移模块 -->
-    <div class="flex items-center text-[12px]">
-      <div class="text-[#979BA5] bcs-border-tips" v-bk-tooltips="$t('tke.tips.transferNodeCMDBModule')">
-        {{ $t('tke.label.nodeModule.text') }}
-      </div>
-      <span class="mx-[4px]">:</span>
-      <template v-if="isEditModule">
-        <div class="flex items-center">
-          <TopoSelector
-            :placeholder="$t('generic.placeholder.select')"
-            :cluster-id="clusterId"
-            v-model="curModuleID"
-            class="w-[360px]"
-            @change="handleWorkerModuleChange"
-            @node-data-change="handleNodeChange" />
-          <span
-            class="text-[12px] text-[#3a84ff] ml-[8px] cursor-pointer"
-            text
-            @click="handleSaveWorkerModule">{{ $t('generic.button.save') }}</span>
-          <span
-            class="text-[12px] text-[#3a84ff] ml-[8px] cursor-pointer"
-            text
-            @click="isEditModule = false">{{ $t('generic.button.cancel') }}</span>
+    <!-- 修改节点转移模块 / 节点版本 -->
+    <div class="flex flex-wrap items-center gap-x-[40px] gap-y-[8px] text-[12px]">
+      <div class="flex items-center">
+        <div class="text-[#979BA5] bcs-border-tips" v-bk-tooltips="$t('tke.tips.transferNodeCMDBModule')">
+          {{ $t('tke.label.nodeModule.text') }}
         </div>
-      </template>
-      <template v-else>
-        <span>
-          {{ clusterData.clusterBasicSettings && clusterData.clusterBasicSettings.module
-            ? clusterData.clusterBasicSettings.module.workerModuleName || '--'
-            : '--' }}
-        </span>
-        <span
-          :class="[
-            'hover:text-[#3a84ff] cursor-pointer ml-[8px]',
-            isGkeManagedCluster ? '!cursor-not-allowed' : ''
-          ]"
-          @click="handleEditWorkerModule">
-          <i class="bk-icon icon-edit-line"></i>
-        </span>
-      </template>
+        <span class="mx-[4px]">:</span>
+        <template v-if="isEditModule">
+          <div class="flex items-center">
+            <TopoSelector
+              :placeholder="$t('generic.placeholder.select')"
+              :cluster-id="clusterId"
+              v-model="curModuleID"
+              class="w-[360px]"
+              @change="handleWorkerModuleChange"
+              @node-data-change="handleNodeChange" />
+            <span
+              class="text-[12px] text-[#3a84ff] ml-[8px] cursor-pointer"
+              text
+              @click="handleSaveWorkerModule">{{ $t('generic.button.save') }}</span>
+            <span
+              class="text-[12px] text-[#3a84ff] ml-[8px] cursor-pointer"
+              text
+              @click="isEditModule = false">{{ $t('generic.button.cancel') }}</span>
+          </div>
+        </template>
+        <template v-else>
+          <span>
+            {{ clusterData.clusterBasicSettings && clusterData.clusterBasicSettings.module
+              ? clusterData.clusterBasicSettings.module.workerModuleName || '--'
+              : '--' }}
+          </span>
+          <span
+            :class="[
+              'hover:text-[#3a84ff] cursor-pointer ml-[8px]',
+              isGkeManagedCluster ? '!cursor-not-allowed' : ''
+            ]"
+            @click="handleEditWorkerModule">
+            <i class="bk-icon icon-edit-line"></i>
+          </span>
+        </template>
+      </div>
+      <div v-if="upgradeSupported" class="flex flex-wrap items-center" role="status">
+        <span class="text-[#979BA5]">{{ $t('cluster.upgrade.nodeVersion') }}</span>
+        <span class="mx-[4px]">:</span>
+        <div class="flex flex-wrap items-center gap-x-[8px] gap-y-[4px]">
+          <template v-if="nodeVersionList.length">
+            <span class="font-mono text-[#313238]">Node {{ nodeVersionText }}</span>
+            <bcs-tag
+              v-if="nodeUpgradeStatus"
+              class="!m-[0px] shrink-0 whitespace-nowrap h-[20px] leading-[20px]"
+              :theme="nodeUpgradeStatusTheme"
+              :icon="nodeUpgradeStatusIcon">
+              <span v-if="nodeUpgradeStatus === 'running'" class="node-upgrade-spinner" aria-hidden="true" />
+              {{ nodeUpgradeStatusText }}
+            </bcs-tag>
+            <i
+              class="bk-icon icon-info-circle shrink-0 cursor-pointer align-middle text-[14px] leading-none text-[#979BA5]"
+              v-bk-tooltips="{ content: nodeVersionTip, placement: 'top' }" />
+          </template>
+          <template v-else>
+            <span class="text-[#63656E]">{{ $t(versionDistributionHint) }}</span>
+            <bcs-button
+              v-if="nodeUpgradeBlock === 'unavailable'"
+              text
+              @click="refreshUpgrade">
+              <span class="text-[12px]">{{ $t('cluster.upgrade.refresh') }}</span>
+            </bcs-button>
+          </template>
+          <bcs-button v-if="upgradeTaskId" text @click="openUpgradeRecords">
+            <span class="text-[12px]">
+              {{ $t(upgradeTaskFailed ? 'cluster.upgrade.viewFailure' : 'cluster.upgrade.viewProgress') }}
+            </span>
+          </bcs-button>
+        </div>
+      </div>
     </div>
     <bcs-divider></bcs-divider>
     <!-- 操作栏 -->
@@ -98,7 +134,7 @@
           </span>
         </template>
         <bcs-dropdown-menu
-          :disabled="!selections.length"
+          :disabled="!selections.length && !upgradeSupported"
           :class="['mr10', { 'from-cluster': fromCluster }]"
           trigger="click"
           @hide="showBatchMenu = false"
@@ -125,11 +161,11 @@
                 cluster_id: localClusterId
               }
             }">
-            <li @click="handleBatchEnableNodes">{{$t('generic.button.uncordon.text')}}</li>
-            <li @click="handleBatchStopNodes">{{$t('generic.button.cordon.text')}}</li>
+            <li :disabled="!selections.length" @click="handleBatchEnableNodes">{{$t('generic.button.uncordon.text')}}</li>
+            <li :disabled="!selections.length" @click="handleBatchStopNodes">{{$t('generic.button.cordon.text')}}</li>
             <!-- 'REMOVE-FAILURE', 'ADD-FAILURE' 才支持删除 -->
             <li
-              :disabled="isKubeConfigOrAgentImportCluster
+              :disabled="!selections.length || isKubeConfigOrAgentImportCluster
                 || selections.some(item => !['REMOVE-FAILURE', 'ADD-FAILURE'].includes(item.status))"
               v-bk-tooltips="{
                 disabled: !isKubeConfigOrAgentImportCluster,
@@ -142,13 +178,28 @@
               <li :disabled="podDisabled" @click="handleBatchPodScheduler">{{$t('generic.button.drain.text')}}</li>
             </div>
             <div
+              v-if="upgradeSupported"
+              class="h-[32px]"
+              v-bk-tooltips="{
+                content: nodeUpgradeBlockTip,
+                disabled: !nodeUpgradeBlock,
+                placement: 'right'
+              }">
+              <li
+                :disabled="!!nodeUpgradeBlock"
+                :aria-disabled="!!nodeUpgradeBlock"
+                @click="handleBatchUpgrade">
+                {{ $t('cluster.upgrade.batch') }}
+              </li>
+            </div>
+            <div
               v-bk-tooltips="{
                 content: $t('cluster.nodeList.tips.disableBatchSettingNodes'),
                 disabled: !selections.some(item => !['RUNNING'].includes(item.status)),
                 placement: 'right'
               }">
               <li
-                :disabled="selections.some(item => !['RUNNING'].includes(item.status))"
+                :disabled="!selections.length || selections.some(item => !['RUNNING'].includes(item.status))"
                 @click="handleBatchSetNode('labels')">
                 {{$t('cluster.nodeList.button.setLabel')}}
               </li>
@@ -160,7 +211,7 @@
                 placement: 'right'
               }">
               <li
-                :disabled="selections.some(item => !['RUNNING'].includes(item.status))"
+                :disabled="!selections.length || selections.some(item => !['RUNNING'].includes(item.status))"
                 @click="handleBatchSetNode('taints')">
                 {{$t('cluster.nodeList.button.setTaint')}}
               </li>
@@ -172,7 +223,7 @@
                 placement: 'right'
               }">
               <li
-                :disabled="selections.some(item => !['RUNNING'].includes(item.status))"
+                :disabled="!selections.length || selections.some(item => !['RUNNING'].includes(item.status))"
                 @click="handleBatchSetNode('annotations')">
                 {{$t('dashboard.ns.action.setAnnotation')}}
               </li>
@@ -356,7 +407,7 @@
           show-overflow-tooltip>
           <template #default="{ row }">
             <LoadingIcon
-              v-if="['INITIALIZATION', 'DELETING', 'APPLYING'].includes(row.status)"
+              v-if="nodeLoadingStatus.includes(row.status)"
             >
               <span class="bcs-ellipsis">{{ nodeStatusMap[row.status.toLowerCase()] }}</span>
             </LoadingIcon>
@@ -387,6 +438,21 @@
           <template #default="{ row }">
             {{ row.zoneName || row.zoneID ||'--' }}
           </template>
+        </bcs-table-column>
+        <bcs-table-column
+          v-if="upgradeSupported && isColumnRender('upgradeKubelet')"
+          key="upgradeKubelet"
+          :label="$t('cluster.upgrade.nodeVersion')"
+          min-width="150"
+          show-overflow-tooltip>
+          <template #default="{ row }">{{ nodeVersions.get(row) || '--' }}</template>
+        </bcs-table-column>
+        <bcs-table-column
+          v-if="upgradeSupported && isColumnRender('upgradeRuntime')"
+          key="upgradeRuntime"
+          :label="$t('cluster.upgrade.runtime')"
+          min-width="150">
+          <template #default>--</template>
         </bcs-table-column>
         <!-- 容器数量 -->
         <bcs-table-column
@@ -587,9 +653,9 @@
                 placement="bottom"
                 theme="light dropdown"
                 :arrow="false"
-                :disabled="['INITIALIZATION', 'DELETING', 'REMOVE-CA-FAILURE'].includes(row.status)"
+                :disabled="nodeMoreDisabledStatus.includes(row.status)"
                 trigger="click">
-                <span :class="['bcs-icon-more-btn', { disabled: ['INITIALIZATION', 'DELETING', 'REMOVE-CA-FAILURE'].includes(row.status) }]">
+                <span :class="['bcs-icon-more-btn', { disabled: nodeMoreDisabledStatus.includes(row.status) }]">
                   <i class="bcs-icon bcs-icon-more"></i>
                 </span>
                 <template #content>
@@ -639,10 +705,10 @@
         </bcs-table-column>
         <bcs-table-column type="setting" :resizable="false">
           <bcs-table-setting-content
-            :fields="tableSetting.fields"
-            :selected="tableSetting.selectedFields"
+            :fields="nodeSettingFields"
+            :selected="nodeSettingSelected"
             :size="tableSetting.size"
-            @setting-change="handleSettingChange">
+            @setting-change="handleNodeSettingChange">
           </bcs-table-setting-content>
         </bcs-table-column>
         <template #empty>
@@ -801,8 +867,11 @@ import useTableAcrossCheck from '../../../composables/use-table-across-check';
 import useTableSearchSelect, { ISearchSelectData } from '../../../composables/use-table-search-select';
 import useTableSetting from '../../../composables/use-table-setting';
 import { useClusterInfo, useClusterList, useTask } from '../cluster/use-cluster';
+import { setNodeUpgradeSelection } from '../cluster-upgrade-api';
+import { matchUpgradeNodes } from '../cluster-upgrade-contract';
 import PodDrain from '../components/pod-drain.vue';
 import TaintContent from '../components/taint.vue';
+import useClusterUpgrade from '../use-cluster-upgrade';
 
 import DeleteNode from './delete-node.vue';
 import useNode from './use-node';
@@ -885,7 +954,7 @@ export default defineComponent({
       default: false,
     },
   },
-  setup(props) {
+  setup(props, { emit }) {
     const webAnnotations = computed(() => $store.state.cluster.clusterWebAnnotations);
     const curProject = computed(() => $store.state.curProject);
 
@@ -950,10 +1019,15 @@ export default defineComponent({
       initialization: 'blue',
       running: 'green',
       deleting: 'blue',
+      deleted: 'gray',
+      applying: 'blue',
+      upgrading: 'blue',
       'add-failure': 'red',
+      'add-ca-failure': 'red',
       'remove-failure': 'red',
       'remove-ca-failure': 'red',
       'apply-failure': 'red',
+      'check-failure': 'red',
       removable: '',
       notready: 'red',
       unknown: '',
@@ -962,15 +1036,25 @@ export default defineComponent({
       initialization: window.i18n.t('generic.status.initializing'),
       running: window.i18n.t('generic.status.ready'),
       deleting: window.i18n.t('generic.status.deleting'),
+      deleted: window.i18n.t('generic.status.deleted'),
+      applying: window.i18n.t('cluster.nodeList.status.applying'),
+      upgrading: window.i18n.t('cluster.nodeList.status.upgrading'),
       'add-failure': window.i18n.t('cluster.nodeList.status.addNodeFailed'),
+      'add-ca-failure': window.i18n.t('cluster.nodeList.status.addCAFailed'),
       'remove-failure': window.i18n.t('cluster.nodeList.status.deleteNodeFailed'),
       'remove-ca-failure': window.i18n.t('cluster.nodeList.status.scaleOKButRemoveFailed'),
       'apply-failure': window.i18n.t('cluster.nodeList.status.applyFailure'),
-      applying: window.i18n.t('cluster.nodeList.status.applying'),
+      'check-failure': window.i18n.t('cluster.nodeList.status.checkFailure'),
       removable: window.i18n.t('generic.status.removable'),
       notready: window.i18n.t('generic.status.notReady'),
       unknown: window.i18n.t('generic.status.unknown1'),
     };
+    // 过渡态展示 loading 动画
+    const nodeLoadingStatus = ['INITIALIZATION', 'DELETING', 'APPLYING', 'UPGRADING'];
+    // 过渡态不支持更多操作
+    const nodeMoreDisabledStatus = ['INITIALIZATION', 'DELETING', 'REMOVE-CA-FAILURE', 'UPGRADING'];
+    // 升级中的节点不允许删除
+    const nodeDeleteDisabledStatus = ['RUNNING', 'UPGRADING'];
     // 表格表头搜索项配置
     const filtersDataSource = computed(() => ({
       status: status.value,
@@ -1085,6 +1169,14 @@ export default defineComponent({
       {
         id: 'innerIPv6',
         label: 'IPv6',
+      },
+      {
+        id: 'upgradeKubelet',
+        label: $i18n.t('cluster.upgrade.nodeVersion'),
+      },
+      {
+        id: 'upgradeRuntime',
+        label: $i18n.t('cluster.upgrade.runtime'),
       },
       {
         id: 'nodeSource',
@@ -1261,6 +1353,83 @@ export default defineComponent({
       && !row.nodeGroupID;
     // 全量表格数据
     const tableData = ref<any[]>([]);
+    const upgrade = useClusterUpgrade(() => curSelectedCluster.value, undefined, true);
+    const upgradeSupported = upgrade.supported;
+    const refreshUpgrade = upgrade.refresh;
+    const nodeUpgradeBlock = computed(() => upgrade.blocked('node'));
+    const nodeVersions = computed(() => new Map(matchUpgradeNodes(tableData.value, upgrade.versions.value?.nodes || [])
+      .flatMap(({ node, upgrade }) => (upgrade ? [[node, upgrade.currentVersion] as const] : []))));
+    // 节点版本分布：按接口返回的节点版本去重并排序
+    const nodeVersionList = computed(() => {
+      const versions = (upgrade.versions.value?.nodes || [])
+        .map(node => node.currentVersion)
+        .filter(Boolean);
+      return [...new Set(versions)].sort((pre, next) => pre.localeCompare(next, 'en', { numeric: true }));
+    });
+    const nodeVersionText = computed(() => nodeVersionList.value
+      .join(String($i18n.t('cluster.upgrade.versionSeparator'))));
+    const hasNodeUpgrade = computed(() => (upgrade.versions.value?.nodes || []).some(node => node.enabled));
+    const versionDistributionHint = computed(() => {
+      if (upgrade.loading.value) return 'cluster.upgrade.reason.loading';
+      if (!upgrade.canManage.value) return 'cluster.upgrade.reason.permission';
+      return upgrade.versions.value?.nodes ? 'cluster.upgrade.noNodeVersion' : 'cluster.upgrade.reason.unavailable';
+    });
+    const nodeUpgradeBlockTip = computed(() => (nodeUpgradeBlock.value
+      ? String($i18n.t(`cluster.upgrade.reason.${nodeUpgradeBlock.value}`))
+      : ''));
+    const upgradeTask = computed(() => upgrade.tasks.value?.active || upgrade.tasks.value?.node);
+    const upgradeTaskFailed = computed(() => !upgrade.tasks.value?.active && upgradeTask.value?.status === 'FAILED');
+    // 节点版本状态，展示样式与控制面版本保持一致
+    const nodeUpgradeStatus = computed(() => {
+      if (upgrade.tasks.value?.active) return 'running';
+      if (upgradeTaskFailed.value) return 'failed';
+      if (!upgrade.versions.value?.nodes) return '';
+      return hasNodeUpgrade.value ? 'available' : 'none';
+    });
+    const nodeUpgradeStatusThemes: Record<string, string> = {
+      available: 'warning',
+      running: 'info',
+      failed: 'danger',
+    };
+    const nodeUpgradeStatusIcons: Record<string, string> = {
+      failed: 'icon-close-circle-shape',
+    };
+    const nodeUpgradeStatusTheme = computed(() => nodeUpgradeStatusThemes[nodeUpgradeStatus.value] || '');
+    const nodeUpgradeStatusIcon = computed(() => nodeUpgradeStatusIcons[nodeUpgradeStatus.value] || '');
+    const nodeUpgradeStatusText = computed(() => {
+      if (!nodeUpgradeStatus.value) return '';
+      // 节点升级不展示目标版本，统一使用「升级中」
+      if (nodeUpgradeStatus.value === 'running') return String($i18n.t('cluster.upgrade.status.awaiting'));
+      return String($i18n.t(`cluster.upgrade.status.${nodeUpgradeStatus.value}`));
+    });
+    const nodeVersionTip = computed(() => String($i18n.t(
+      nodeUpgradeStatus.value === 'failed'
+        ? 'cluster.upgrade.versionTip.failed'
+        : (nodeUpgradeStatus.value === 'available'
+          ? 'cluster.upgrade.versionTip.available'
+          : 'cluster.upgrade.versionTip.none'),
+    )));
+    const upgradeTaskId = computed(() => {
+      if (!upgrade.canManage.value) return '';
+      return upgrade.tasks.value?.active || upgradeTaskFailed.value ? upgradeTask.value?.taskID || '' : '';
+    });
+    const openUpgradeRecords = () => {
+      const taskID = upgradeTaskId.value || '';
+      if (!upgrade.canManage.value) return;
+      if (props.fromCluster) {
+        emit('upgrade-task', taskID);
+      } else {
+        $router.push({ name: 'clusterMain', query: { clusterId: localClusterId.value, active: 'taskRecord', upgradeTaskId: taskID } });
+      }
+    };
+    const upgradeColumns = new Set(['upgradeKubelet', 'upgradeRuntime']);
+    const showField = field => upgradeSupported.value || !upgradeColumns.has(field.id);
+    const nodeSettingFields = computed(() => tableSetting.value.fields.filter(showField));
+    const nodeSettingSelected = computed(() => tableSetting.value.selectedFields.filter(showField));
+    const handleNodeSettingChange = ({ size, fields }) => {
+      const hidden = tableSetting.value.selectedFields.filter(field => !showField(field));
+      handleSettingChange({ size, fields: [...fields, ...hidden] });
+    };
 
     // 状态
     const status = computed(() => tableData.value.reduce((pre, item) => {
@@ -1413,8 +1582,8 @@ export default defineComponent({
       curPageData: filterFailureCurTableData,
     });
     // kubeConfig导入、选中节点含有运行中状态、含有非节点池节点不让删除
-    const disableBatchDelete = computed(() => isKubeConfigOrAgentImportCluster.value
-    || selections.value.some(item => item.status === 'RUNNING')
+    const disableBatchDelete = computed(() => !selections.value.length || isKubeConfigOrAgentImportCluster.value
+    || selections.value.some(item => nodeDeleteDisabledStatus.includes(item.status))
     || (isImportCluster.value && selections.value.some(item => !item.nodeGroupID)));
 
     const disableBatchDeleteTips = computed(() => {
@@ -1918,6 +2087,18 @@ export default defineComponent({
         },
       });
     };
+    const handleBatchUpgrade = () => {
+      if (nodeUpgradeBlock.value || !upgrade.scope.value) return;
+      const scope = upgrade.scope.value;
+      const selectedNodes = selections.value.map(({ nodeID, innerIP }) => ({ nodeID, innerIP }));
+      const clearSelection = setNodeUpgradeSelection(scope, selectedNodes);
+      showBatchMenu.value = false;
+      $router.push({
+        name: 'batchUpgradeNode',
+        params: { clusterId: scope.clusterID },
+        query: { from: 'node' },
+      }).catch(clearSelection);
+    };
     // 批量设置标签和污点
     const handleBatchSetNode = (type: MetaType) => {
       if (!selections.value.length) return;
@@ -2100,7 +2281,16 @@ export default defineComponent({
         start();
       }
     };
-    const podDisabled = computed(() => !selections.value.every(select => ['REMOVABLE', 'REMOVE-FAILURE', 'REMOVE-CA-FAILURE'].includes(select.status)));
+    watch(upgrade.terminal, (task) => {
+      if (task?.status === 'SUCCESS') handleGetNodeData();
+    });
+    // 升级进行中节点版本会持续变化，定时刷新版本分布
+    const upgradeRefresh = useInterval(() => upgrade.refresh(), 10000);
+    watch(() => !!upgrade.tasks.value?.active, (active) => {
+      active ? upgradeRefresh.start() : upgradeRefresh.stop();
+    }, { immediate: true });
+    const podDisabled = computed(() => !selections.value.length
+      || !selections.value.every(select => ['REMOVABLE', 'REMOVE-FAILURE', 'REMOVE-CA-FAILURE'].includes(select.status)));
 
     // 是否显示表头alert的后半段
     const isShowTableAlertAfter = computed(() => !['awsCloud', 'azureCloud', 'gcpCloud'].includes(clusterData.value.provider));
@@ -2178,6 +2368,9 @@ export default defineComponent({
       if (tableData.value.length) {
         start();
       }
+      if (upgrade.tasks.value?.active) {
+        upgradeRefresh.start();
+      }
     });
     onBeforeUnmount(() => {
       autoRefresh.stop();
@@ -2200,6 +2393,8 @@ export default defineComponent({
       curPageData,
       nodeStatusColorMap,
       nodeStatusMap,
+      nodeLoadingStatus,
+      nodeMoreDisabledStatus,
       tableSetting,
       taintConfig,
       setMetaConf,
@@ -2212,7 +2407,25 @@ export default defineComponent({
       pageChange,
       pageSizeChange,
       isColumnRender,
-      handleSettingChange,
+      nodeSettingFields,
+      nodeSettingSelected,
+      handleNodeSettingChange,
+      upgradeSupported,
+      nodeUpgradeBlock,
+      nodeUpgradeBlockTip,
+      nodeVersions,
+      nodeVersionList,
+      nodeVersionText,
+      nodeUpgradeStatus,
+      nodeUpgradeStatusTheme,
+      nodeUpgradeStatusIcon,
+      nodeUpgradeStatusText,
+      nodeVersionTip,
+      versionDistributionHint,
+      upgradeTaskId,
+      upgradeTaskFailed,
+      openUpgradeRecords,
+      refreshUpgrade,
       handleGetNodeData,
       handleSelectionAll,
       handleClearSelection,
@@ -2238,6 +2451,7 @@ export default defineComponent({
       handleBatchStopNodes,
       handleBatchReAddNodes,
       handleBatchSetNode,
+      handleBatchUpgrade,
       handleBatchDeleteNodes,
       handleAddNode,
       handleClusterChange,
@@ -2287,6 +2501,21 @@ export default defineComponent({
 });
 </script>
 <style lang="postcss" scoped>
+@keyframes node-upgrade-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+>>> .node-upgrade-spinner {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    vertical-align: -1px;
+    border: 2px solid currentColor;
+    border-top-color: transparent;
+    border-radius: 50%;
+    animation: node-upgrade-spin 0.8s linear infinite;
+}
 .cluster-node-tip {
     margin-bottom: 20px;
     .num {

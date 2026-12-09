@@ -34,6 +34,7 @@ const NodeTemplate = () => import(/* webpackChunkName: 'cluster'  */'@/views/clu
 const EditNodeTemplate = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/node-template/edit-node-template.vue');
 const AddClusterNode = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/node-list/add-nodes.vue');
 const batchSettingNode = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/node-list/batch-settings.vue');
+const BatchUpgradeNode = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/node-list/batch-upgrade.vue');
 const NodePool = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/autoscaler/tencent/node-pool.vue');
 const NodePoolDetail = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/autoscaler/tencent/node-pool-detail.vue');
 const EditNodePool = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/autoscaler/tencent/edit-node-pool.vue');
@@ -545,6 +546,16 @@ export default [
     name: 'batchSettingNode',
     props: route => ({ ...route.query, ...route.params }),
     component: batchSettingNode,
+    meta: {
+      menuId: 'CLUSTER',
+      hideMenu: true,
+    },
+  },
+  {
+    path: 'clusters/:clusterId/nodes/upgrade',
+    name: 'batchUpgradeNode',
+    props: route => ({ clusterId: route.params.clusterId, from: route.query.from === 'node' ? 'node' : '' }),
+    component: BatchUpgradeNode,
     meta: {
       menuId: 'CLUSTER',
       hideMenu: true,

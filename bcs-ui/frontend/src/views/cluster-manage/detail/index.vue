@@ -50,8 +50,8 @@
       v-if="panelStatus !== 'hidden'">
       <!-- 渲染标签页 -->
       <bcs-tab-panel
-        v-for="(tab, index) in realTabs"
-        :key="`${index}-${tab.name}`"
+        v-for="tab in realTabs"
+        :key="tab.name"
         :name="tab.name"
         :label="$t(tab.label)"
         render-directive="if">
@@ -71,6 +71,7 @@
 import { computed, defineExpose, onMounted, ref, watch } from 'vue';
 
 import AutoScaler from '../autoscaler/autoscaler.vue';
+import { canInspectUpgradeCluster } from '../cluster-upgrade-contract';
 import Node from '../node-list/node.vue';
 
 import StatusIcon from '@/components/status-icon';
@@ -104,13 +105,17 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  upgradeTaskId: {
+    type: String,
+    default: '',
+  },
   perms: {
     type: Object,
     default: () => ({}),
   },
 });
 
-const emits = defineEmits(['width-change', 'active-row']);
+const emits = defineEmits(['width-change', 'active-row', 'master-upgrade', 'upgrade-task']);
 
 watch(() => props.active, () => {
   activeTabName.value = props.active;
@@ -123,18 +128,17 @@ const activeTabName = ref(props.active);
 watch(activeTabName, () => {
   if (props.active === activeTabName.value) return;
   // 更新路由
-  $router.replace({
-    query: {
-      ...$router.currentRoute.query,
-      active: activeTabName.value,
-    },
-  });
+  const query = { ...$router.currentRoute.query, active: activeTabName.value };
+  if (activeTabName.value !== 'taskRecord') delete query.upgradeTaskId;
+  $router.replace({ query });
 });
 const { clusterList } = useCluster();
-const { curProject } = useProject();
+const { curProject, projectID } = useProject();
 const { flagsMap } = useAppData();
 const curCluster = computed<Partial<ICluster>>(() => clusterList.value
   .find(item => item.clusterID === props.clusterId) || {});
+const canInspectNodes = computed(() => normalStatusList.value.includes(curCluster.value.status || '')
+  || canInspectUpgradeCluster(curCluster.value, projectID.value));
 // 共享管理 tab 显隐条件（取交集）：
 // feature_flag 开启 且 当前项目与集群所属项目一致
 const showSharedManage = computed(() => !!flagsMap.value?.SHARED_CLUSTER_MANAGEMENT
@@ -212,6 +216,10 @@ const tabs = computed(() => [
     componentConfig: {
       clusterId: props.clusterId,
     },
+    eventHandlers: {
+      'master-upgrade': cluster => emits('master-upgrade', cluster),
+      'upgrade-task': taskID => emits('upgrade-task', taskID),
+    },
   },
   {
     // 节点列表
@@ -220,11 +228,14 @@ const tabs = computed(() => [
     component: Node,
     isShow: (!curCluster.value?.is_shared
       && !['virtual', 'federation'].includes(curCluster.value.clusterType || '')
-      && normalStatusList.value.includes(curCluster.value.status || '')),
+      && canInspectNodes.value),
     componentConfig: {
       clusterId: props.clusterId,
       fromCluster: true,
       hideClusterSelect: true,
+    },
+    eventHandlers: {
+      'upgrade-task': taskID => emits('upgrade-task', taskID),
     },
   },
   {
@@ -248,6 +259,7 @@ const tabs = computed(() => [
     isShow: true,
     componentConfig: {
       clusterId: props.clusterId,
+      upgradeTaskId: props.upgradeTaskId,
     },
   },
   {
