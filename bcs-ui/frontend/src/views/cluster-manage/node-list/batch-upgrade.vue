@@ -287,6 +287,7 @@ import $bkInfo from '@/components/bk-magic-2.0/bk-info';
 import BcsContent from '@/components/layout/Content.vue';
 import { useCluster } from '@/composables/use-app';
 import $i18n from '@/i18n/i18n-setup';
+import t from '@/i18n/translate';
 import $router from '@/router';
 
 const props = defineProps<{ clusterId: string, from?: string }>();
@@ -312,8 +313,7 @@ const error = ref('');
 const rowTip = ref<{ content: string, left: number, top: number } | null>(null);
 let revision = 0;
 let mounted = true;
-const text = (name: string) => String($i18n.t(`cluster.upgrade.${name}`));
-const translate = (key: string) => String($i18n.t(key));
+const text = (name: string) => t(`cluster.upgrade.${name}`);
 
 // 不可升级节点整行置灰
 const candidateRowClass = ({ row }: { row: { reason: string } }) => (row.reason ? 'upgrade-row-disabled' : '');
@@ -327,16 +327,16 @@ const candidateHeader = (h: CreateVNode) => h('div', { class: 'flex items-center
       indeterminate: someFilteredSelected.value && !allFilteredSelected.value,
       disabled: !!block.value || submitting.value || !filteredEligible.value.length,
     },
-    attrs: { 'aria-label': String($i18n.t('cluster.upgrade.filteredSelection')) },
+    attrs: { 'aria-label': t('cluster.upgrade.filteredSelection') },
     on: { change: selectFiltered },
   }),
-  h('span', {}, String($i18n.t('cluster.upgrade.nameID'))),
+  h('span', {}, t('cluster.upgrade.nameID')),
 ]);
 
 const matchedNodes = computed(() => matchUpgradeNodes(rawNodes.value || [], versions.value?.nodes || []));
 const rows = computed(() => matchedNodes.value.map(({ node, upgrade }) => {
   const backendReason = upgrade?.reason || '';
-  const backendText = backendReason ? upgradeReasonText(backendReason, translate) : '';
+  const backendText = backendReason ? upgradeReasonText(backendReason, t) : '';
   const notReady = !!upgrade && node.status !== 'RUNNING';
   const latest = !!upgrade && !upgrade.enabled && !notReady;
   // 行内展示简短原因，hover 时提示完整说明
@@ -384,13 +384,17 @@ const canSubmit = computed(() => !block.value && !submitting.value
 async function loadNodes() {
   revision += 1;
   const sequence = revision;
+  // 先复位：切换集群或切到不可用状态时，不能让上一次请求的 loading 遗留
+  loadingNodes.value = false;
   if (!key.value || !scope.value) return;
   const requestKey = key.value;
   loadingNodes.value = true;
-  const nodes = await fetchUpgradeNodes(scope.value);
-  if (mounted && sequence === revision && key.value === requestKey) {
-    rawNodes.value = nodes;
-    loadingNodes.value = false;
+  try {
+    const nodes = await fetchUpgradeNodes(scope.value);
+    if (mounted && sequence === revision && key.value === requestKey) rawNodes.value = nodes;
+  } finally {
+    // 只有最新一次请求负责关闭 loading，旧请求不能覆盖新请求的状态
+    if (mounted && sequence === revision) loadingNodes.value = false;
   }
 }
 function reload() {

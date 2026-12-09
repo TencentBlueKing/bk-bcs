@@ -93,8 +93,18 @@
                 :ref="component"
                 :min-item="0"
                 :disable-delete-item="false"
-                :key-rules="keyRules"
-                :value-rules="valueRules"
+                :key-rules="[
+                  {
+                    message: $t('generic.validate.label'),
+                    validator: LABEL_KEY_REGEXP,
+                  }
+                ]"
+                :value-rules="[
+                  {
+                    message: $t('generic.validate.label'),
+                    validator: LABEL_KEY_REGEXP,
+                  }
+                ]"
                 :add-text="$t('cluster.upgrade.addArg')"
                 :add-icon="false" />
             </div>
@@ -129,6 +139,7 @@ import {
   serializeUpgradeArgs,
   UPGRADE_ARG_COMPONENTS,
   UpgradeArgFields,
+  UpgradeArgs,
   UpgradeCluster,
   UpgradeOption,
   upgradeReasonText,
@@ -139,8 +150,9 @@ import useClusterUpgrade from '../use-cluster-upgrade';
 import KeyValue from './key-value.vue';
 
 import { messageError, messageWarn } from '@/common/bkmagic';
+import { LABEL_KEY_REGEXP } from '@/common/constant';
 import $bkInfo from '@/components/bk-magic-2.0/bk-info';
-import $i18n from '@/i18n/i18n-setup';
+import t from '@/i18n/translate';
 
 const UPGRADE_GUIDE_URL = 'https://cloud.tencent.com/document/product/457/32192';
 const PATCH_DOC_URL = 'https://cloud.tencent.com/document/product/457/9315';
@@ -184,8 +196,6 @@ export default defineComponent({
     const selected = computed(() => master.value?.options.find(option => option.type === selectedType.value));
     const acknowledged = ref(false);
     const error = ref('');
-    const keyRules = [{ validator: '^(?:[A-Za-z][A-Za-z0-9-]*)?$' }];
-    const valueRules = [{ validator: '^[^\\s;=\\r\\n]*$' }];
     const canConfirm = computed(() => !submitting.value && !block.value
       && selected.value?.enabled && acknowledged.value);
     const componentLabels: Record<string, string> = {
@@ -193,23 +203,23 @@ export default defineComponent({
       KubeControllerManager: 'Kube-ControllerManager',
       KubeScheduler: 'Kube-Scheduler',
     };
-    const introTitle = computed(() => String($i18n.t('cluster.upgrade.introTitle', {
+    const introTitle = computed(() => t('cluster.upgrade.introTitle', {
       clusterID: props.cluster.clusterID || '--',
       clusterName: props.cluster.clusterName || '--',
-    })));
+    }));
     const hint = computed(() => {
       const version = selected.value?.targetVersion;
       if (!version) return null;
       if (selectedType.value === 'patch') {
         return {
-          text: String($i18n.t('cluster.upgrade.patchHint', { version })),
+          text: t('cluster.upgrade.patchHint', { version }),
           url: PATCH_DOC_URL,
           docKey: 'cluster.upgrade.patchDoc',
         };
       }
       if (selectedType.value === 'major') {
         return {
-          text: String($i18n.t('cluster.upgrade.majorHint', { version })),
+          text: t('cluster.upgrade.majorHint', { version }),
           url: MAJOR_DOC_URL,
           docKey: 'cluster.upgrade.majorDoc',
         };
@@ -219,16 +229,16 @@ export default defineComponent({
 
     function optionText(option: UpgradeOption) {
       if (!option.enabled) {
-        return String($i18n.t(option.type === 'patch'
+        return t(option.type === 'patch'
           ? 'cluster.upgrade.option.patchUnavailable'
-          : 'cluster.upgrade.option.majorUnavailable'));
+          : 'cluster.upgrade.option.majorUnavailable');
       }
-      return `${$i18n.t(`cluster.upgrade.option.${option.type}`)} ${option.targetVersion || ''}`.trim();
+      return `${t(`cluster.upgrade.option.${option.type}`)} ${option.targetVersion || ''}`.trim();
     }
 
     function optionReason(option: UpgradeOption) {
-      if (!option.reason) return String($i18n.t('cluster.upgrade.reason.noTarget'));
-      return upgradeReasonText(option.reason, key => String($i18n.t(key)));
+      if (!option.reason) return t('cluster.upgrade.reason.noTarget');
+      return upgradeReasonText(option.reason, t);
     }
 
     watch([() => props.value, scope], () => {
@@ -253,21 +263,23 @@ export default defineComponent({
     function handleConfirm() {
       if (!canConfirm.value || !master.value || !selected.value) return;
       error.value = '';
-      const fields: UpgradeArgFields = {};
+      // patch 不带组件参数，空对象即合法；major 才需要收集参数，null 表示存在非法或重复的键
+      let extraArgs: UpgradeArgs | null = {};
       if (selected.value.type === 'major') {
+        const fields: UpgradeArgFields = {};
         for (const component of UPGRADE_ARG_COMPONENTS) {
           const group = instance?.$refs[component];
           const input = (Array.isArray(group) ? group[0] : group) as InstanceType<typeof KeyValue> | undefined;
           if (!input?.validate()) {
-            error.value = String($i18n.t('cluster.upgrade.argsInvalid'));
+            error.value = t('cluster.upgrade.argsInvalid');
             return;
           }
           fields[component] = input?.labels || [];
         }
+        extraArgs = serializeUpgradeArgs(fields);
       }
-      const extraArgs = serializeUpgradeArgs(fields);
-      if (!extraArgs) {
-        error.value = String($i18n.t('cluster.upgrade.argsInvalid'));
+      if (extraArgs === null) {
+        error.value = t('cluster.upgrade.argsInvalid');
         return;
       }
       const command: MasterCommand = {
@@ -280,12 +292,12 @@ export default defineComponent({
 
       $bkInfo({
         type: 'warning',
-        title: String($i18n.t('cluster.upgrade.confirmMasterTitle')),
-        subTitle: String($i18n.t('cluster.upgrade.confirmMasterContent', {
+        title: t('cluster.upgrade.confirmMasterTitle'),
+        subTitle: t('cluster.upgrade.confirmMasterContent', {
           clusterID: props.cluster.clusterID || '--',
           currentVersion: command.currentVersion,
           targetVersion: command.targetVersion,
-        })),
+        }),
         defaultInfo: true,
         clsName: 'custom-info-confirm',
         confirmFn: () => handleSubmit(command),
@@ -304,7 +316,7 @@ export default defineComponent({
       if ('taskID' in result) {
         emit('created', { ...currentScope, taskID: result.taskID });
       } else {
-        const message = result.message || String($i18n.t(`cluster.upgrade.error.${result.error}`));
+        const message = result.message || t(`cluster.upgrade.error.${result.error}`);
         if (['rejected', 'changed', 'blocked'].includes(String(result.error))) messageError(message);
         else {
           messageWarn(message);
@@ -317,6 +329,7 @@ export default defineComponent({
 
     return {
       UPGRADE_ARG_COMPONENTS,
+      LABEL_KEY_REGEXP,
       componentLabels,
       hint,
       introTitle,
@@ -331,8 +344,6 @@ export default defineComponent({
       selectedType,
       acknowledged,
       error,
-      keyRules,
-      valueRules,
       canConfirm,
       submitting,
       handleVisibility,

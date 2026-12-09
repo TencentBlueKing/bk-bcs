@@ -128,18 +128,31 @@ export default defineComponent({
   setup(props, ctx) {
     const labels = ref<ILabel[]>([]);
     const { value, disableDeleteItem } = toRefs(props);
-    const unWatchValue = watch(value, () => {
-      labels.value = Object.keys(props.value).map(key => ({
+    // 由 value 回填 labels 时不再回抛 change，避免与父组件 v-model 形成回环；
+    // 同时保留对 value 的持续监听，父组件后续回填（重开弹窗、切集群）才能生效
+    let syncingFromValue = false;
+    const buildLabels = () => {
+      const next: ILabel[] = Object.keys(props.value || {}).map(key => ({
         key,
         value: props.value[key],
       }));
-      if (labels.value.length < (props.minItem || 0)) {
-        const reset: ILabel[] = new Array(props.minItem - labels.value.length).fill({ key: '', value: '' });
-        labels.value.push(...reset);
+      // 占位行必须逐个创建，Array.fill 会复用同一对象导致多行联动
+      for (let i = next.length; i < (props.minItem || 0); i += 1) {
+        next.push({ key: '', value: '' });
       }
-    }, { immediate: true, deep: true });
+      return next;
+    };
+    // 初始化时 labels watch 尚未注册，直接赋值不会触发 change
+    labels.value = buildLabels();
+    watch(value, () => {
+      syncingFromValue = true;
+      labels.value = buildLabels();
+    }, { deep: true });
     watch(labels, () => {
-      unWatchValue();
+      if (syncingFromValue) {
+        syncingFromValue = false;
+        return;
+      }
       emitChange();
     }, { deep: true });
     const disabledDelete = computed(() => labels.value.length <= props.minItem && disableDeleteItem.value);

@@ -895,6 +895,7 @@ import useInterval from '@/composables/use-interval';
 import usePage from '@/composables/use-page';
 import useSideslider from '@/composables/use-sideslider';
 import $i18n from '@/i18n/i18n-setup';
+import t from '@/i18n/translate';
 import $router from '@/router';
 import $store from '@/store';
 import TopoSelector from '@/views/cluster-manage/autoscaler/components/topo-select-tree.vue';
@@ -1367,7 +1368,7 @@ export default defineComponent({
       return [...new Set(versions)].sort((pre, next) => pre.localeCompare(next, 'en', { numeric: true }));
     });
     const nodeVersionText = computed(() => nodeVersionList.value
-      .join(String($i18n.t('cluster.upgrade.versionSeparator'))));
+      .join(t('cluster.upgrade.versionSeparator')));
     const hasNodeUpgrade = computed(() => (upgrade.versions.value?.nodes || []).some(node => node.enabled));
     const versionDistributionHint = computed(() => {
       if (upgrade.loading.value) return 'cluster.upgrade.reason.loading';
@@ -1375,7 +1376,7 @@ export default defineComponent({
       return upgrade.versions.value?.nodes ? 'cluster.upgrade.noNodeVersion' : 'cluster.upgrade.reason.unavailable';
     });
     const nodeUpgradeBlockTip = computed(() => (nodeUpgradeBlock.value
-      ? String($i18n.t(`cluster.upgrade.reason.${nodeUpgradeBlock.value}`))
+      ? t(`cluster.upgrade.reason.${nodeUpgradeBlock.value}`)
       : ''));
     const upgradeTask = computed(() => upgrade.tasks.value?.active || upgrade.tasks.value?.node);
     const upgradeTaskFailed = computed(() => !upgrade.tasks.value?.active && upgradeTask.value?.status === 'FAILED');
@@ -1399,16 +1400,16 @@ export default defineComponent({
     const nodeUpgradeStatusText = computed(() => {
       if (!nodeUpgradeStatus.value) return '';
       // 节点升级不展示目标版本，统一使用「升级中」
-      if (nodeUpgradeStatus.value === 'running') return String($i18n.t('cluster.upgrade.status.awaiting'));
-      return String($i18n.t(`cluster.upgrade.status.${nodeUpgradeStatus.value}`));
+      if (nodeUpgradeStatus.value === 'running') return t('cluster.upgrade.status.awaiting');
+      return t(`cluster.upgrade.status.${nodeUpgradeStatus.value}`);
     });
-    const nodeVersionTip = computed(() => String($i18n.t(
+    const nodeVersionTip = computed(() => t(
       nodeUpgradeStatus.value === 'failed'
         ? 'cluster.upgrade.versionTip.failed'
         : (nodeUpgradeStatus.value === 'available'
           ? 'cluster.upgrade.versionTip.available'
           : 'cluster.upgrade.versionTip.none'),
-    )));
+    ));
     const upgradeTaskId = computed(() => {
       if (!upgrade.canManage.value) return '';
       return upgrade.tasks.value?.active || upgradeTaskFailed.value ? upgradeTask.value?.taskID || '' : '';
@@ -1532,7 +1533,7 @@ export default defineComponent({
         }
         searchValues.push({
           id: item.id,
-          value: new Set(tmp.map(t => padIPv6(t?.trim()))),
+          value: new Set(tmp.map(item => padIPv6(item?.trim()))),
         });
       });
       return searchValues;

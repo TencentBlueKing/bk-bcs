@@ -100,7 +100,7 @@
           :title="taskConfig.title"
           type="multi-task"
           :data="taskConfig.data"
-          :loading="taskConfig.loading"
+          :loading="taskLoading"
           :height="'calc(100vh - 92px)'"
           :enable-statistics="true"
           :rolling-loading="false"
@@ -134,9 +134,11 @@ import $bkInfo from '@/components/bk-magic-2.0/bk-info';
 import Row from '@/components/layout/Row.vue';
 import StatusIcon from '@/components/status-icon';
 import useInterval from '@/composables/use-interval';
+import useRequestUnit from '@/composables/use-request-unit';
 import { handleHeaderDragend, setTableColWByMemory } from '@/composables/use-table-col-w-memory';
 import useTableSearchSelect, { ISearchSelectData } from '@/composables/use-table-search-select';
 import $i18n from '@/i18n/i18n-setup';
+import t from '@/i18n/translate';
 import $router from '@/router';
 import $store from '@/store/index';
 
@@ -150,7 +152,6 @@ const hideRetryStatus = ref(['SUCCESS', 'RUNNING']);
 
 const timeRange = ref<Date[]>([]);
 
-const isLoading = ref(false);
 const list = ref<any[]>([]);
 const pagination = ref({
   current: 1,
@@ -229,15 +230,9 @@ function handleClear() {
 
 const searchSelect = ref();
 
-// 获取集群操作日志
-let logsRequestSeq = 0;
-async function getOperationLogs() {
-  if (!props.clusterId) return;
-
-  logsRequestSeq += 1;
-  const seq = logsRequestSeq;
-  isLoading.value = true;
-  const { results, count } = await clusterOperationLogs({
+// 列表查询参数快照：分页、时间、筛选条件一次性构造，避免请求期间状态被并发修改
+function buildLogsQuery() {
+  return {
     startTime: timezoneToUTC(timeRange.value[0], timezone.value),
     endTime: timezoneToUTC(timeRange.value[1], timezone.value),
     clusterID: props.clusterId,
@@ -246,14 +241,31 @@ async function getOperationLogs() {
     v2: true,
     taskIDNull: true,
     ...searchParams.value,
-  }).catch(() => ({}));
-  // 并发场景下只应用最后一次请求的结果，避免旧响应覆盖新数据
-  if (seq !== logsRequestSeq) return;
-  isLoading.value = false;
-  list.value = results || [];
-  pagination.value.count = count || 0;
-  // 列表数据就绪后用操作记录的 message 回填侧栏标题
-  syncOpenedTaskTitle();
+  };
+}
+
+// 列表请求：时间/筛选/分页/操作后刷新统一走这里，同一时刻只会有一个请求在途
+const logsUnit = useRequestUnit<Record<string, any>, any>({
+  fetcher: (params, config) => clusterOperationLogs(params, config),
+  onSuccess: (res) => {
+    list.value = res?.results || [];
+    pagination.value.count = res?.count || 0;
+    // 列表数据就绪后用操作记录的 message 回填侧栏标题
+    syncOpenedTaskTitle();
+  },
+  onError: () => {
+    list.value = [];
+    pagination.value.count = 0;
+    syncOpenedTaskTitle();
+  },
+});
+const isLoading = logsUnit.loading;
+
+// 唯一的列表数据入口
+function refreshList(resetPage = false) {
+  if (!props.clusterId) return Promise.resolve(false);
+  if (resetPage) pagination.value.current = 1;
+  return logsUnit.run(buildLogsQuery());
 }
 
 // 侧栏标题取操作记录的 message；跳转打开时列表尚未加载完成，需等列表返回后再回填
@@ -281,14 +293,14 @@ async function getDownloadTaskRecords() {
 
 function pageChange(page) {
   pagination.value.current = page;
-  getOperationLogs();
-};
+  refreshList();
+}
 
-function  pageLimitChange(limit) {
+function pageLimitChange(limit) {
   pagination.value.current = 1;
   pagination.value.limit = limit;
-  getOperationLogs();
-};
+  refreshList();
+}
 
 const tableRef = ref();
 watch(tableRef, () => setTableColWByMemory(tableRef.value));
@@ -297,37 +309,57 @@ watch(tableRef, () => setTableColWByMemory(tableRef.value));
 const curRow = ref<Record<string, any>>({});
 const isShowTaskDetail = ref(false);
 const taskConfig = ref<{
-  loading: boolean
   data: any[]
   status: string
   title: string
 }>({
-  loading: false,
   data: [],
   status: '',
   title: '',
 });
-const defaultTaskTitle = () => String($i18n.t('cluster.title.opRecord'));
+const defaultTaskTitle = () => t('cluster.title.opRecord');
 // 在已加载的操作记录里查找该任务对应的描述
 const findListedMessage = (taskID: string) => list.value
   .find(item => item?.taskID === taskID && item?.message)?.message || '';
-let detailRequestSeq = 0;
+
+// 详情请求：打开、手动刷新、自动刷新、重试/跳过后的刷新统一走这里
+const detailUnit = useRequestUnit<{ taskID: string }, any>({
+  fetcher: ({ taskID }, config) => clusterTaskRecords({ taskID }, config),
+  onSuccess: (res) => {
+    taskConfig.value.data = Array.isArray(res?.step) ? res.step : [];
+    taskConfig.value.status = res?.status || '';
+  },
+  onError: () => {
+    // 请求失败时按空数据处理，避免详情侧栏一直停留在加载态
+    taskConfig.value.data = [];
+    taskConfig.value.status = '';
+  },
+});
+// 重试/跳过等主动操作的 loading，与详情请求的 loading 合并
+const actionLoading = ref(false);
+const taskLoading = computed(() => detailUnit.loading.value || actionLoading.value);
+
+// 刷新任务详情；silent 用于轮询，避免 loading 反复闪烁
+function refreshDetail(row, silent = false) {
+  if (!row?.taskID) return Promise.resolve(false);
+  return detailUnit.run({ taskID: row.taskID }, { silent });
+}
+
 async function showTaskDetail(row, loading = true) {
-  detailRequestSeq += 1;
-  const seq = detailRequestSeq;
-  // 切换任务时重置标题，同一任务的刷新保留已有标题避免闪烁
+  if (!row?.taskID) return;
+  // 切换任务时重置标题与数据，同一任务的刷新保留已有内容避免闪烁
   const switched = curRow.value.taskID !== row.taskID;
   curRow.value = row;
   isShowTaskDetail.value = true;
-  taskConfig.value.loading = loading;
   taskConfig.value.title = row.message
     || findListedMessage(row.taskID)
     || (switched ? '' : taskConfig.value.title)
     || defaultTaskTitle();
-  await handleGetStepGroupData(row);
-  // 并发场景下只应用最后一次请求的结果，避免旧响应覆盖新数据
-  if (seq !== detailRequestSeq) return;
-  taskConfig.value.loading = false;
+  if (switched) {
+    taskConfig.value.data = [];
+    taskConfig.value.status = '';
+  }
+  await refreshDetail(row, !loading);
 }
 // 跳转到操作记录页签后，自动打开对应任务的详情侧栏
 let pendingOpenTaskID = '';
@@ -344,22 +376,8 @@ watch(() => props.upgradeTaskId, async (taskID) => {
   await nextTick();
   if (pendingOpenTaskID !== taskID) return;
   // 标题等操作记录列表加载完成后由 syncOpenedTaskTitle 用 message 回填
-  showTaskDetail({ taskID, message: '' } as Record<string, any>);
+  showTaskDetail({ taskID, message: '' });
 }, { immediate: true });
-
-// 获取任务详情数据
-async function handleGetStepGroupData(row) {
-  if (!row.taskID) return;
-
-  const res = await clusterTaskRecords({
-    taskID: row.taskID,
-  }).catch(() => null);
-  // 请求失败时按空数据处理，避免详情侧栏一直停留在加载态
-  const { status, step } = res || {};
-  const steps = Array.isArray(step) ? step : ([] as any[]);
-  taskConfig.value.data = steps;
-  taskConfig.value.status = status || '';
-}
 
 // 任务重试
 async function handleRetryTask(row) {
@@ -367,12 +385,12 @@ async function handleRetryTask(row) {
     $taskId: row.taskID,
     updater: user.value.username,
   }).catch(() => false);
-  result && getOperationLogs();
-};
+  result && refreshList();
+}
 
 // 自动刷新
 const { start, stop } = useInterval(async () => {
-  await showTaskDetail(curRow.value, false);
+  await refreshDetail(curRow.value, true);
 }, 5000);
 function handleAutoRefresh(v: boolean) {
   if (v) {
@@ -402,13 +420,17 @@ function handleRetry(data) {
     clsName: 'custom-info-confirm default-info',
     subTitle: data?.step?.name,
     confirmFn: async () => {
-      taskConfig.value.loading = true;
-      const result = await retryTask(curRow.value.taskID);
-      if (result) {
-        handleGetStepGroupData(curRow.value);
-        getOperationLogs();
+      actionLoading.value = true;
+      try {
+        const result = await retryTask(curRow.value.taskID);
+        if (!result) return;
+        await Promise.all([
+          refreshDetail(curRow.value),
+          refreshList(),
+        ]);
+      } finally {
+        actionLoading.value = false;
       }
-      taskConfig.value.loading = false;
     },
   });
 }
@@ -431,13 +453,17 @@ function handleSkip(data) {
     clsName: 'custom-info-confirm default-info',
     subTitle: data?.step?.name,
     confirmFn: async () => {
-      taskConfig.value.loading = true;
-      const result = await skipTask(curRow.value.taskID);
-      if (result) {
-        handleGetStepGroupData(curRow.value);
-        getOperationLogs();
+      actionLoading.value = true;
+      try {
+        const result = await skipTask(curRow.value.taskID);
+        if (!result) return;
+        await Promise.all([
+          refreshDetail(curRow.value),
+          refreshList(),
+        ]);
+      } finally {
+        actionLoading.value = false;
       }
-      taskConfig.value.loading = false;
     },
   });
 }
@@ -486,15 +512,15 @@ function initFilterParams() {
 }
 initFilterParams();
 
-// 唯一的数据入口：初始化（immediate）以及时间/筛选条件变化时刷新列表
+// 查询条件入口：初始化（immediate）以及集群/时间/筛选条件变化时回到第一页刷新列表
 watch(
   () => [
+    props.clusterId,
     timeRange.value,
     searchParams.value,
   ],
   () => {
-    pagination.value.current = 1;
-    getOperationLogs();
+    refreshList(true);
     searchSelect.value?.hidePopper();
   },
   { immediate: true },

@@ -7,6 +7,7 @@ import {
   operationTaskIDFrom,
   operationTaskQuery,
   summarizeUpgradeTasks,
+  UpgradeKind,
   UpgradeNodeIdentity,
   UpgradeScope,
   UpgradeTask,
@@ -35,14 +36,28 @@ export const canManageUpgrade = (scope: UpgradeScope) => isCurrentUpgradeProject
 export const canViewUpgrade = (scope: UpgradeScope) => isCurrentUpgradeProject(scope)
   && (getPermissions(scope)?.cluster_manage === true || getPermissions(scope)?.cluster_view === true);
 
-function mergePending<T>(request: (scope: UpgradeScope) => Promise<T>) {
+type MergedRequest<T> = ((scope: UpgradeScope) => Promise<T>) & {
+  /** 丢弃该集群的在途请求，避免升级提交后仍复用提交前发起的结果 */
+  clear: (scope: UpgradeScope) => void
+};
+
+function mergePending<T>(request: (scope: UpgradeScope) => Promise<T>): MergedRequest<T> {
   const pending = new Map<string, Promise<T>>();
-  return (scope: UpgradeScope) => {
+  const merged = ((scope: UpgradeScope) => {
     const key = upgradeScopeKey(scope);
-    const promise = pending.get(key) || request(scope).finally(() => pending.delete(key));
-    pending.set(key, promise);
-    return promise;
+    const existing = pending.get(key);
+    if (existing) return existing;
+    // 用引用比较清理：旧请求结束晚于新一轮请求时，不能误删后来写入的缓存
+    const created: Promise<T> = request(scope).finally(() => {
+      if (pending.get(key) === created) pending.delete(key);
+    });
+    pending.set(key, created);
+    return created;
+  }) as MergedRequest<T>;
+  merged.clear = (scope: UpgradeScope) => {
+    pending.delete(upgradeScopeKey(scope));
   };
+  return merged;
 }
 
 // 版本与任务信息属于只读数据，有集群查看权限即可读取，便于无管理权限时展示置灰的升级入口
@@ -86,8 +101,8 @@ export const fetchUpgradeTasks = mergePending(async (scope): Promise<UpgradeTask
   if (!master || !node) return null;
   const terminal = latestTerminalUpgrade(scope);
   const summary = summarizeUpgradeTasks(master, node, terminal);
-  const active = await withTargetVersion(scope, summary.active);
-  if (!active || active === summary.active) return summary;
+  const active = await backfillTargetVersion(scope, summary.active);
+  if (!active) return summary;
   const replace = (tasks: UpgradeTask[]) => tasks.map(task => (task.taskID === active.taskID ? active : task));
   return summarizeUpgradeTasks(replace(master), replace(node), terminal);
 });
@@ -109,27 +124,17 @@ export function fetchUpgradeTask(scope: UpgradeScope, taskID: string) {
 }
 
 const versionBackfilled = new Map<string, UpgradeTask | null>();
-async function withTargetVersion(scope: UpgradeScope, task: UpgradeTask | null) {
-  if (!task || task.targetVersion) return task;
+// 仅在能从任务详情补齐目标版本时返回替换后的任务对象；
+// 无需补齐或补齐失败一律返回 null，调用方据此判断是否需要二次汇总，避免依赖对象引用是否相同
+async function backfillTargetVersion(scope: UpgradeScope, task: UpgradeTask | null) {
+  if (!task || task.targetVersion) return null;
   const key = `${upgradeScopeKey(scope)}/${task.taskID}/${task.lastUpdate}`;
   if (!versionBackfilled.has(key)) {
     const detail = await fetchUpgradeTask(scope, task.taskID).catch(() => null);
     versionBackfilled.set(key, detail?.targetVersion ? detail : null);
     if (versionBackfilled.size > 50) versionBackfilled.clear();
   }
-  return versionBackfilled.get(key) || task;
-}
-
-// 升级任务结束或重新提交后，清掉该集群的任务探测缓存与版本回填缓存，
-// 避免再次进入面板时命中上一轮任务的 taskID / 目标版本
-export function clearUpgradeScope(scope: UpgradeScope) {
-  const prefix = `${upgradeScopeKey(scope)}/`;
-  Array.from(operationTaskCache.keys())
-    .filter(key => key.startsWith(prefix))
-    .forEach(key => operationTaskCache.delete(key));
-  Array.from(versionBackfilled.keys())
-    .filter(key => key.startsWith(prefix))
-    .forEach(key => versionBackfilled.delete(key));
+  return versionBackfilled.get(key) || null;
 }
 
 export const fetchUpgradeNodes = mergePending(async (scope): Promise<UpgradeNodeIdentity[] | null> => {
@@ -139,6 +144,26 @@ export const fetchUpgradeNodes = mergePending(async (scope): Promise<UpgradeNode
   if (res?.code !== 0 || !Array.isArray(res.data)) return null;
   return res.data;
 });
+
+// 升级任务结束或重新提交后，清掉该集群的探测/回填缓存与在途请求，
+// 避免再次进入面板时命中上一轮任务的结果
+export function clearUpgradeScope(scope: UpgradeScope) {
+  // 在途请求必须一起丢弃：升级提交后若复用了提交前发起的请求，
+  // 会拿回旧任务列表导致面板显示「未开始升级」
+  fetchUpgradeVersions.clear(scope);
+  fetchUpgradeTasks.clear(scope);
+  fetchUpgradeNodes.clear(scope);
+  const prefix = `${upgradeScopeKey(scope)}/`;
+  Array.from(operationTaskCache.keys())
+    .filter(key => key.startsWith(prefix))
+    .forEach(key => operationTaskCache.delete(key));
+  Array.from(versionBackfilled.keys())
+    .filter(key => key.startsWith(prefix))
+    .forEach(key => versionBackfilled.delete(key));
+  Array.from(taskRequests.keys())
+    .filter(key => key.startsWith(prefix))
+    .forEach(key => taskRequests.delete(key));
+}
 
 let nodeUpgradeSelection: { key: string, nodes: UpgradeNodeIdentity[] } | null = null;
 

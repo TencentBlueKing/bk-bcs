@@ -58,7 +58,9 @@ async function withLock(scope: UpgradeScope, action: () => Promise<UpgradeResult
   return action().finally(() => set(pending.value, key, false));
 }
 
-const operationConfig = { ...upgradeReadConfig, originalResponse: true };
+// 提交升级/重试属于写操作，控制面下发耗时远高于只读查询，需要单独放宽超时；
+// 超时不做重试，由界面提示用户到操作记录确认，避免重复下发
+const operationConfig = { ...upgradeReadConfig, originalResponse: true, timeout: 60000 };
 
 const isNodeSubmissionValid = (
   command: NodeSubmission,
@@ -120,9 +122,10 @@ export function submitUpgrade(scope: UpgradeScope, command: Submission, stillAll
       }, operationConfig)).catch(error => error?.response || null);
     const body = res?.data;
     if (res?.status >= 200 && res.status < 300 && body?.code === 0) {
-      const taskID = readCreatedTaskID(body.data, scope, command.kind);
-      if (taskID) return { taskID };
-    } else if (isDefinitiveUpgradeRejection(body?.code, res?.status)) {
+      // code === 0 表示后端已受理：即使返回结构里没有可信的任务 ID 也按成功处理，
+      // 由任务列表兜底刷新，否则用户会误判失败并重复提交
+      return { taskID: readCreatedTaskID(body.data, scope, command.kind) };
+    } if (isDefinitiveUpgradeRejection(body?.code, res?.status)) {
       return { error: 'rejected', message: errorMessage(body?.message) };
     }
     return { error: 'unknown' };
@@ -147,12 +150,11 @@ export function retryUpgrade(scope: UpgradeScope, taskID: string, stillAllowed: 
     }, operationConfig).catch(error => error?.response || null);
     const body = res?.data;
     if (res?.status >= 200 && res.status < 300 && body?.code === 0) {
+      // 已受理即视为重试成功；返回结构异常时任务状态由后续轮询刷新
       const updated = normalizeUpgradeTask(body.data, scope);
-      if (updated?.taskID === taskID) {
-        reportUpgradeRunning(updated);
-        return { taskID };
-      }
-    } else if (isDefinitiveUpgradeRejection(body?.code, res?.status)) {
+      if (updated?.taskID === taskID) reportUpgradeRunning(updated);
+      return { taskID };
+    } if (isDefinitiveUpgradeRejection(body?.code, res?.status)) {
       return { error: 'rejected', message: errorMessage(body?.message) };
     }
     return { error: 'unknown' };

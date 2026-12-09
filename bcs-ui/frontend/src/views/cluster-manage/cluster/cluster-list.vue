@@ -128,10 +128,13 @@
             :perms="perms"
             :cluster-extra-info="clusterExtraInfo"
             :cluster-nodes-map="clusterNodesMap"
+            :upgrade-state="upgradeState"
             @show-cluster-log="handleShowClusterLog"
             @retry="handleRetry"
             @goto-cluster-detail="handleGotoClusterDetail"
             @upgrade="$emit('upgrade', $event)"
+            @upgrade-menu-open="handleUpgradeMenuOpen"
+            @upgrade-menu-close="handleUpgradeMenuClose"
             @delete-cluster="handleDeleteCluster"
             @goto-dashboard="handleGotoDashborad"
             @goto-cluster-node="handleGotoClusterNode"
@@ -148,9 +151,11 @@
   </bk-table>
 </template>
 <script lang="ts">
-import { computed, defineComponent, PropType, toRefs } from 'vue';
+import { computed, defineComponent, onDeactivated, PropType, ref, toRefs } from 'vue';
 
 import { canInspectUpgradeCluster } from '../cluster-upgrade-contract';
+import { buildUpgradeMenuItems } from '../cluster-upgrade-menu';
+import useClusterUpgrade from '../use-cluster-upgrade';
 
 import tableCellAction from './table-cell-action.vue';
 
@@ -250,6 +255,31 @@ export default defineComponent({
       supportDetailStatusList } = toRefs(props);
     const canOpenDetail = (row: ICluster) => supportDetailStatusList.value.includes(row.status)
       || canInspectUpgradeCluster(row, projectID.value);
+    // 整张列表只维护一个升级 hook 实例：展开某行操作列时把 scope 切到该行，
+    // 避免每行各建一套 ref/watch 与轮询。
+    // 只记录 clusterID 而非整行对象，列表刷新后仍能取到最新状态，行被删除时自动失效
+    const activeUpgradeID = ref('');
+    const activeUpgradeRow = computed(() => clusterList.value.find(row => row.clusterID === activeUpgradeID.value));
+    const upgrade = useClusterUpgrade(
+      () => activeUpgradeRow.value,
+      () => !!activeUpgradeID.value,
+      true,
+    );
+    const upgradeState = computed(() => ({
+      canManage: upgrade.canManage.value,
+      authority: upgrade.upgradeAuthority.value,
+      items: buildUpgradeMenuItems(kind => upgrade.blocked(kind), upgrade.tasks.value),
+    }));
+    const handleUpgradeMenuOpen = (row: ICluster) => {
+      activeUpgradeID.value = row.clusterID;
+    };
+    const handleUpgradeMenuClose = (row: ICluster) => {
+      if (activeUpgradeID.value === row.clusterID) activeUpgradeID.value = '';
+    };
+    // 页面被 keep-alive 缓存时弹层会随视图隐藏，这里同步清空，避免缓存在后台继续轮询
+    onDeactivated(() => {
+      activeUpgradeID.value = '';
+    });
     const sortClusterList = computed(() => clusterList.value.sort((cur) => {
       if (cur.clusterID === highlightClusterId.value) return -1;
 
@@ -402,6 +432,9 @@ export default defineComponent({
       providerNameMap,
       filterMethod,
       canOpenDetail,
+      upgradeState,
+      handleUpgradeMenuOpen,
+      handleUpgradeMenuClose,
       handleGotoClusterOverview,
       handleGotoClusterDetail,
       handleGotoClusterNode,

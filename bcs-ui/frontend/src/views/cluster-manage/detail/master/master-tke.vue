@@ -151,6 +151,7 @@ import $bkMessage from '@/common/bkmagic';
 import $bkInfo from '@/components/bk-magic-2.0/bk-info';
 import { ICluster, useProject } from '@/composables/use-app';
 import $i18n from '@/i18n/i18n-setup';
+import t from '@/i18n/translate';
 import $store from '@/store';
 import clusterScaleData from '@/views/cluster-manage/add/components/cluster-scale.json';
 import TopoSelector from '@/views/cluster-manage/autoscaler/components/topo-select-tree.vue';
@@ -192,7 +193,7 @@ export default defineComponent({
       clickable: canManageCluster.value,
       actionId: 'cluster_manage',
       resourceName: curCluster.value?.clusterName,
-      content: canManageCluster.value ? '' : String($i18n.t('cluster.upgrade.permissionTip')),
+      content: canManageCluster.value ? '' : t('cluster.upgrade.permissionTip'),
       disablePerms: true,
       permCtx: { project_id: projectID.value, cluster_id: props.clusterId },
     }));
@@ -235,20 +236,20 @@ export default defineComponent({
     const masterTargetVersion = computed(() => tasks.value?.master?.targetVersion
       || tasks.value?.active?.targetVersion || '');
     const upgradeStatusText = computed(() => {
-      if (upgradeStatus.value === 'available') return String($i18n.t('cluster.upgrade.status.available'));
-      if (upgradeStatus.value === 'none') return String($i18n.t('cluster.upgrade.status.none'));
-      if (upgradeStatus.value === 'failed') return String($i18n.t('cluster.upgrade.status.failed'));
+      if (upgradeStatus.value === 'available') return t('cluster.upgrade.status.available');
+      if (upgradeStatus.value === 'none') return t('cluster.upgrade.status.none');
+      if (upgradeStatus.value === 'failed') return t('cluster.upgrade.status.failed');
       if (!upgradeStatus.value) return '';
       return masterTargetVersion.value
-        ? String($i18n.t('cluster.upgrade.status.running', { version: masterTargetVersion.value }))
-        : String($i18n.t('cluster.upgrade.status.awaiting'));
+        ? t('cluster.upgrade.status.running', { version: masterTargetVersion.value })
+        : t('cluster.upgrade.status.awaiting');
     });
     // 无可用升级时，逐条汇总各升级类型被拦截的原因，用于 info 图标的 hover 提示
     const unavailableReasons = computed(() => [...new Set(masterOptions.value
       .filter(option => !option.enabled)
       .map(option => (option.reason
-        ? upgradeReasonText(option.reason, key => String($i18n.t(key)))
-        : String($i18n.t('cluster.upgrade.reason.noTarget')))))]);
+        ? upgradeReasonText(option.reason, t)
+        : t('cluster.upgrade.reason.noTarget'))))]);
     const upgradeReasonTip = computed(() => unavailableReasons.value.join('<br/>'));
     const upgradeStatusTheme = computed(() => upgradeStatusThemes[upgradeStatus.value] || '');
     const upgradeStatusIcon = computed(() => upgradeStatusIcons[upgradeStatus.value] || '');
@@ -263,8 +264,8 @@ export default defineComponent({
       if (!canRetry.value || retrying.value) return;
       $bkInfo({
         type: 'warning',
-        title: String($i18n.t('cluster.upgrade.confirmRetryTitle')),
-        subTitle: String($i18n.t('cluster.upgrade.confirmRetryContent')),
+        title: t('cluster.upgrade.confirmRetryTitle'),
+        subTitle: t('cluster.upgrade.confirmRetryContent'),
         defaultInfo: true,
         confirmFn: handleRetry,
       });
@@ -278,13 +279,13 @@ export default defineComponent({
       const result = await retryUpgrade(currentScope, currentTaskID, stillVisible);
       retrying.value = false;
       if ('taskID' in result) {
-        $bkMessage({ theme: 'success', message: String($i18n.t('cluster.upgrade.retryCreated')) });
+        $bkMessage({ theme: 'success', message: t('cluster.upgrade.retryCreated') });
         await refresh();
         return;
       }
       $bkMessage({
         theme: 'error',
-        message: result.message || String($i18n.t(`cluster.upgrade.error.${result.error}`)),
+        message: result.message || t(`cluster.upgrade.error.${result.error}`),
       });
     }
     // 升级结束（成功或失败）后集群状态与版本都会变化，需要重新拉取详情，避免残留“升级中”

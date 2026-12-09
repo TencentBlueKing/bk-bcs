@@ -17,6 +17,12 @@ export interface UpgradeCluster extends Partial<UpgradeScope> {
 export type UpgradeKind = 'master' | 'node';
 export type UpgradeVersionType = 'patch' | 'major';
 
+// 升级入口被拦截的原因，空字符串表示入口可用
+export type UpgradeBlockReason =
+  | 'unsupported' | 'permission' | 'loading' | 'unavailable' | 'running'
+  | 'failed' | 'clusterNotReady' | 'conflict' | 'noTarget';
+export type UpgradeBlock = UpgradeBlockReason | '';
+
 export interface UpgradeOption {
   type: UpgradeVersionType
   targetVersion: string
@@ -62,6 +68,7 @@ const upgradeStatuses = [
   'NOTSTARTED', 'INITIALIZING', 'RUNNING', 'SUCCESS', 'FAILED', 'PART_FAILURE', 'TIMEOUT', 'FORCETERMINATE',
 ] as const;
 export type UpgradeTaskStatus = typeof upgradeStatuses[number];
+const upgradeStatusSet: ReadonlySet<string> = new Set<string>(upgradeStatuses);
 
 export interface UpgradeTask extends UpgradeScope {
   taskID: string
@@ -258,6 +265,10 @@ export function isUpgradeTaskType(value: unknown): value is UpgradeTaskType {
   return value === upgradeTaskTypes.master || value === upgradeTaskTypes.node;
 }
 
+export function isUpgradeTaskStatus(value: unknown): value is UpgradeTaskStatus {
+  return typeof value === 'string' && upgradeStatusSet.has(value);
+}
+
 export function readCreatedTaskID(value: unknown, scope: UpgradeScope, kind: UpgradeKind) {
   const task = record(record(value).task);
   const projectID = task.projectID ?? task.projectId;
@@ -302,13 +313,18 @@ export function normalizeUpgradeTask(value: unknown, scope: UpgradeScope): Upgra
   const raw = record(value);
   const taskID = text(raw.taskID ?? raw.taskId);
   const { taskType } = raw;
-  const status = (raw.status === 'FAILURE' ? 'FAILED' : raw.status) as UpgradeTaskStatus;
-  if (!taskID || !isUpgradeTaskType(taskType) || !upgradeStatuses.includes(status)
+  // FAILURE 是后端的历史状态名，先归一化再用类型守卫收窄，非法状态值由守卫拦截
+  const rawStatus = text(raw.status);
+  const status = rawStatus === 'FAILURE' ? 'FAILED' : rawStatus;
+  if (!taskID || !isUpgradeTaskType(taskType) || !isUpgradeTaskStatus(status)
     || (raw.projectID ?? raw.projectId) !== scope.projectID || (raw.clusterID ?? raw.clusterId) !== scope.clusterID) {
     return null;
   }
   const params = record(raw.commonParams);
-  const nodeIPs = Array.isArray(raw.nodeIPList) ? raw.nodeIPList.filter(ip => text(ip)) : [];
+  // IP 先归一化（转文本并去空白）再过滤空值，避免 ' 10.0.0.1' 与 '10.0.0.1' 被当成两个节点
+  const nodeIPs = (Array.isArray(raw.nodeIPList) ? raw.nodeIPList : [])
+    .map(ip => text(ip).trim())
+    .filter(ip => !!ip);
   return {
     ...scope,
     taskID,
@@ -343,7 +359,7 @@ export function summarizeUpgradeTasks(
   };
 }
 
-export function getUpgradeBlock(kind: UpgradeKind, tasks: UpgradeTasks | null) {
+export function getUpgradeBlock(kind: UpgradeKind, tasks: UpgradeTasks | null): UpgradeBlock {
   if (!tasks) return 'unavailable';
   if (tasks.active) return 'running';
   if (kind === 'master' && tasks.master && tasks.master.status !== 'SUCCESS') return 'failed';

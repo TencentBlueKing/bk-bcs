@@ -359,6 +359,9 @@ const setPanelWidth = (width: string) => {
 const expandDetailPanel = () => {
   modalRef.value.style.width = '100%';
   panelStatus.value = 'expanded';
+  // 与 setPanelWidth / hideDetailPanel 保持一致：宽度变化必须同步给父级，
+  // 否则父级占位宽度与面板实际宽度不一致
+  emits('width-change', '100%');
 };
 // 显示面板
 const showDetailPanel = () => {
