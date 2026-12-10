@@ -21,23 +21,27 @@
       <div class="h-[22px] inline-flex items-center">
         <StatusIcon
           :status-color-map="{
+            UPGRADING: 'blue',
             'CREATE-FAILURE': 'red',
             'DELETE-FAILURE': 'red',
             'IMPORT-FAILURE': 'red',
             'CONNECT-FAILURE': 'red',
+            'UPGRADE-FAILED': 'red',
             RUNNING: 'green'
           }"
           :status-text-map="{
             INITIALIZATION: $t('generic.status.initializing'),
             DELETING: $t('generic.status.deleting'),
+            UPGRADING: $t('cluster.status.upgrading'),
             'CREATE-FAILURE': $t('generic.status.createFailed'),
             'DELETE-FAILURE': $t('generic.status.deleteFailed'),
             'IMPORT-FAILURE': $t('cluster.status.importFailed'),
             'CONNECT-FAILURE': $t('cluster.status.connectFailed'),
+            'UPGRADE-FAILED': $t('cluster.status.upgradeFailed'),
             RUNNING: $t('generic.status.ready')
           }"
           :status="curCluster.status"
-          :pending="['INITIALIZATION', 'DELETING'].includes(curCluster.status)"
+          :pending="['INITIALIZATION', 'DELETING', 'UPGRADING'].includes(curCluster.status)"
           v-if="curCluster.status" />
       </div>
     </div>

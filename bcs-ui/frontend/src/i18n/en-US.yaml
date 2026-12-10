@@ -855,6 +855,8 @@ cluster:
     unknown: Unknown cluster status
     importFailed: Import failed
     connectFailed: Connect failed
+    upgrading: Upgrading
+    upgradeFailed: Upgrade failed
   validate:
     exitNodes: 'There are nodes under the cluster, which cannot be deleted'
     maxNumberOfDeletion: The maximum number of single deletions is 100

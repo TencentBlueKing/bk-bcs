@@ -212,10 +212,12 @@ export default defineComponent({
       default: () => ({
         INITIALIZATION: $i18n.t('generic.status.initializing'),
         DELETING: $i18n.t('generic.status.deleting'),
+        UPGRADING: $i18n.t('cluster.status.upgrading'),
         'CREATE-FAILURE': $i18n.t('generic.status.createFailed'),
         'DELETE-FAILURE': $i18n.t('generic.status.deleteFailed'),
         'IMPORT-FAILURE': $i18n.t('cluster.status.importFailed'),
         'CONNECT-FAILURE': $i18n.t('cluster.status.connectFailed'),
+        'UPGRADE-FAILED': $i18n.t('cluster.status.upgradeFailed'),
         RUNNING: $i18n.t('generic.status.ready'),
       }),
     },
@@ -223,17 +225,19 @@ export default defineComponent({
     statusColorMap: {
       type: Object as PropType<Record<string, string>>,
       default: () => ({
+        UPGRADING: 'blue',
         'CREATE-FAILURE': 'red',
         'DELETE-FAILURE': 'red',
         'IMPORT-FAILURE': 'red',
         'CONNECT-FAILURE': 'red',
+        'UPGRADE-FAILED': 'red',
         RUNNING: 'green',
       }),
     },
     // 异常状态
     failedStatusList: {
       type: Array as PropType<string[]>,
-      default: () => ['CREATE-FAILURE', 'DELETE-FAILURE', 'IMPORT-FAILURE'],
+      default: () => ['CREATE-FAILURE', 'DELETE-FAILURE', 'IMPORT-FAILURE', 'UPGRADE-FAILED'],
     },
     // 支持详情页展示的状态
     supportDetailStatusList: {
@@ -243,7 +247,7 @@ export default defineComponent({
     // 加载中的状态
     loadingStatusList: {
       type: Array as PropType<string[]>,
-      default: () => ['INITIALIZATION', 'DELETING'],
+      default: () => ['INITIALIZATION', 'DELETING', 'UPGRADING'],
     },
   },
   setup(props, ctx) {

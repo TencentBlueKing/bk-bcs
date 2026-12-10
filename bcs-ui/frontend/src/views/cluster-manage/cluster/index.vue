@@ -256,9 +256,11 @@ export default defineComponent({
     const statusTextMap = {
       INITIALIZATION: $i18n.t('generic.status.initializing'),
       DELETING: $i18n.t('generic.status.deleting'),
+      UPGRADING: $i18n.t('cluster.status.upgrading'),
       'CREATE-FAILURE': $i18n.t('generic.status.createFailed'),
       'DELETE-FAILURE': $i18n.t('generic.status.deleteFailed'),
       'IMPORT-FAILURE': $i18n.t('cluster.status.importFailed'),
+      'UPGRADE-FAILED': $i18n.t('cluster.status.upgradeFailed'),
     };
 
     // 集群列表

@@ -452,7 +452,7 @@
           key="upgradeRuntime"
           :label="$t('cluster.upgrade.runtime')"
           min-width="150">
-          <template #default>--</template>
+          <template #default="{ row }">{{ row.containerRuntime || '--' }}</template>
         </bcs-table-column>
         <!-- 容器数量 -->
         <bcs-table-column
@@ -868,7 +868,7 @@ import useTableSearchSelect, { ISearchSelectData } from '../../../composables/us
 import useTableSetting from '../../../composables/use-table-setting';
 import { useClusterInfo, useClusterList, useTask } from '../cluster/use-cluster';
 import { setNodeUpgradeSelection } from '../cluster-upgrade-api';
-import { matchUpgradeNodes } from '../cluster-upgrade-contract';
+import { isUpgradeTaskRunning, matchUpgradeNodes, upgradeTaskTypes } from '../cluster-upgrade-contract';
 import PodDrain from '../components/pod-drain.vue';
 import TaintContent from '../components/taint.vue';
 import useClusterUpgrade from '../use-cluster-upgrade';
@@ -1378,11 +1378,18 @@ export default defineComponent({
     const nodeUpgradeBlockTip = computed(() => (nodeUpgradeBlock.value
       ? t(`cluster.upgrade.reason.${nodeUpgradeBlock.value}`)
       : ''));
-    const upgradeTask = computed(() => upgrade.tasks.value?.active || upgrade.tasks.value?.node);
-    const upgradeTaskFailed = computed(() => !upgrade.tasks.value?.active && upgradeTask.value?.status === 'FAILED');
+    // 节点版本状态只认节点升级任务，避免控制面升级进行中时节点版本也被标记为升级中
+    const nodeUpgradeTask = computed(() => {
+      const { active, node } = upgrade.tasks.value || {};
+      const task = active?.taskType === upgradeTaskTypes.node ? active : node;
+      return task && isUpgradeTaskRunning(task) ? task : null;
+    });
+    const upgradeTask = computed(() => nodeUpgradeTask.value || upgrade.tasks.value?.node);
+    const upgradeTaskFailed = computed(() => !nodeUpgradeTask.value
+      && upgrade.tasks.value?.node?.status === 'FAILED');
     // 节点版本状态，展示样式与控制面版本保持一致
     const nodeUpgradeStatus = computed(() => {
-      if (upgrade.tasks.value?.active) return 'running';
+      if (nodeUpgradeTask.value) return 'running';
       if (upgradeTaskFailed.value) return 'failed';
       if (!upgrade.versions.value?.nodes) return '';
       return hasNodeUpgrade.value ? 'available' : 'none';
@@ -1412,7 +1419,7 @@ export default defineComponent({
     ));
     const upgradeTaskId = computed(() => {
       if (!upgrade.canManage.value) return '';
-      return upgrade.tasks.value?.active || upgradeTaskFailed.value ? upgradeTask.value?.taskID || '' : '';
+      return nodeUpgradeTask.value || upgradeTaskFailed.value ? upgradeTask.value?.taskID || '' : '';
     });
     const openUpgradeRecords = () => {
       const taskID = upgradeTaskId.value || '';

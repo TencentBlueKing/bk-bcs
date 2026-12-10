@@ -222,7 +222,8 @@ export default defineComponent({
       // 任务已结束（成功或失败）时以任务状态为准：集群列表里的状态可能滞后于任务终态
       const masterTask = tasks.value?.master;
       const settled = !!masterTask && !isUpgradeTaskRunning(masterTask);
-      if (tasks.value?.active) return 'running';
+      // 只认控制面升级任务，避免节点升级进行中时控制面版本也显示升级中
+      if (isUpgradeTaskRunning(masterTask || null)) return 'running';
       // 集群详情与任务数据都未就绪时先不判定，避免用列表里的旧状态闪现上一次的结果
       if (!clusterData.value?.status && !tasks.value) return '';
       if (clusterStatus.value === 'UPGRADING' && !settled) return 'running';
@@ -233,8 +234,8 @@ export default defineComponent({
       if (!versions.value?.master) return '';
       return masterOptions.value.some(option => option.enabled) ? 'available' : 'none';
     });
-    const masterTargetVersion = computed(() => tasks.value?.master?.targetVersion
-      || tasks.value?.active?.targetVersion || '');
+    // 只取控制面任务的目标版本，避免节点升级任务的目标版本串到控制面
+    const masterTargetVersion = computed(() => tasks.value?.master?.targetVersion || '');
     const upgradeStatusText = computed(() => {
       if (upgradeStatus.value === 'available') return t('cluster.upgrade.status.available');
       if (upgradeStatus.value === 'none') return t('cluster.upgrade.status.none');

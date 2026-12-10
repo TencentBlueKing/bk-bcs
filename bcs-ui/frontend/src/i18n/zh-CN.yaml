@@ -763,6 +763,8 @@ cluster:
     unknown: 未知集群状态
     importFailed: 导入失败
     connectFailed: 连接失败
+    upgrading: 升级中
+    upgradeFailed: 升级失败
   validate:
     exitNodes: 集群下存在节点，无法删除
     maxNumberOfDeletion: 单次删除最大数量为100

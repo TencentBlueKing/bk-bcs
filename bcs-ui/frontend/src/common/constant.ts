@@ -264,6 +264,8 @@ export const CLUSTER_MAP = {
   'CREATE-FAILURE': $i18n.t('generic.status.createFailed'),
   'DELETE-FAILURE': $i18n.t('generic.status.deleteFailed'),
   'IMPORT-FAILURE': $i18n.t('cluster.status.importFailed'),
+  UPGRADING: $i18n.t('cluster.status.upgrading'),
+  'UPGRADE-FAILED': $i18n.t('cluster.status.upgradeFailed'),
   RUNNING: $i18n.t('generic.status.ready'),
 };
 
