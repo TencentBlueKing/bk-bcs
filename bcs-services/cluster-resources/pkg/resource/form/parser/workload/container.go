@@ -210,18 +210,42 @@ func parseContainerLifeCycle(raw map[string]interface{}, lifeCycle *model.Contai
 }
 
 func parseLifeCycleHandler(raw map[string]interface{}, handler *model.LifeCycleHandler) {
-	handler.Enabled = true
+	// 说明：Enabled 只在识别出具体 handler 类型时置为 true，
+	// 未知类型保持未启用，避免静默改写用户配置
 	if httpGet, ok := raw["httpGet"].(map[string]interface{}); ok {
+		handler.Enabled = true
 		handler.Type = resCsts.HookTypeHTTPGet
 		handler.Path = mapx.GetStr(httpGet, "path")
 		handler.Port = mapx.GetIntStr(httpGet, "port")
+		handler.Host = mapx.GetStr(httpGet, "host")
+		handler.Scheme = mapx.GetStr(httpGet, "scheme")
+		for _, h := range mapx.GetList(httpGet, "httpHeaders") {
+			header, ok := h.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			handler.HTTPHeaders = append(handler.HTTPHeaders, model.HTTPHeader{
+				Name:  mapx.GetStr(header, "name"),
+				Value: mapx.GetStr(header, "value"),
+			})
+		}
 	} else if exec, ok := raw["exec"].(map[string]interface{}); ok {
+		handler.Enabled = true
 		handler.Type = resCsts.HookTypeExec
 		for _, command := range mapx.GetList(exec, "command") {
 			if commandStr, ok := command.(string); ok {
 				handler.Command = append(handler.Command, commandStr)
 			}
 		}
+	} else if sleep, ok := raw["sleep"].(map[string]interface{}); ok {
+		handler.Enabled = true
+		handler.Type = resCsts.HookTypeSleep
+		handler.Seconds = mapx.GetInt64(sleep, "seconds")
+	} else if tcpSocket, ok := raw["tcpSocket"].(map[string]interface{}); ok {
+		handler.Enabled = true
+		handler.Type = resCsts.HookTypeTCPSocket
+		handler.Port = mapx.GetIntStr(tcpSocket, "port")
+		handler.Host = mapx.GetStr(tcpSocket, "host")
 	}
 }
 
@@ -231,6 +255,10 @@ func setDefaultLifeCycleHandler(handler *model.LifeCycleHandler) {
 	handler.Type = resCsts.HookTypeHTTPGet
 	handler.Path = ""
 	handler.Port = "80"
+	handler.Host = ""
+	handler.Scheme = "HTTP"
+	handler.HTTPHeaders = nil
+	handler.Seconds = 5
 	handler.Command = nil
 }
 

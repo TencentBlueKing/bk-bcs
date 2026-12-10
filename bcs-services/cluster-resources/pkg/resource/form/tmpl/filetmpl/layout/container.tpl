@@ -84,12 +84,18 @@
 {{- define "container.lifecycle" }}
 - - group:
       - - group:
+            - [ "enabled", "type" ]
+            - [ "port", "host", "scheme" ]
             # 请求路径（path）占两列宽度
-            - [ "enabled", "type", "port", "path", "path" ]
+            - [ "path", "path", "seconds" ]
+            - [ "httpHeaders" ]
             - [ "command" ]
           prop: postStart
       - - group:
-            - [ "enabled", "type", "port", "path", "path" ]
+            - [ "enabled", "type" ]
+            - [ "port", "host", "scheme" ]
+            - [ "path", "path", "seconds" ]
+            - [ "httpHeaders" ]
             - [ "command" ]
           prop: preStop
     prop: lifecycle

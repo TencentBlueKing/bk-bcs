@@ -151,8 +151,12 @@ var exceptedContainerGroup = model.ContainerGroup{
 				},
 			},
 			LifeCycle: model.ContainerLifeCycle{
-				PostStart: model.LifeCycleHandler{Enabled: false, Type: resCsts.HookTypeHTTPGet, Port: "80"},
-				PreStop:   model.LifeCycleHandler{Enabled: false, Type: resCsts.HookTypeHTTPGet, Port: "80"},
+				PostStart: model.LifeCycleHandler{
+					Enabled: false, Type: resCsts.HookTypeHTTPGet, Port: "80", Scheme: "HTTP", Seconds: 5,
+				},
+				PreStop: model.LifeCycleHandler{
+					Enabled: false, Type: resCsts.HookTypeHTTPGet, Port: "80", Scheme: "HTTP", Seconds: 5,
+				},
 			},
 		},
 	},

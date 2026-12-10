@@ -83,11 +83,21 @@ type ContainerLifeCycle struct {
 // LifeCycleHandler 生命周期钩子执行器
 // 参考 https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/
 type LifeCycleHandler struct {
-	Enabled bool     `structs:"enabled"` // 是否启用
-	Type    string   `structs:"type"`    // exec / httpGet
-	Path    string   `structs:"path"`
-	Port    string   `structs:"port"` // 端口号（1-65535）或符合 DNS_LABEL 规范的端口名称
-	Command []string `structs:"command"`
+	Enabled     bool         `structs:"enabled"` // 是否启用
+	Type        string       `structs:"type"`    // exec / httpGet / sleep / tcpSocket
+	Path        string       `structs:"path"`
+	Port        string       `structs:"port"` // 端口号（1-65535）或符合 DNS_LABEL 规范的端口名称
+	Host        string       `structs:"host"`
+	Scheme      string       `structs:"scheme"`
+	HTTPHeaders []HTTPHeader `structs:"httpHeaders"`
+	Seconds     int64        `structs:"seconds"`
+	Command     []string     `structs:"command"`
+}
+
+// HTTPHeader httpGet 请求头
+type HTTPHeader struct {
+	Name  string `structs:"name"`
+	Value string `structs:"value"`
 }
 
 // Probe 探针

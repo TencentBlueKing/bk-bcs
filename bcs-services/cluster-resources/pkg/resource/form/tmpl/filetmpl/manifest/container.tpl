@@ -214,13 +214,32 @@ lifecycle:
 {{- if eq .type "httpGet" }}
 httpGet:
   {{- if .path }}
-  path: {{ .path }}
+  path: {{ .path | quote }}
   {{- end }}
   port: {{ .port }}
+  {{- if .host }}
+  host: {{ .host }}
+  {{- end }}
+  {{- if .scheme }}
+  scheme: {{ .scheme }}
+  {{- end }}
+  {{- if .httpHeaders }}
+  httpHeaders:
+    {{- toYaml .httpHeaders | nindent 4 }}
+  {{- end }}
 {{- else if eq .type "exec" }}
 exec:
   command:
     {{- toYaml (default list .command) | nindent 4 }}
+{{- else if eq .type "sleep" }}
+sleep:
+  seconds: {{ .seconds }}
+{{- else if eq .type "tcpSocket" }}
+tcpSocket:
+  {{- if .host }}
+  host: {{ .host }}
+  {{- end }}
+  port: {{ .port }}
 {{- end }}
 {{- end }}
 
