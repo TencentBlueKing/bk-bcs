@@ -22,8 +22,10 @@ import (
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	"github.com/Tencent/bk-bcs/bcs-common/pkg/audit"
+	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
 	"github.com/gorilla/mux"
 
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-helm-manager/internal/auth"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-helm-manager/internal/component"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-helm-manager/internal/utils/contextx"
 )
@@ -112,7 +114,7 @@ func addAudit(ctx context.Context, req *http.Request, baseResponse BaseResponse,
 	res, act := fn(req)
 
 	auditCtx := audit.RecorderContext{
-		Username:  "auth.GetUserFromCtx(ctx)",
+		Username:  auth.GetUserFromCtx(ctx),
 		SourceIP:  contextx.GetSourceIPFromCtx(ctx),
 		UserAgent: contextx.GetUserAgentFromCtx(ctx),
 		RequestID: contextx.GetRequestIDFromCtx(ctx),
@@ -124,7 +126,7 @@ func addAudit(ctx context.Context, req *http.Request, baseResponse BaseResponse,
 		ResourceType: res.ResourceType,
 		ResourceID:   res.ResourceID,
 		ResourceName: res.ResourceName,
-		ResourceData: res.ResourceData,
+		ResourceData: middleauth.MergeAuditExtra(res.ResourceData, *auth.GetAuthUserFromCtx(ctx)),
 	}
 	action := audit.Action{
 		ActionID:     act.ActionID,

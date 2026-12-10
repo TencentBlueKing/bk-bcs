@@ -15,6 +15,8 @@ package models
 import (
 	"strings"
 	"time"
+
+	"github.com/Tencent/bk-bcs/bcs-common/pkg/auth/jwt"
 )
 
 // BcsUser user table
@@ -29,6 +31,7 @@ type BcsUser struct {
 	UpdatedAt time.Time  `json:"updated_at" gorm:"type:timestamp null;default:null"` // user-token刷新时间
 	ExpiresAt time.Time  `json:"expires_at" gorm:"type:timestamp null;default:null"` // user-token过期时间
 	DeletedAt *time.Time `json:"deleted_at" gorm:"type:timestamp null;default:null"` // user-token删除时间
+	SubType   string     `json:"-" gorm:"-"`                                         // jwt sub_type，不落库
 }
 
 const (
@@ -50,6 +53,11 @@ func (t *BcsUser) HasExpired() bool {
 // IsClient check if this user is client
 func (t *BcsUser) IsClient() bool {
 	return t.UserType != PlainUser
+}
+
+// IsSystem check if this user is a bk-bcs gateway system caller
+func (t *BcsUser) IsSystem() bool {
+	return t.SubType == jwt.System.String()
 }
 
 // IsAdmin check if this user is admin

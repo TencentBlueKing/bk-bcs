@@ -15,8 +15,6 @@ package middleware
 import (
 	"context"
 	"errors"
-	"strings"
-	"time"
 
 	"github.com/Tencent/bk-bcs/bcs-common/pkg/auth/jwt"
 	"go-micro.dev/v4/metadata"
@@ -28,7 +26,9 @@ type GoMicroAuth struct {
 	skipHandler   func(ctx context.Context, req server.Request) bool
 	exemptClient  func(ctx context.Context, req server.Request, client string) bool
 	checkUserPerm func(ctx context.Context, req server.Request, user AuthUser) (bool, error)
-	jwtClient     *jwt.JWTClient
+	// checkSystemPerm optional check for system callers, which skip whitelist and iam
+	checkSystemPerm func(ctx context.Context, req server.Request, user AuthUser) (bool, error)
+	jwtClient       *jwt.JWTClient
 }
 
 // NewGoMicroAuth creates a new go-micro authentication middleware
@@ -58,6 +58,13 @@ func (g *GoMicroAuth) SetCheckUserPerm(checkUserPerm func(ctx context.Context,
 	return g
 }
 
+// SetCheckSystemPerm set check function for system callers, system callers are allowed if not set
+func (g *GoMicroAuth) SetCheckSystemPerm(checkSystemPerm func(ctx context.Context,
+	req server.Request, user AuthUser) (bool, error)) *GoMicroAuth {
+	g.checkSystemPerm = checkSystemPerm
+	return g
+}
+
 // AuthenticationFunc is the authentication function for go-micro
 func (g *GoMicroAuth) AuthenticationFunc(fn server.HandlerFunc) server.HandlerFunc {
 	return func(ctx context.Context, req server.Request, rsp interface{}) (err error) {
@@ -74,33 +81,21 @@ func (g *GoMicroAuth) AuthenticationFunc(fn server.HandlerFunc) server.HandlerFu
 		}
 
 		// parse jwt token from header
+		var claims *jwt.UserClaimsInfo
 		jwtToken, ok := md.Get(AuthorizationHeaderKey)
 		if ok {
-			u, err := g.parseJwtToken(jwtToken)
+			claims, err = parseJwtToken(jwtToken, g.jwtClient.JWTDecode)
 			if err != nil {
 				return err
 			}
-			// !NOTO: bk-apigw would set SubType to "user" even if use client's app code and secret
-			if u.SubType == jwt.User.String() {
-				authUser.Username = u.UserName
-			}
-			if u.SubType == jwt.Client.String() {
-				authUser.ClientName = u.ClientID
-			}
-			if len(u.BKAppCode) != 0 {
-				authUser.ClientName = u.BKAppCode
-			}
-			if len(u.TenantId) != 0 {
-				authUser.TenantId = u.TenantId
-			}
 		}
 
-		// If and only if client name from jwt token is not empty, we will check username in header
-		if authUser.ClientName != "" {
-			username, ok := md.Get(CustomUsernameHeaderKey)
-			if ok && username != "" {
-				authUser.Username = username
-			}
+		authUser, err = ResolveAuthUser(authUser, claims, func(key string) string {
+			v, _ := md.Get(key)
+			return v
+		})
+		if err != nil {
+			return err
 		}
 
 		// set auth user to context
@@ -121,42 +116,23 @@ func (g *GoMicroAuth) AuthorizationFunc(fn server.HandlerFunc) server.HandlerFun
 			return err
 		}
 
-		if authUser.IsInner() {
-			return fn(ctx, req, rsp)
+		if err = Authorize(authUser, g.authorizeOptions(ctx, req)); err != nil {
+			return err
 		}
-
-		if g.exemptClient != nil && g.exemptClient(ctx, req, authUser.ClientName) {
-			return fn(ctx, req, rsp)
-		}
-
-		if g.checkUserPerm == nil {
-			return errors.New("check user permission function is not set")
-		}
-
-		if len(authUser.GetUsername()) == 0 {
-			return errors.New("username & clientName is empty")
-		}
-
-		if allow, errLocal := g.checkUserPerm(ctx, req, authUser); errLocal != nil {
-			return errLocal
-		} else if !allow {
-			return errors.New("user not authorized")
-		}
-
 		return fn(ctx, req, rsp)
 	}
 }
 
-func (g *GoMicroAuth) parseJwtToken(jwtToken string) (*jwt.UserClaimsInfo, error) {
-	if len(jwtToken) == 0 || !strings.HasPrefix(jwtToken, "Bearer ") {
-		return nil, errors.New("authorization token error")
+func (g *GoMicroAuth) authorizeOptions(ctx context.Context, req server.Request) AuthorizeOptions {
+	opts := AuthorizeOptions{}
+	if g.exemptClient != nil {
+		opts.ExemptClient = func(client string) bool { return g.exemptClient(ctx, req, client) }
 	}
-	claims, err := g.jwtClient.JWTDecode(jwtToken[7:])
-	if err != nil {
-		return nil, err
+	if g.checkSystemPerm != nil {
+		opts.CheckSystemPerm = func(user AuthUser) (bool, error) { return g.checkSystemPerm(ctx, req, user) }
 	}
-	if claims.ExpiresAt < time.Now().Unix() {
-		return nil, errors.New("authorization token expired")
+	if g.checkUserPerm != nil {
+		opts.CheckUserPerm = func(user AuthUser) (bool, error) { return g.checkUserPerm(ctx, req, user) }
 	}
-	return claims, nil
+	return opts
 }

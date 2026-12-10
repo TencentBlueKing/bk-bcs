@@ -16,19 +16,15 @@ package httpx
 import (
 	"bytes"
 	"context"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/ioutil"
 	"net/http"
-	"strings"
-	"time"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
-	"github.com/Tencent/bk-bcs/bcs-common/pkg/auth/jwt"
-	bcsJwt "github.com/Tencent/bk-bcs/bcs-common/pkg/auth/jwt"
 	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
-	jwtGo "github.com/golang-jwt/jwt/v4"
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
 
@@ -57,51 +53,19 @@ func LoggingMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// 应用态只开放给受信任的 app_code，不校验权限中心
+var httpAuth = middleauth.NewHTTPAuth(middleauth.NewRSAJWTDecoder(func() *rsa.PublicKey {
+	return config.G.Auth.JWTPubKeyObj
+})).
+	EnableClientHeader().
+	EnableSkipHandler(func(*http.Request) bool { return config.G.Auth.Disabled }).
+	SetCheckUserPerm(checkProjectView).
+	SetAuthenticationErrorHandler(ResponseAuthError).
+	SetAuthorizationErrorHandler(ResponseAuthError)
+
 // AuthenticationMiddleware authentication
 func AuthenticationMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authUser := middleauth.AuthUser{}
-		// parse client token from header
-		clientName := r.Header.Get(middleauth.InnerClientHeaderKey)
-		if clientName != "" {
-			authUser.ClientName = clientName
-		}
-
-		// parse user token from header
-		jwtToken := r.Header.Get(middleauth.AuthorizationHeaderKey)
-		if jwtToken != "" {
-			u, err := parseJwtToken(jwtToken)
-			if err != nil {
-				ResponseAuthError(w, r, err)
-				return
-			}
-			// !NOTO: bk-apigw would set SubType to "user" even if use client's app code and secret
-			if u.SubType == jwt.User.String() {
-				authUser.Username = u.UserName
-			}
-			if u.SubType == jwt.Client.String() {
-				authUser.ClientName = u.ClientID
-			}
-			if len(u.BKAppCode) != 0 {
-				authUser.ClientName = u.BKAppCode
-			}
-			authUser.TenantId = u.TenantId
-		}
-
-		// If and only if client name from jwt token is not empty, we will check username in header
-		if authUser.ClientName != "" {
-			username := r.Header.Get(middleauth.CustomUsernameHeaderKey)
-			if username != "" {
-				authUser.Username = username
-			}
-		}
-
-		// set auth user to context
-		ctx := context.WithValue(r.Context(), middleauth.AuthUserKey, authUser)
-		r = r.WithContext(ctx)
-
-		next.ServeHTTP(w, r)
-	})
+	return httpAuth.AuthenticationMiddleware(next)
 }
 
 // ParseProjectIDMiddleware parse projectID
@@ -190,84 +154,24 @@ func ParseClusterIDMiddleware(next http.Handler, checkValidate bool) http.Handle
 
 // AuthorizationMiddleware authorization
 func AuthorizationMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// skip handler
-		if config.G.Auth.Disabled {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		authUser, err := middleauth.GetUserFromContext(r.Context())
-		if err != nil {
-			ResponseAuthError(w, r, err)
-			return
-		}
-
-		if authUser.IsInner() {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		projectID := contextx.GetProjectIDFromCtx(r.Context())
-
-		// 权限控制为项目查看
-		permCtx := &projectAuth.PermCtx{
-			Username:  authUser.Username,
-			TenantID:  authUser.TenantId,
-			ProjectID: projectID,
-		}
-		if allow, err := iam.NewProjectPerm().CanView(permCtx); err != nil {
-			ResponseAuthError(w, r, err)
-			return
-		} else if !allow {
-			ResponseAuthError(w, r, errors.New(i18n.GetMsg(r.Context(), "无项目查看权限")))
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
+	return httpAuth.AuthorizationMiddleware(next)
 }
 
-func parseJwtToken(jwtToken string) (*jwt.UserClaimsInfo, error) {
-	if len(jwtToken) == 0 || !strings.HasPrefix(jwtToken, "Bearer ") {
-		return nil, errors.New("authorization token error")
+// checkProjectView 权限控制为项目查看
+func checkProjectView(r *http.Request, user middleauth.AuthUser) (bool, error) {
+	permCtx := &projectAuth.PermCtx{
+		Username:  user.Username,
+		TenantID:  user.TenantId,
+		ProjectID: contextx.GetProjectIDFromCtx(r.Context()),
 	}
-	claims, err := jwtDecode(jwtToken[7:])
+	allow, err := iam.NewProjectPerm().CanView(permCtx)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	if claims.ExpiresAt < time.Now().Unix() {
-		return nil, errors.New("authorization token expired")
+	if !allow {
+		return false, errors.New(i18n.GetMsg(r.Context(), "无项目查看权限"))
 	}
-	return claims, nil
-}
-
-// jwtDecode 解析 jwt
-func jwtDecode(jwtToken string) (*bcsJwt.UserClaimsInfo, error) {
-	if config.G.Auth.JWTPubKeyObj == nil {
-		return nil, errors.New("jwt public key uninitialized")
-	}
-
-	token, err := jwtGo.ParseWithClaims(
-		jwtToken,
-		&bcsJwt.UserClaimsInfo{},
-		func(token *jwtGo.Token) (interface{}, error) {
-			return config.G.Auth.JWTPubKeyObj, nil
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	if !token.Valid {
-		return nil, errors.New("jwt token invalid")
-	}
-
-	claims, ok := token.Claims.(*bcsJwt.UserClaimsInfo)
-	if !ok {
-		return nil, errors.New("jwt token's issuer isn't bcs")
-	}
-	return claims, nil
+	return true, nil
 }
 
 // getRequestID 获取 request id

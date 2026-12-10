@@ -5,7 +5,7 @@ go 1.25.0
 replace (
 	github.com/Tencent/bk-bcs/bcs-common => ../../bcs-common
 	github.com/Tencent/bk-bcs/bcs-common/common/kms => ../../bcs-common/common/kms
-	github.com/Tencent/bk-bcs/bcs-services/pkg => github.com/Tencent/bk-bcs/bcs-services/pkg v0.0.0-20260703073010-610df57086a6
+	github.com/Tencent/bk-bcs/bcs-services/pkg => ../pkg
 	github.com/chai2010/gettext-go => github.com/chai2010/gettext-go v0.0.0-20160711120539-c6fed771bfd5
 	k8s.io/api => k8s.io/api v0.23.1
 	k8s.io/apiextensions-apiserver => k8s.io/apiextensions-apiserver v0.23.1

@@ -13,12 +13,15 @@
 package route
 
 import (
+	"crypto/rsa"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
+	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v4"
+	"github.com/go-redis/redis/v8"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
 
@@ -33,6 +36,9 @@ import (
 var (
 	// UnauthorizedError xxx
 	UnauthorizedError = errors.New("用户未登入") // nolint
+
+	// errSessionInvalid websocket session 不存在或已过期, 客户端需要重新获取 session
+	errSessionInvalid = errors.New("session invalid")
 )
 
 // RequestIdGenerator xxx
@@ -48,60 +54,116 @@ func RequestIdGenerator(r *http.Request) string {
 
 // AuthContext :
 type AuthContext struct {
-	RequestId   string            `json:"request_id"`
-	StartTime   time.Time         `json:"start_time"`
-	Operator    string            `json:"operator"`
-	Username    string            `json:"username"`
-	ProjectId   string            `json:"project_id"`
-	ProjectCode string            `json:"project_code"`
-	ClusterId   string            `json:"cluster_id"`
-	TenantId    string            `json:"tenant_id"`
-	BindEnv     *EnvToken         `json:"bind_env"`
-	BindBCS     *UserClaimsInfo   `json:"bind_bcs"`
-	BindCluster *bcs.Cluster      `json:"bind_cluster"`
-	BindProject *bcs.Project      `json:"bind_project"`
-	BindSession *types.PodContext `json:"bind_session"`
+	RequestId   string               `json:"request_id"`
+	StartTime   time.Time            `json:"start_time"`
+	Operator    string               `json:"operator"`
+	Username    string               `json:"username"`
+	ProjectId   string               `json:"project_id"`
+	ProjectCode string               `json:"project_code"`
+	ClusterId   string               `json:"cluster_id"`
+	TenantId    string               `json:"tenant_id"`
+	BindEnv     *EnvToken            `json:"bind_env"`
+	BindBCS     *middleauth.AuthUser `json:"bind_bcs"`
+	BindCluster *bcs.Cluster         `json:"bind_cluster"`
+	BindProject *bcs.Project         `json:"bind_project"`
+	BindSession *types.PodContext    `json:"bind_session"`
 }
 
-// BKAppCode 返回验证的 AppCode, 兼容bcs网关和蓝鲸网关
+// BKAppCode 返回 BCS 网关 JWT 认证的应用
 func (c *AuthContext) BKAppCode() string {
-	// BCS网关
-	if c.BindBCS != nil && c.BindBCS.BKAppCode != "" {
-		return c.BindBCS.BKAppCode
+	if c.BindBCS != nil {
+		return c.BindBCS.ClientName
 	}
-
 	return ""
+}
+
+// initAuthContext 初始化请求的鉴权上下文, 并注入 request id 与泳道信息
+func initAuthContext(c *gin.Context) *AuthContext {
+	authCtx := &AuthContext{
+		RequestId: RequestIdGenerator(c.Request),
+		StartTime: time.Now(),
+	}
+	c.Set("auth_context", authCtx)
+
+	// 新增泳道特性
+	ctx := types.WithLaneIdCtx(c.Request.Context(), c.Request.Header)
+	c.Request = c.Request.WithContext(components.WithRequestIDValue(ctx, authCtx.RequestId))
+
+	return authCtx
+}
+
+// abortUnauthorized 返回 401
+func abortUnauthorized(c *gin.Context, authCtx *AuthContext) {
+	// 统一翻译格式解决冲突问题
+	err := UnauthorizedError
+	c.AbortWithStatusJSON(http.StatusUnauthorized, types.APIResponse{
+		Code:      types.ApiErrorCode,
+		Message:   i18n.T(c, "%s", err),
+		RequestID: authCtx.RequestId,
+	})
+}
+
+// IsSystem 是否 bk-bcs 网关应用态请求
+func (c *AuthContext) IsSystem() bool {
+	return c.BindBCS != nil && c.BindBCS.IsSystem()
+}
+
+// IsBKBCSUser 是否 bk-bcs 网关用户态请求
+func (c *AuthContext) IsBKBCSUser() bool {
+	return c.BindBCS != nil && c.BindBCS.FromBKBCSGateway() && !c.BindBCS.IsSystem()
+}
+
+// FromBKBCSGateway 是否 bk-bcs 网关请求
+func (c *AuthContext) FromBKBCSGateway() bool {
+	return c.IsSystem() || c.IsBKBCSUser()
+}
+
+// authUser 鉴权用户, 非 BCS JWT 认证时只有用户名
+func (c *AuthContext) authUser() middleauth.AuthUser {
+	if c.BindBCS != nil {
+		return *c.BindBCS
+	}
+	return middleauth.AuthUser{Username: c.Username}
 }
 
 // WebAuthRequired Web类型, 不需要鉴权
 func WebAuthRequired() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		authCtx := &AuthContext{
-			RequestId: RequestIdGenerator(c.Request),
-			StartTime: time.Now(),
-		}
-		c.Set("auth_context", authCtx)
-
-		// 新增泳道特性
-		ctx := types.WithLaneIdCtx(c.Request.Context(), c.Request.Header)
-		c.Request = c.Request.WithContext(components.WithRequestIDValue(ctx, authCtx.RequestId))
-
+		initAuthContext(c)
 		c.Next()
+	}
+}
+
+// WebSocketSessionRequired 仅凭路径中 websocket 作用域的 session 鉴权, 不依赖用户登入态
+func WebSocketSessionRequired() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		authCtx := initAuthContext(c)
+
+		err := initContextWithWebSocketSession(c, authCtx)
+		switch {
+		case err == nil:
+			c.Next()
+		case errors.Is(err, errSessionInvalid):
+			c.AbortWithStatusJSON(http.StatusUnauthorized, types.APIResponse{
+				Code:      types.ApiErrorCode,
+				Message:   i18n.T(c, "session_id不合法或已经过期"),
+				RequestID: authCtx.RequestId,
+			})
+		default:
+			blog.Errorf("get websocket session failed, request_id=%s, err=%s", authCtx.RequestId, err.Error())
+			c.AbortWithStatusJSON(http.StatusInternalServerError, types.APIResponse{
+				Code:      types.ApiErrorCode,
+				Message:   i18n.T(c, "获取pod信息失败"),
+				RequestID: authCtx.RequestId,
+			})
+		}
 	}
 }
 
 // APIAuthRequired API类型, 兼容多种鉴权模式
 func APIAuthRequired() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		authCtx := &AuthContext{
-			RequestId: RequestIdGenerator(c.Request),
-			StartTime: time.Now(),
-		}
-		c.Set("auth_context", authCtx)
-
-		// 新增泳道特性
-		ctx := types.WithLaneIdCtx(c.Request.Context(), c.Request.Header)
-		c.Request = c.Request.WithContext(components.WithRequestIDValue(ctx, authCtx.RequestId))
+		authCtx := initAuthContext(c)
 
 		if c.Request.Method == http.MethodOptions {
 			c.Next()
@@ -118,13 +180,7 @@ func APIAuthRequired() gin.HandlerFunc {
 		case initContextWithPortalSession(c, authCtx):
 		case initContextWithBCSJwt(c, authCtx):
 		default:
-			// 统一翻译格式解决冲突问题
-			err := UnauthorizedError
-			c.AbortWithStatusJSON(http.StatusUnauthorized, types.APIResponse{
-				Code:      types.ApiErrorCode,
-				Message:   i18n.T(c, "%s", err),
-				RequestID: authCtx.RequestId,
-			})
+			abortUnauthorized(c, authCtx)
 			return
 		}
 
@@ -137,59 +193,22 @@ type EnvToken struct {
 	Username string
 }
 
-// BCSJWTDecode BCS 网关 JWT 解码
-func BCSJWTDecode(jwtToken string) (*UserClaimsInfo, error) {
-	if config.G.BCS.JWTPubKeyObj == nil {
-		return nil, errors.New("jwt public key not set")
-	}
+var bcsAuth = middleauth.NewHTTPAuth(middleauth.NewRSAJWTDecoder(func() *rsa.PublicKey {
+	return config.G.BCS.JWTPubKeyObj
+})).RequireToken()
 
-	token, err := jwt.ParseWithClaims(jwtToken, &UserClaimsInfo{}, func(token *jwt.Token) (interface{}, error) {
-		return config.G.BCS.JWTPubKeyObj, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	if !token.Valid {
-		return nil, errors.New("jwt token not valid")
-	}
-
-	claims, ok := token.Claims.(*UserClaimsInfo)
-	if !ok {
-		return nil, errors.New("jwt token not bcs issuer")
-
-	}
-	return claims, nil
-}
-
-// UserClaimsInfo custom jwt claims
-type UserClaimsInfo struct {
-	SubType      string `json:"sub_type"`
-	UserName     string `json:"username"`
-	BKAppCode    string `json:"bk_app_code"`
-	ClientID     string `json:"client_id"`
-	TenantId     string `json:"tenant_id"`
-	ClientSecret string `json:"client_secret"`
-	// https://tools.ietf.org/html/rfc7519#section-4.1
-	// aud: 接收jwt一方; exp: jwt过期时间; jti: jwt唯一身份认证; IssuedAt: 签发时间; Issuer: jwt签发者
-	*jwt.StandardClaims
-}
-
-// initContextWithBCSJwt BCS APISix JWT 鉴权
+// initContextWithBCSJwt BCS 网关 JWT 认证, 应用态没有用户名
 func initContextWithBCSJwt(c *gin.Context, authCtx *AuthContext) bool {
-	tokenString := c.GetHeader("Authorization")
-	if len(tokenString) == 0 || !strings.HasPrefix(tokenString, "Bearer ") {
-		return false
-	}
-	tokenString = tokenString[7:]
-
-	claims, err := BCSJWTDecode(tokenString)
+	user, err := bcsAuth.Authenticate(c.Request)
 	if err != nil {
+		if !errors.Is(err, middleauth.ErrTokenNotFound) {
+			blog.Warnf("bcs jwt not valid, request_id: %s, err: %s", authCtx.RequestId, err)
+		}
 		return false
 	}
 
-	authCtx.BindBCS = claims
-	authCtx.Username = claims.UserName
+	authCtx.BindBCS = &user
+	authCtx.Username = user.Username
 	return true
 }
 
@@ -208,6 +227,30 @@ func initContextWithPortalSession(c *gin.Context, authCtx *AuthContext) bool {
 	authCtx.BindSession = podCtx
 
 	return true
+}
+
+func initContextWithWebSocketSession(c *gin.Context, authCtx *AuthContext) error {
+	sessionId := c.Param("sessionId")
+	if sessionId == "" {
+		return errSessionInvalid
+	}
+
+	podCtx, err := sessions.NewStore().WebSocketScope().Get(c.Request.Context(), sessionId)
+	if errors.Is(err, redis.Nil) || errors.Is(err, sessions.ErrSessionExpired) {
+		return errSessionInvalid
+	}
+	if err != nil {
+		return errors.Wrap(err, "get websocket session")
+	}
+	podCtx.SessionId = sessionId
+
+	authCtx.BindSession = podCtx
+	authCtx.Username = podCtx.Username
+	authCtx.ProjectId = podCtx.ProjectId
+	authCtx.ProjectCode = podCtx.ProjectCode
+	authCtx.ClusterId = podCtx.ClusterId
+
+	return nil
 }
 
 // MustGetAuthContext 查询鉴权信息

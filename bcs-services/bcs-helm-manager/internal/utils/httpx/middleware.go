@@ -20,7 +20,6 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	"github.com/Tencent/bk-bcs/bcs-common/pkg/auth/jwt"
@@ -47,60 +46,34 @@ func LoggingMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// http 链路的 X-Bcs-Client 作为白名单 client 名称，而非内部调用方
+var httpAuth = middleauth.NewHTTPAuth(func(token string) (*jwt.UserClaimsInfo, error) {
+	return auth.GetJWTClient().JWTDecode(token)
+}).
+	EnableClientHeader().
+	EnableSkipHandler(func(*http.Request) bool { return !options.GlobalOptions.JWT.Enable }).
+	EnableSkipClient(func(r *http.Request, client string) bool { return skipClient(client, credentialScope(r)) }).
+	SetCheckUserPerm(checkUserPerm).
+	SetAuthenticationErrorHandler(ResponseAuthError).
+	SetAuthorizationErrorHandler(responseAuthorizationError)
+
 // AuthenticationMiddleware authentication
 func AuthenticationMiddleware(next http.Handler) http.Handler {
+	return httpAuth.AuthenticationMiddleware(tenantIDMiddleware(next))
+}
+
+// tenantIDMiddleware 租户优先取请求头，其次 JWT，供后续 IAM 按租户选客户端
+func tenantIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		authUser := middleauth.AuthUser{}
-		// parse client token from header
-		clientName := r.Header.Get(middleauth.InnerClientHeaderKey)
-		if clientName != "" {
-			authUser.ClientName = clientName
-		}
-
-		// parse user token from header
-		jwtToken := r.Header.Get(middleauth.AuthorizationHeaderKey)
-		if jwtToken != "" {
-			u, err := parseJwtToken(jwtToken)
-			if err != nil {
-				ResponseAuthError(w, r, err)
-				return
-			}
-			// !NOTO: bk-apigw would set SubType to "user" even if use client's app code and secret
-			if u.SubType == jwt.User.String() {
-				authUser.Username = u.UserName
-			}
-			if u.SubType == jwt.Client.String() {
-				authUser.ClientName = u.ClientID
-			}
-			if len(u.BKAppCode) != 0 {
-				authUser.ClientName = u.BKAppCode
-			}
-			if len(u.TenantId) != 0 {
-				authUser.TenantId = u.TenantId
-			}
-		}
-
-		// If and only if client name from jwt token is not empty, we will check username in header
-		if authUser.ClientName != "" {
-			username := r.Header.Get(middleauth.CustomUsernameHeaderKey)
-			if username != "" {
-				authUser.Username = username
-			}
-		}
-
-		// set auth user to context。租户优先取请求头，其次 JWT，供后续 IAM 按租户选客户端。
 		tenantID := r.Header.Get(contextx.TenantIDHeaderKey)
 		if tenantID == "" {
+			authUser, _ := middleauth.GetUserFromContext(r.Context())
 			tenantID = authUser.TenantId
 		}
 		if tenantID == "" {
 			tenantID = contextx.DefaultTenantId
 		}
-		ctx := context.WithValue(r.Context(), middleauth.AuthUserKey, authUser)
-		ctx = context.WithValue(ctx, contextx.TenantIDContextKey, tenantID)
-		r = r.WithContext(ctx)
-
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), contextx.TenantIDContextKey, tenantID)))
 	})
 }
 
@@ -133,69 +106,38 @@ func ParseProjectIDMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// AuthorizationMiddleware authorization
+// AuthorizationMiddleware authorization, 应用态由租户校验约束资源范围，不调用权限中心
 func AuthorizationMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// skip handler
-		if !options.GlobalOptions.JWT.Enable {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		authUser, err := middleauth.GetUserFromContext(r.Context())
-		if err != nil {
-			ResponseAuthError(w, r, err)
-			return
-		}
-
-		if authUser.IsInner() {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		resourceID := options.CredentialScope{}
-		resourceID.ProjectID = contextx.GetProjectIDFromCtx(r.Context())
-		resourceID.ProjectCode = contextx.GetProjectCodeFromCtx(r.Context())
-		tenantID := auth.TenantIDFromCtx(r.Context())
-
-		// client 白名单
-		if skipClient(authUser.ClientName, resourceID) {
-			next.ServeHTTP(w, r)
-			return
-		}
-
-		allow, url, resources, err := auth.CallIAM(authUser.GetUsername(), project.CanViewProjectOperation, resourceID,
-			tenantID)
-		if err != nil {
-			ResponseAuthError(w, r, err)
-			return
-		}
-		if !allow {
-			ResponsePermissionError(w, r, &authutils.PermDeniedError{
-				Perms: authutils.PermData{
-					ApplyURL:   url,
-					ActionList: resources,
-				},
-			})
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
+	return httpAuth.AuthorizationMiddleware(next)
 }
 
-func parseJwtToken(jwtToken string) (*jwt.UserClaimsInfo, error) {
-	if len(jwtToken) == 0 || !strings.HasPrefix(jwtToken, "Bearer ") {
-		return nil, errors.New("authorization token error")
+func credentialScope(r *http.Request) options.CredentialScope {
+	return options.CredentialScope{
+		ProjectID:   contextx.GetProjectIDFromCtx(r.Context()),
+		ProjectCode: contextx.GetProjectCodeFromCtx(r.Context()),
 	}
-	claims, err := auth.GetJWTClient().JWTDecode(jwtToken[7:])
+}
+
+// checkUserPerm 校验项目查看权限
+func checkUserPerm(r *http.Request, user middleauth.AuthUser) (bool, error) {
+	allow, url, resources, err := callIAM(user.GetUsername(), project.CanViewProjectOperation, credentialScope(r),
+		auth.TenantIDFromCtx(r.Context()))
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	if claims.ExpiresAt < time.Now().Unix() {
-		return nil, errors.New("authorization token expired")
+	if !allow {
+		return false, &authutils.PermDeniedError{Perms: authutils.PermData{ApplyURL: url, ActionList: resources}}
 	}
-	return claims, nil
+	return true, nil
+}
+
+func responseAuthorizationError(w http.ResponseWriter, r *http.Request, err error) {
+	var permErr *authutils.PermDeniedError
+	if errors.As(err, &permErr) {
+		ResponsePermissionError(w, r, permErr)
+		return
+	}
+	ResponseAuthError(w, r, err)
 }
 
 // getRequestID 获取 request id
@@ -227,18 +169,10 @@ func skipClient(client string, resourceID options.CredentialScope) bool {
 	return false
 }
 
-// GetResourceTenantId get resource tenant id
-func GetResourceTenantId(ctx context.Context) (string, error) {
-	projectCode := contextx.GetProjectCodeFromCtx(ctx)
-
-	pro, err := projectClient.GetProjectByCode(ctx, projectCode)
-	if err != nil {
-		return "", err
-	}
-
-	// 待租户ID支持后修改
-	return pro.ProjectCode, nil
-}
+var (
+	callIAM         = auth.CallIAM
+	projectTenantID = auth.GetProjectTenantId
+)
 
 // CheckUserResourceTenantMiddleware check user resource tenant
 func CheckUserResourceTenantMiddleware(next http.Handler) http.Handler {
@@ -259,31 +193,30 @@ func CheckUserResourceTenantMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// client 白名单
-		if skipClient(authUser.ClientName, options.CredentialScope{
+		projectCode := contextx.GetProjectCodeFromCtx(r.Context())
+
+		// client 白名单，bk-bcs 网关请求不走白名单
+		if !authUser.FromBKBCSGateway() && skipClient(authUser.ClientName, options.CredentialScope{
 			ProjectID:   contextx.GetProjectIDFromCtx(r.Context()),
-			ProjectCode: contextx.GetProjectCodeFromCtx(r.Context()),
+			ProjectCode: projectCode,
 		}) {
 			next.ServeHTTP(w, r)
 			return
 		}
 
-		// get tenant id
-		headerTenantId := r.Header.Get(contextx.TenantIDHeaderKey)
-		// nolint:ineffassign,staticcheck
-		tenantId := func() string {
-			if headerTenantId != "" {
-				return headerTenantId
-			}
-			return authUser.GetTenantId()
-		}()
+		// 非项目维度资源无法确定资源租户
+		if projectCode == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
 
-		// 暂不校验
-		next.ServeHTTP(w, r)
-		return
-		// get resource tenant id
-		// nolint:govet
-		resourceTenantId, err := GetResourceTenantId(r.Context())
+		// get tenant id
+		tenantId := r.Header.Get(contextx.TenantIDHeaderKey)
+		if tenantId == "" {
+			tenantId = authUser.GetTenantId()
+		}
+
+		resourceTenantId, err := projectTenantID(r.Context(), projectCode)
 		if err != nil {
 			msg := fmt.Errorf("CheckUserResourceTenantAttrFunc GetResourceTenantId failed, err: %s", err.Error())
 			ResponseSystemError(w, r, msg)

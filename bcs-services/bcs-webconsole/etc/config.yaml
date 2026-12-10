@@ -41,6 +41,7 @@ webconsole:
     requests:
       cpu: 200m
       memory: 64Mi
+  file_size_limit_mb: 30
 web:
   host: http://127.0.0.1:8083
   route_prefix: /bcsapi/v4/webconsole

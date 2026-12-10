@@ -27,6 +27,7 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-monitor/pkg/config"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-monitor/pkg/rest/middleware"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-monitor/pkg/rest/tracing"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-monitor/pkg/utils"
 )
@@ -71,8 +72,8 @@ func (t *TenantAuthMiddleware) NewHandler(handlerName string, handler http.Handl
 	handleFunc := t.ins.NewHandler(handlerName, handler)
 
 	return func(w http.ResponseWriter, r *http.Request) {
-		if config.G.Web.QueryAuth {
-			// 仅内部调用
+		// 仅内部调用和 bk-bcs 网关调用
+		if config.G.Web.QueryAuth && !middleware.IsBKBCSGatewayRequest(r) {
 			if r.Header.Get("Authorization") != "Bearer admin" {
 				api.RespondError(w, &api.ApiError{Typ: api.ErrorInternal, Err: errors.New("forbidden")}, nil)
 				return

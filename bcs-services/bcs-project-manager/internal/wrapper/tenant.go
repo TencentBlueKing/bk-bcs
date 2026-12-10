@@ -25,6 +25,8 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-project-manager/internal/config"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-project-manager/internal/logging"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-project-manager/internal/store"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-project-manager/internal/store/project"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-project-manager/internal/store/quota"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-project-manager/internal/util/errorx"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-project-manager/internal/util/tenant"
 )
@@ -72,6 +74,11 @@ func SkipTenantValidation(ctx context.Context, req server.Request, client string
 	return false
 }
 
+// skipTenantByWhiteList tenant white list only works for legacy gateway, bk-bcs gateway callers stay in their tenant
+func skipTenantByWhiteList(ctx context.Context, req server.Request, user middleauth.AuthUser) bool {
+	return !user.FromBKBCSGateway() && SkipTenantValidation(ctx, req, user.GetUsername())
+}
+
 // CheckUserResourceTenantAttrFunc xxx
 func CheckUserResourceTenantAttrFunc(fn server.HandlerFunc) server.HandlerFunc {
 	return func(ctx context.Context, req server.Request, rsp interface{}) (err error) {
@@ -111,7 +118,7 @@ func CheckUserResourceTenantAttrFunc(fn server.HandlerFunc) server.HandlerFunc {
 			return fn(ctx, req, rsp)
 		}
 		// exempt client
-		if SkipTenantValidation(ctx, req, user.GetUsername()) {
+		if skipTenantByWhiteList(ctx, req, user) {
 			logging.Info("CheckUserResourceTenantAttrFunc skip tenant[%s] validate", user.GetUsername())
 			return fn(ctx, req, rsp)
 		}
@@ -141,31 +148,68 @@ func getResourceTenantId(ctx context.Context, req server.Request) (string, error
 	if err != nil {
 		return "", err
 	}
-	r := &resourceID{}
+	r := &tenantResource{}
 	if lerr := json.Unmarshal(b, r); lerr != nil {
 		return "", lerr
 	}
 
-	// 选择第一个非空值作为查询参数
-	queryParam := r.ProjectIDOrCode
-	if queryParam == "" {
-		queryParam = r.ProjectCode
-	}
-	if queryParam == "" {
-		queryParam = r.ProjectID
-	}
-
-	if queryParam == "" {
-		return "", errorx.NewReadableErr(errorx.TenantResourceCheckErr, "resource is empty")
-	}
-
-	p, err := store.GetModel().GetProject(ctx, queryParam)
+	p, err := getTenantProject(ctx, store.GetModel(), r)
 	if err != nil {
-		return "", errorx.NewReadableErr(errorx.TenantResourceCheckErr, "project is not exists")
+		return "", err
+	}
+	return p.TenantID, nil
+}
+
+// tenantResource 请求中可定位项目的字段, 共享集群命名空间回调的项目在 formData 中
+type tenantResource struct {
+	resourceID
+	FormData struct {
+		ProjectCode string `json:"projectCode,omitempty"`
+	} `json:"formData,omitempty"`
+}
+
+type tenantProjectModel interface {
+	GetProject(ctx context.Context, projectIDOrCode string) (*project.Project, error)
+	GetProjectQuotaById(ctx context.Context, quotaId string) (*quota.ProjectQuota, error)
+}
+
+// getTenantProject 按请求中的项目字段或配额反查项目, 两者都有时配额必须属于该项目
+func getTenantProject(ctx context.Context, model tenantProjectModel, r *tenantResource) (*project.Project, error) {
+	// 选择第一个非空值作为查询参数
+	queryParam := ""
+	for _, v := range []string{r.ProjectIDOrCode, r.ProjectCode, r.ProjectID, r.FormData.ProjectCode} {
+		if v != "" {
+			queryParam = v
+			break
+		}
 	}
 
-	r.ProjectID, r.ProjectCode = p.ProjectID, p.ProjectCode
-	return p.TenantID, nil
+	var p *project.Project
+	if queryParam != "" {
+		var err error
+		if p, err = model.GetProject(ctx, queryParam); err != nil {
+			return nil, errorx.NewReadableErr(errorx.TenantResourceCheckErr, "project is not exists")
+		}
+	}
+
+	if r.QuotaId != "" {
+		q, err := model.GetProjectQuotaById(ctx, r.QuotaId)
+		if err != nil {
+			return nil, errorx.NewReadableErr(errorx.TenantResourceCheckErr, "project quota is not exists")
+		}
+		if p == nil {
+			if p, err = model.GetProject(ctx, q.ProjectId); err != nil {
+				return nil, errorx.NewReadableErr(errorx.TenantResourceCheckErr, "project is not exists")
+			}
+		} else if q.ProjectId != p.ProjectID {
+			return nil, errorx.NewReadableErr(errorx.TenantResourceCheckErr, "project quota not belong to project")
+		}
+	}
+
+	if p == nil {
+		return nil, errorx.NewReadableErr(errorx.TenantResourceCheckErr, "resource is empty")
+	}
+	return p, nil
 }
 
 // GetHeaderTenantIdFromCtx get tenantID from header

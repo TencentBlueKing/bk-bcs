@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Tencent/bk-bcs/bcs-common/pkg/audit"
+	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
 	"go-micro.dev/v4/server"
 
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-project-manager/internal/auth"
@@ -61,18 +62,29 @@ func NewAuditWrapper(fn server.HandlerFunc) server.HandlerFunc {
 	}
 }
 
-// resource ResourceData struct
+// resource ResourceData struct, 字段从请求体中按 json tag 解析
 type resource struct {
-	ClusterID       string `json:"clusterID" yaml:"clusterID"`
-	Namespace       string `json:"namespace" yaml:"namespace"`
-	QuotaName       string `json:"quotaName" yaml:"quotaName"`
-	LimitRangeName  string `json:"limitRangeName" yaml:"limitRangeName"`
-	Name            string `json:"name" yaml:"name"`
-	Key             string `json:"key" yaml:"key"`
-	IDs             string `json:"idList" yaml:"idList"`
-	VariableID      string `json:"variableID" yaml:"variableID"`
-	ProjectID       string `json:"projectID" yaml:"projectID"`
-	ProjectCode     string `json:"projectCode" yaml:"projectCode"`
+	// ClusterID 集群 ID
+	ClusterID string `json:"clusterID" yaml:"clusterID"`
+	// Namespace 命名空间名称
+	Namespace string `json:"namespace" yaml:"namespace"`
+	// QuotaName 命名空间下的其他配额名称
+	QuotaName string `json:"quotaName" yaml:"quotaName"`
+	// LimitRangeName Pod LimitRange 名称
+	LimitRangeName string `json:"limitRangeName" yaml:"limitRangeName"`
+	// Name 项目、命名空间或变量名称
+	Name string `json:"name" yaml:"name"`
+	// Key 变量 key
+	Key string `json:"key" yaml:"key"`
+	// IDs 批量删除的变量 ID 列表
+	IDs string `json:"idList" yaml:"idList"`
+	// VariableID 变量 ID
+	VariableID string `json:"variableID" yaml:"variableID"`
+	// ProjectID 项目 ID
+	ProjectID string `json:"projectID" yaml:"projectID"`
+	// ProjectCode 项目英文名
+	ProjectCode string `json:"projectCode" yaml:"projectCode"`
+	// ProjectIDOrCode 项目 ID 或英文名
 	ProjectIDOrCode string `json:"projectIDOrCode" yaml:"projectIDOrCode"`
 }
 
@@ -131,6 +143,7 @@ func getResourceID(req server.Request) resource {
 // NOCC: golint/unparam(设计如此:)
 // nolint
 var auditFuncMap = map[string]func(req server.Request) (audit.Resource, audit.Action){
+	// 项目
 	"BCSProject.CreateProject": func(req server.Request) (audit.Resource, audit.Action) {
 		res := getResourceID(req)
 		return audit.Resource{
@@ -155,6 +168,7 @@ var auditFuncMap = map[string]func(req server.Request) (audit.Resource, audit.Ac
 			ResourceData: res.toMap(),
 		}, audit.Action{ActionID: "project_edit", ActivityType: audit.ActivityTypeUpdate}
 	},
+	// 命名空间
 	"Namespace.CreateNamespace": func(req server.Request) (audit.Resource, audit.Action) {
 		res := getResourceID(req)
 		return audit.Resource{
@@ -171,6 +185,7 @@ var auditFuncMap = map[string]func(req server.Request) (audit.Resource, audit.Ac
 			ResourceData: res.toMap(),
 		}, audit.Action{ActionID: "namespace_update", ActivityType: audit.ActivityTypeUpdate}
 	},
+	// 命名空间下的其他配额, 审计到所属命名空间
 	"Namespace.CreateOtherQuota": func(req server.Request) (audit.Resource, audit.Action) {
 		res := getResourceID(req)
 		return audit.Resource{
@@ -195,6 +210,7 @@ var auditFuncMap = map[string]func(req server.Request) (audit.Resource, audit.Ac
 			ResourceData: res.toMap(),
 		}, audit.Action{ActionID: "namespace_update", ActivityType: audit.ActivityTypeDelete}
 	},
+	// Pod LimitRange, 审计到所属命名空间
 	"Namespace.ListPodLimitRanges": func(req server.Request) (audit.Resource, audit.Action) {
 		res := getResourceID(req)
 		return audit.Resource{
@@ -239,6 +255,7 @@ var auditFuncMap = map[string]func(req server.Request) (audit.Resource, audit.Ac
 			ResourceData: res.toMap(),
 		}, audit.Action{ActionID: "namespace_delete", ActivityType: audit.ActivityTypeDelete}
 	},
+	// 变量
 	"Variable.CreateVariable": func(req server.Request) (audit.Resource, audit.Action) {
 		res := getResourceID(req)
 		return audit.Resource{
@@ -297,6 +314,7 @@ var auditFuncMap = map[string]func(req server.Request) (audit.Resource, audit.Ac
 	},
 }
 
+// mu 审计异步上报, 加锁串行写入
 var mu sync.Mutex
 
 // addAudit 添加审计
@@ -309,6 +327,7 @@ func addAudit(ctx context.Context, req server.Request, result audit.ActionResult
 
 	res, act := fn(req)
 
+	authUser, _ := middleauth.GetUserFromContext(ctx)
 	// get audit context
 	auditCtx := audit.RecorderContext{
 		Username:  auth.GetUserFromCtx(ctx),
@@ -324,7 +343,7 @@ func addAudit(ctx context.Context, req server.Request, result audit.ActionResult
 		ResourceType: res.ResourceType,
 		ResourceID:   res.ResourceID,
 		ResourceName: res.ResourceName,
-		ResourceData: res.ResourceData,
+		ResourceData: middleauth.MergeAuditExtra(res.ResourceData, authUser),
 	}
 	action := audit.Action{
 		ActionID:     act.ActionID,

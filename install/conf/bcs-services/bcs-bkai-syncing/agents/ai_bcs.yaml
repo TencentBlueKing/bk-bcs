@@ -9,6 +9,8 @@ metadata:
   description: 查询和管理 BCS 项目、集群、命名空间和集群资源信息
 
 spec:
+  # 多租户传 --var GENERATE_TYPE=global（仅 system-bkaidev 空间允许），单租户/关闭租户默认 space
+  generate_type: '{{ GENERATE_TYPE | default("space") }}'
   prompt:
     type: inline
     content: |

@@ -5,7 +5,7 @@ go 1.25.0
 replace (
 	github.com/Tencent/bk-bcs/bcs-common => ../../bcs-common
 	github.com/Tencent/bk-bcs/bcs-common/common/kms => ../../bcs-common/common/kms
-	github.com/Tencent/bk-bcs/bcs-services/pkg => github.com/Tencent/bk-bcs/bcs-services/pkg v0.0.0-20260514075415-73423f40290d
+	github.com/Tencent/bk-bcs/bcs-services/pkg => ../pkg
 	k8s.io/api => k8s.io/api v0.26.1
 	k8s.io/apiextensions-apiserver => k8s.io/apiextensions-apiserver v0.26.1
 	k8s.io/apimachinery => k8s.io/apimachinery v0.26.1

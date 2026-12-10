@@ -22,7 +22,7 @@ import (
 
 // Registrar xxx
 type Registrar interface {
-	RegisterRoute(gin.IRoutes)
+	RegisterRoute(gin.IRouter)
 }
 
 // Options xxx

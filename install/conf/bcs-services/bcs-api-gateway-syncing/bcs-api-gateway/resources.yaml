@@ -12290,7 +12290,7 @@ paths:
           $ref: '#/components/responses/BCSResponse'
       description: 查询集群事件
       tags:
-      - Cluster
+      - ClusterResources
       x-bk-apigateway-resource:
         isPublic: false
         allowApplyPermission: false
@@ -12308,3 +12308,177 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: Get events of the cluster
+  /clusterresources/api/v1/projects/{projectCode}/clusters/{clusterID}/events:
+    post:
+      operationId: get_events_by_post
+      parameters:
+        - name: projectCode
+          in: path
+          required: true
+          description: 项目英文名
+          schema:
+            type: string
+        - name: clusterID
+          in: path
+          required: true
+          description: 集群 ID
+          schema:
+            type: string
+      responses:
+        default:
+          $ref: '#/components/responses/BCSResponse'
+      description: 查询集群事件（POST 传参）
+      tags:
+      - ClusterResources
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /bcsapi/v4/clusterresources/api/v1/projects/{projectCode}/clusters/{clusterID}/events
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Query cluster events (parameters passed via POST)
+  /clusterresources/v1/projects/{projectID}/clusters/{clusterID}/namespaces/{namespace}/workloads/pods:
+    get:
+      operationId: list_po
+      parameters:
+        - name: projectID
+          in: path
+          required: true
+          description: 项目 ID
+          schema:
+            type: string
+        - name: clusterID
+          in: path
+          required: true
+          description: 集群 ID
+          schema:
+            type: string
+        - name: namespace
+          in: path
+          required: true
+          description: 命名空间
+          schema:
+            type: string
+      responses:
+        default:
+          $ref: '#/components/responses/BCSResponse'
+      description: 获取 Pod 列表
+      tags:
+      - ClusterResources
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /bcsapi/v4/clusterresources/v1/projects/{projectID}/clusters/{clusterID}/namespaces/{namespace}/workloads/pods
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: List Pods
+  /clusterresources/v1/projects/{projectID}/clusters/{clusterID}/namespaces/{namespace}/workloads/pods/{name}:
+    get:
+      operationId: get_po
+      parameters:
+        - name: projectID
+          in: path
+          required: true
+          description: 项目 ID
+          schema:
+            type: string
+        - name: clusterID
+          in: path
+          required: true
+          description: 集群 ID
+          schema:
+            type: string
+        - name: namespace
+          in: path
+          required: true
+          description: 命名空间
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          description: 资源名称
+          schema:
+            type: string
+      responses:
+        default:
+          $ref: '#/components/responses/BCSResponse'
+      description: 获取 Pod
+      tags:
+      - ClusterResources
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: get
+          path: /bcsapi/v4/clusterresources/v1/projects/{projectID}/clusters/{clusterID}/namespaces/{namespace}/workloads/pods/{name}
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: Get a Pod
+  /clusterresources/v1/projects/{projectCode}/multi_cluster_resources/{kind}:
+    post:
+      operationId: fetch_multi_cluster_resource
+      parameters:
+        - name: projectCode
+          in: path
+          required: true
+          description: 项目英文名
+          schema:
+            type: string
+        - name: kind
+          in: path
+          required: true
+          description: 资源类型
+          schema:
+            type: string
+      responses:
+        default:
+          $ref: '#/components/responses/BCSResponse'
+      description: 获取多集群原生资源列表
+      tags:
+      - ClusterResources
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /bcsapi/v4/clusterresources/v1/projects/{projectCode}/multi_cluster_resources/{kind}
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+        descriptionEn: List native resources across multiple clusters

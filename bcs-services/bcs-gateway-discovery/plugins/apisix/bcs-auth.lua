@@ -101,7 +101,8 @@ end
 
 function _M.rewrite(conf, ctx)
     local user_agent = core.request.header(ctx, "User-Agent")
-    local use_login = is_from_browser(user_agent) -- 是否对接蓝鲸统一登录
+    -- 是否对接蓝鲸统一登录; 应用态路由只接受 bk-bcs 网关请求, 不使用登录态
+    local use_login = not authentication.is_system_path(ctx) and is_from_browser(user_agent)
 
     -- 清理不可信任头部：外部请求不能指定内部调用方，也不能代理其他用户
     for _, header in ipairs(UNTRUSTED_HEADERS) do

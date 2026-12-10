@@ -207,6 +207,8 @@ worker节点安全组设置: Security group settings of worker nodes
 仅更新CA组件配置参数信息,不触发流程: Only update the CA component configuration without triggering the flow
 从文件中导入变量: Import variables from a file
 仓库名称: Repository name
+以 operator 指定用户申请容器 webconsole session_id: Apply for a container web console session_id on behalf of the operator
+以当前认证用户申请容器 webconsole session_id: Apply for a container web console session_id as the authenticated user
 任务 ID: Task ID
 任务时间配置信息: Task time configuration
 任务步骤超时时间配置: Timeout configuration of task steps
@@ -236,7 +238,6 @@ worker节点安全组设置: Security group settings of worker nodes
 公网出带宽上限，单位：Mbps。默认值：0Mbps。: 'Upper limit of public outbound bandwidth, in Mbps. Default: 0 Mbps.'
 共享带宽包ID: Shared bandwidth package ID
 共享开始时间: Sharing start time
-共享查看人: Viewers of the sharing
 共享状态，[active生效中, expired已过期, suspended已暂停]: 'Sharing status, [active: in effect, expired: expired, suspended: suspended]'
 共享策略: Sharing policy
 共享策略 [elastic弹性共享模式, rigid刚性共享模式]: 'Sharing policy [elastic: elastic sharing mode, rigid: rigid sharing mode]'
@@ -557,7 +558,6 @@ worker节点安全组设置: Security group settings of worker nodes
 弹性伸缩组最大实例数: Maximum number of instances in the autoscaling group
 弹性伸缩组默认扩缩容冷却周期，默认300秒: Default scaling cooldown period of the autoscaling group, default 300 seconds
 当clusterCategory参数为importer时, 主要用于区分该集群是kubeConfig/cloud导入,默认为空: When clusterCategory is importer, used to indicate whether the cluster was imported via kubeConfig or cloud, empty by default
-当前使用者，仍需通过后端身份认证与集群权限校验: Current user; backend identity authentication and cluster permission checks still apply
 当选择Cilium Overlay网络插件时，TKE会从该子网获取2个IP用来创建内网负载均衡: When the Cilium Overlay network plugin is selected, TKE takes 2 IPs from this subnet to create an internal load balancer
 忽略DaemonSet的资源计算: Ignore DaemonSet resources in the calculation
 忽略kube-system NS下非DaemonSet管理的Pod的节点，默认false: Ignore nodes with pods in kube-system that are not managed by a DaemonSet, default false
@@ -907,19 +907,19 @@ worker节点安全组设置: Security group settings of worker nodes
 ? |-
   查询业务下集群列表
 
-  查询指定 CMDB 业务下所有集群的列表，包含集群 ID、名称和状态信息。 适用于需要根据业务 ID 查找对应集群或枚举业务管理的集群的场景。 需要提供 businessID（路径参数），可选填 operator 查询特定操作者的集群。 返回集群列表，每条包含 clusterID、名称、类型和当前状态。
+  查询指定 CMDB 业务下所有集群的列表，包含集群 ID、名称和状态信息。 适用于需要根据业务 ID 查找对应集群或枚举业务管理的集群的场景。 需要提供 businessID（路径参数），按当前认证用户校验业务运维权限。 返回集群列表，每条包含 clusterID、名称、类型和当前状态。
 : |-
   List clusters of a business
 
-  Query all clusters of the specified CMDB business, including cluster ID, name, and status. Suitable for finding clusters by business ID or enumerating the clusters managed by a business. businessID (path parameter) is required; operator is optional for querying the clusters of a specific operator. Returns the list of clusters, each with clusterID, name, type, and current status.
+  Query all clusters of the specified CMDB business, including cluster ID, name, and status. Suitable for finding clusters by business ID or enumerating the clusters managed by a business. businessID (path parameter) is required; business maintainer permission is checked for the authenticated user. Returns the list of clusters, each with clusterID, name, type, and current status.
 ? |-
   查询业务下集群列表
 
-  查询指定 CMDB 业务下所有集群的列表，包含集群 ID、名称和状态信息。 适用于需要根据业务 ID 查找对应集群或枚举业务管理的集群的场景。 需要提供 businessID（路径参数），可选填 operator 查询特定操作者的集群。 返回集群列表，每条包含 clusterID、名称、类型和当前状态。（应用态）
+  查询指定 CMDB 业务下所有集群的列表，包含集群 ID、名称和状态信息。 适用于需要根据业务 ID 查找对应集群或枚举业务管理的集群的场景。 需要提供 businessID（路径参数）和 operator，按 operator 校验业务运维权限。 返回集群列表，每条包含 clusterID、名称、类型和当前状态。（应用态）
 : |-
   List clusters of a business
 
-  Query all clusters of the specified CMDB business, including cluster ID, name, and status. Suitable for finding clusters by business ID or enumerating the clusters managed by a business. businessID (path parameter) is required; operator is optional for querying the clusters of a specific operator. Returns the list of clusters, each with clusterID, name, type, and current status. (App-only)
+  Query all clusters of the specified CMDB business, including cluster ID, name, and status. Suitable for finding clusters by business ID or enumerating the clusters managed by a business. businessID (path parameter) and operator are required; business maintainer permission is checked for the operator. Returns the list of clusters, each with clusterID, name, type, and current status. (App-only)
 查询业务主机模块拓扑: Get the host module topology of a business
 查询云共享带宽包: List cloud shared bandwidth packages
 查询云区域列表: List cloud areas
@@ -1169,7 +1169,6 @@ worker节点安全组设置: Security group settings of worker nodes
 申请vpc-cni网络subnet时的IP个数: Number of IPs when applying for VPC-CNI subnets
 申请vpc-cni网络subnet时的网络掩码大小: Netmask size when applying for VPC-CNI subnets
 申请实例数量: Number of instances to apply for
-申请容器 webconsole session_id: Apply for a container web console session_id
 目标名称（仓库、Chart、Release 或集群组件，取决于接口路径）: Target name (repository, chart, release, or cluster add-on, depending on the API path)
 目标命名空间: Target namespace
 目标集群 ID: Target cluster ID
@@ -1180,6 +1179,7 @@ worker节点安全组设置: Security group settings of worker nodes
 组件 ID: Add-on ID
 组件名称: Add-on name
 组件版本: Add-on version
+终端会话用户: User of the terminal session
 经过 Base64 编码后的自定义数据，最大长度不超过16KB。: Base64-encoded custom data, no longer than 16 KB.
 结束时间，RFC3339 或 Unix 秒级时间戳: End time, RFC3339 or Unix timestamp in seconds
 结束时间，Unix 秒级时间戳: End time, Unix timestamp in seconds

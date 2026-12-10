@@ -16,6 +16,7 @@ package sessions
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -34,6 +35,9 @@ const (
 	// "{scope}:{session_id}" 格式
 	fieldKeyPrefix = "%s:%s"
 )
+
+// ErrSessionExpired session 已过期
+var ErrSessionExpired = errors.New("session expired")
 
 // redisStore: redis 全局 session 存储
 type redisStore struct {
@@ -68,7 +72,8 @@ func (rs *redisStore) cacheKey(id string) string {
 	return key
 }
 
-// Get 读取 session
+// Get 读取 session, 已过期的 session 返回 ErrSessionExpired
+// session 是 ws 连接与文件传输的唯一凭证, 不能依赖后台定时清理来保证过期
 func (rs *redisStore) Get(ctx context.Context, id string) (*types.PodContext, error) {
 	value, err := rs.client.HGet(ctx, rs.key, rs.cacheKey(id)).Result()
 	if err != nil {
@@ -78,6 +83,10 @@ func (rs *redisStore) Get(ctx context.Context, id string) (*types.PodContext, er
 	var podCtx types.TimestampPodContext
 	if err := json.Unmarshal([]byte(value), &podCtx); err != nil {
 		return nil, err
+	}
+
+	if podCtx.IsExpired() {
+		return nil, ErrSessionExpired
 	}
 
 	return &podCtx.PodContext, nil

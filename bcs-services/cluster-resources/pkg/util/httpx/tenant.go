@@ -46,7 +46,7 @@ func TenantMiddleware(next http.Handler) http.Handler {
 		}
 
 		// exempt client
-		if SkipTenantValidation(r, user.ClientName) {
+		if skipTenantByWhiteList(r, user) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -88,6 +88,11 @@ func SkipMethod(req *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// skipTenantByWhiteList 租户白名单只对旧网关生效, bk-bcs 网关请求必须校验租户
+func skipTenantByWhiteList(req *http.Request, user middleauth.AuthUser) bool {
+	return !user.FromBKBCSGateway() && SkipTenantValidation(req, user.ClientName)
 }
 
 // SkipTenantValidation skip tenant validation

@@ -55,15 +55,16 @@ func CheckUserResourceTenantAttrFunc(fn server.HandlerFunc) server.HandlerFunc {
 			return fn(ctx, req, rsp)
 		}
 
-		// exempt client
-		if SkipClient(ctx, req, user.GetUsername()) {
+		// exempt client, bk-bcs 网关请求不走白名单
+		if !user.FromBKBCSGateway() && SkipClient(ctx, req, user.GetUsername()) {
 			return fn(ctx, req, rsp)
 		}
 
-		// 暂不校验
-		return fn(ctx, req, rsp)
-		// get resource tenant id
-		// nolint:govet
+		// 非项目维度资源无法确定资源租户
+		if contextx.GetProjectCodeFromCtx(ctx) == "" {
+			return fn(ctx, req, rsp)
+		}
+
 		resourceTenantId, err := GetResourceTenantId(ctx, req)
 		if err != nil {
 			blog.Errorf("CheckUserResourceTenantAttrFunc GetResourceTenantId failed, err: %s", err.Error())
@@ -81,15 +82,21 @@ func CheckUserResourceTenantAttrFunc(fn server.HandlerFunc) server.HandlerFunc {
 	}
 }
 
+var getProjectByCode = project.GetProjectByCode
+
 // GetResourceTenantId get resource tenant id
 func GetResourceTenantId(ctx context.Context, req server.Request) (string, error) {
-	projectCode := contextx.GetProjectCodeFromCtx(ctx)
+	return GetProjectTenantId(ctx, contextx.GetProjectCodeFromCtx(ctx))
+}
 
-	pro, err := project.GetProjectByCode(ctx, projectCode)
+// GetProjectTenantId get project tenant id, project without tenant belongs to default tenant
+func GetProjectTenantId(ctx context.Context, projectCode string) (string, error) {
+	pro, err := getProjectByCode(ctx, projectCode)
 	if err != nil {
 		return "", err
 	}
-
-	// 待租户ID支持后修改
-	return pro.ProjectCode, nil
+	if pro.GetTenantID() == "" {
+		return contextx.DefaultTenantId, nil
+	}
+	return pro.GetTenantID(), nil
 }

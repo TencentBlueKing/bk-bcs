@@ -4,12 +4,13 @@ go 1.21
 
 toolchain go1.23.11
 
-replace github.com/Tencent/bk-bcs/bcs-common => github.com/Tencent/bk-bcs/bcs-common v0.0.0-20260703073010-610df57086a6
+replace github.com/Tencent/bk-bcs/bcs-common => ../../bcs-common
 
 require (
 	github.com/Tencent/bk-bcs/bcs-common v0.0.0-20240418095107-1d05d2d5c43c
 	github.com/TencentBlueKing/bk-audit-go-sdk v0.0.6
 	github.com/TencentBlueKing/iam-go-sdk v1.0.1
+	github.com/golang-jwt/jwt/v4 v4.5.0
 	github.com/google/uuid v1.6.0
 	go-micro.dev/v4 v4.8.1
 	k8s.io/klog/v2 v2.100.1
@@ -24,8 +25,8 @@ require (
 	github.com/go-playground/locales v0.14.1 // indirect
 	github.com/go-playground/universal-translator v0.18.1 // indirect
 	github.com/go-playground/validator/v10 v10.19.0 // indirect
+	github.com/go-resty/resty/v2 v2.12.0 // indirect
 	github.com/go-sql-driver/mysql v1.7.1 // indirect
-	github.com/golang-jwt/jwt/v4 v4.5.0 // indirect
 	github.com/golang-migrate/migrate/v4 v4.17.0 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/gopherjs/gopherjs v1.17.2 // indirect

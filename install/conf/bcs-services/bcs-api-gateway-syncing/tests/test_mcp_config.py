@@ -152,7 +152,8 @@ class MCPConfigTests(unittest.TestCase):
             self.assertTrue(match["explode"])
 
     def test_resource_tags(self):
-        allowed = {"Project", "Namespace", "Cluster", "Helm", "Addons", "TemplateFile", "Monitor", "Webconsole", "User"}
+        allowed = {"Project", "Namespace", "Cluster", "ClusterResources", "Helm", "Addons", "TemplateFile",
+                   "Monitor", "Webconsole", "User"}
         for _, _, operation in self.operations:
             with self.subTest(operation=operation["operationId"]):
                 self.assertEqual(len(operation["tags"]), 1)
@@ -161,7 +162,8 @@ class MCPConfigTests(unittest.TestCase):
     def test_private_resources_require_user_verification(self):
         exposed = {name for server in render_definition()["stages"][0]["mcp_servers"]
                    for name in server["resource_names"]}
-        for name in ("get_user_tokens", "get_events"):
+        for name in ("get_user_tokens", "get_events", "get_events_by_post", "list_po", "get_po",
+                     "fetch_multi_cluster_resource"):
             with self.subTest(operation=name):
                 config = self.by_name[name]["x-bk-apigateway-resource"]
                 self.assertIs(config["isPublic"], False)

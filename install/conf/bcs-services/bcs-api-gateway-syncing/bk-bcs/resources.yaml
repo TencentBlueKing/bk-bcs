@@ -674,7 +674,7 @@ components:
         operator:
           type: string
           minLength: 1
-          description: 当前使用者，仍需通过后端身份认证与集群权限校验
+          description: 终端会话用户
         container_id:
           type: string
           minLength: 1
@@ -706,11 +706,50 @@ components:
           minimum: 0
           maximum: 1439
           description: 会话有效期（分钟），0 或未设置时使用服务默认值
-        viewers:
-          type: array
-          description: 共享查看人
-          items:
-            type: string
+        ws_acquire:
+          type: boolean
+          description: 是否返回 websocket_url
+    CreateUserWebConsoleSessionRequest:
+      type: object
+      anyOf:
+        - required:
+            - container_id
+        - required:
+            - namespace
+            - pod_name
+            - container_name
+      properties:
+        container_id:
+          type: string
+          minLength: 1
+          description: 容器 ID，与 namespace、pod_name、container_name 组合至少提供一种
+        namespace:
+          type: string
+          minLength: 1
+          description: 命名空间
+        pod_name:
+          type: string
+          minLength: 1
+          description: Pod 名称
+        container_name:
+          type: string
+          minLength: 1
+          description: 容器名称
+        command:
+          type: string
+          description: 自定义 WebConsole 启动命令
+        conn_idle_timeout:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1439
+          description: 空闲超时（分钟），0 或未设置时使用服务默认值
+        session_timeout:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1439
+          description: 会话有效期（分钟），0 或未设置时使用服务默认值
         ws_acquire:
           type: boolean
           description: 是否返回 websocket_url
@@ -7784,7 +7823,7 @@ paths:
           $ref: '#/components/responses/BCSResponse'
       description: 获取命名空间的所有变量值
       tags:
-        - Namespace
+        - Project
       x-bk-apigateway-resource:
         isPublic: false
         allowApplyPermission: false
@@ -8412,18 +8451,13 @@ paths:
       operationId: list_business_clusters
       parameters:
         - $ref: '#/components/parameters/BusinessIDPath'
-        - in: query
-          name: operator
-          schema:
-            type: string
-          description: 操作者
       responses:
         default:
           $ref: '#/components/responses/BCSResponse'
       description: '查询业务下集群列表
 
 
-        查询指定 CMDB 业务下所有集群的列表，包含集群 ID、名称和状态信息。 适用于需要根据业务 ID 查找对应集群或枚举业务管理的集群的场景。 需要提供 businessID（路径参数），可选填 operator 查询特定操作者的集群。 返回集群列表，每条包含 clusterID、名称、类型和当前状态。'
+        查询指定 CMDB 业务下所有集群的列表，包含集群 ID、名称和状态信息。 适用于需要根据业务 ID 查找对应集群或枚举业务管理的集群的场景。 需要提供 businessID（路径参数），按当前认证用户校验业务运维权限。 返回集群列表，每条包含 clusterID、名称、类型和当前状态。'
       tags:
         - Cluster
       x-bk-apigateway-resource:
@@ -11981,11 +12015,11 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CreateWebConsoleSessionRequest'
+              $ref: '#/components/schemas/CreateUserWebConsoleSessionRequest'
       responses:
         default:
           $ref: '#/components/responses/BCSResponse'
-      description: 申请容器 webconsole session_id
+      description: 以当前认证用户申请容器 webconsole session_id
       tags:
         - Webconsole
       x-bk-apigateway-resource:
@@ -12005,7 +12039,53 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
           oauth2PersonalClientEnabled: true
-        descriptionEn: Apply for a container web console session_id
+        descriptionEn: Apply for a container web console session_id as the authenticated user
+  /system/webconsole/api/portal/projects/{project_id_or_code}/clusters/{cluster_id}/web_console/sessions/:
+    post:
+      operationId: system_create_web_console_sessions
+      parameters:
+        - name: project_id_or_code
+          in: path
+          required: true
+          description: 项目 ID 或英文名
+          schema:
+            type: string
+        - name: cluster_id
+          in: path
+          required: true
+          description: 集群 ID
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWebConsoleSessionRequest'
+      responses:
+        default:
+          $ref: '#/components/responses/BCSResponse'
+      description: 以 operator 指定用户申请容器 webconsole session_id
+      tags:
+        - Webconsole
+      x-bk-apigateway-resource:
+        isPublic: false
+        allowApplyPermission: false
+        matchSubpath: false
+        enableWebsocket: false
+        backend:
+          name: default
+          method: post
+          path: /bcsapi/v4/system/webconsole/api/portal/projects/{project_id_or_code}/clusters/{cluster_id}/container/
+          matchSubpath: false
+          timeout: 0
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: false
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: false
+        descriptionEn: Apply for a container web console session_id on behalf of the operator; the app must be in the web console app allowlist
   /{version}/clustermanager/v1/projects/{projectID}/clusters:
     get:
       operationId: list_project_clusters
@@ -12186,7 +12266,7 @@ paths:
           $ref: '#/components/responses/BCSResponse'
       description: 查询集群事件
       tags:
-        - Cluster
+        - ClusterResources
       x-bk-apigateway-resource:
         isPublic: false
         allowApplyPermission: false
@@ -24459,7 +24539,7 @@ paths:
           $ref: '#/components/responses/BCSResponse'
       description: 查询操作记录的资源类型
       tags:
-        - User
+        - Project
       x-bk-apigateway-resource:
         isPublic: false
         allowApplyPermission: false
@@ -25048,6 +25128,7 @@ paths:
         - $ref: '#/components/parameters/BusinessIDPath'
         - in: query
           name: operator
+          required: true
           schema:
             type: string
           description: 操作者
@@ -25057,7 +25138,7 @@ paths:
       description: '查询业务下集群列表
 
 
-        查询指定 CMDB 业务下所有集群的列表，包含集群 ID、名称和状态信息。 适用于需要根据业务 ID 查找对应集群或枚举业务管理的集群的场景。 需要提供 businessID（路径参数），可选填 operator 查询特定操作者的集群。 返回集群列表，每条包含 clusterID、名称、类型和当前状态。（应用态）'
+        查询指定 CMDB 业务下所有集群的列表，包含集群 ID、名称和状态信息。 适用于需要根据业务 ID 查找对应集群或枚举业务管理的集群的场景。 需要提供 businessID（路径参数）和 operator，按 operator 校验业务运维权限。 返回集群列表，每条包含 clusterID、名称、类型和当前状态。（应用态）'
       tags:
         - Cluster
       x-bk-apigateway-resource:

@@ -47,7 +47,7 @@ func NewEnvManageAction(model store.ClusterResourcesModel) *EnvManageAction {
 }
 
 func (e *EnvManageAction) checkAccess(ctx context.Context) error {
-	if config.G.Auth.Disabled {
+	if config.G.Auth.Disabled || ctxkey.IsSystemCaller(ctx) {
 		return nil
 	}
 	project, err := project.FromContext(ctx)

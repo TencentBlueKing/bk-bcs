@@ -46,7 +46,7 @@ func NewRouteRegistrar(opts *route.Options) route.Registrar {
 }
 
 // RegisterRoute xxx
-func (s service) RegisterRoute(router gin.IRoutes) {
+func (s service) RegisterRoute(router gin.IRouter) {
 	web := router.Use(route.WebAuthRequired(), gintrace.Middleware(tracing.ServiceName))
 
 	// 跳转 URL
@@ -202,6 +202,7 @@ func (s *service) IndexPageHandler(c *gin.Context) {
 		"settings":         settings,
 		"Language":         language,
 		"download":         download,
+		"file_size_limit":  config.G.WebConsole.FileSizeLimitMB,
 	}
 
 	c.HTML(http.StatusOK, "index.html", data)
@@ -248,11 +249,12 @@ func (s *service) ContainerGatePageHandler(c *gin.Context) {
 	}
 
 	data := gin.H{
-		"title":       containerName,
-		"session_url": sessionUrl,
-		"settings":    settings,
-		"Language":    lang,
-		"download":    download,
+		"title":           containerName,
+		"session_url":     sessionUrl,
+		"settings":        settings,
+		"Language":        lang,
+		"download":        download,
+		"file_size_limit": config.G.WebConsole.FileSizeLimitMB,
 	}
 
 	c.HTML(http.StatusOK, "index.html", data)

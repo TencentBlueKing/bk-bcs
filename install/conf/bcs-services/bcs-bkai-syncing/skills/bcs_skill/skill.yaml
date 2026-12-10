@@ -5,4 +5,6 @@ metadata:
   name: 容器管理平台-使用指引
   version: 1.0.0
   description: 查询 BCS 项目、集群、K8S 资源、部署相关信息
-spec: {}
+spec:
+  # 多租户传 --var GENERATE_TYPE=global（仅 system-bkaidev 空间允许），单租户/关闭租户默认 space
+  generate_type: '{{ GENERATE_TYPE | default("space") }}'

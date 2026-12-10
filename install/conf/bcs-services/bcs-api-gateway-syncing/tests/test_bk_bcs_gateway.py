@@ -116,6 +116,13 @@ class BKBCSGatewayTests(unittest.TestCase):
         system_names = [name for name in self.by_name if name.startswith(SYSTEM_PREFIX)]
         self.assertTrue(all(name[len(SYSTEM_PREFIX):] in self.legacy for name in system_names))
 
+    def test_shared_resources_keep_legacy_tags(self):
+        for name, legacy in self.legacy.items():
+            if name not in self.by_name:
+                continue
+            with self.subTest(operation=name):
+                self.assertEqual(self.by_name[name]["tags"], legacy["tags"])
+
     def test_new_resources_are_private(self):
         for name in self.by_name.keys() - self.legacy.keys():
             if name.startswith(SYSTEM_PREFIX):

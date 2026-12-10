@@ -35,6 +35,8 @@ const (
 	ClusterKey = types.ContextKey("cluster")
 	// LangKey 语言版本
 	LangKey = types.ContextKey("lang")
+	// SystemCallerKey bk-bcs 网关应用态调用标记
+	SystemCallerKey = types.ContextKey("systemCaller")
 	// UserAgentHeaderKey is the header name of User-Agent.
 	UserAgentHeaderKey = "Grpcgateway-User-Agent"
 	// ForwardedForHeaderKey is the header name of X-Forwarded-For.
@@ -53,6 +55,12 @@ const (
 func GetUsernameFromCtx(ctx context.Context) string {
 	id, _ := ctx.Value(UsernameKey).(string)
 	return id
+}
+
+// IsSystemCaller 是否为 bk-bcs 网关应用态调用，应用态只开放给受信任的 app_code，不校验权限中心
+func IsSystemCaller(ctx context.Context) bool {
+	v, _ := ctx.Value(SystemCallerKey).(bool)
+	return v
 }
 
 // GetTenantIDFromCtx 通过 ctx 获取 tenant id

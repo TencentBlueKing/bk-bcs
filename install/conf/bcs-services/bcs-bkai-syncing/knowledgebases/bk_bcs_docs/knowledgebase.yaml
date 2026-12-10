@@ -5,7 +5,8 @@ metadata:
   name: 蓝鲸容器平台知识库
   description: 蓝鲸容器平台项目、集群、K8S 资源、部署相关知识
 spec:
-  generate_type: space
+  # 多租户传 --var GENERATE_TYPE=global（仅 system-bkaidev 空间允许），单租户/关闭租户默认 space
+  generate_type: '{{ GENERATE_TYPE | default("space") }}'
   is_public: false
   config: {}
   tag_names: []

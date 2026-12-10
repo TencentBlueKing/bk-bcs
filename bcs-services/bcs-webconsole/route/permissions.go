@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 
+	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,6 +35,8 @@ import (
 
 // projectCodeAnnoKey 共享集群中命名空间所属项目的注解
 const projectCodeAnnoKey = "io.tencent.bcs.projectcode"
+
+var errNotBKAPIGWRequest = errors.New("not valid bk apigw request")
 
 // PermissionRequired 权限控制，必须都为真才可以
 func PermissionRequired() gin.HandlerFunc {
@@ -58,12 +61,14 @@ func PermissionRequired() gin.HandlerFunc {
 		c.Set("auth_context", authCtx)
 
 		// 管理员不校验权限, 包含管理员凭证
-		if config.G.IsManager(authCtx.Username, authCtx.ClusterId) {
+		if config.G.IsManager(authCtx.Username, authCtx.ClusterId) || config.G.Auth.Disable {
 			c.Next()
 			return
 		}
 
-		if err := initContextWithIAMProject(c, authCtx); err != nil {
+		if err := authorizeUser(authCtx, func() error {
+			return checkIAMPerm(c, authCtx, GetNamespace(c))
+		}); err != nil {
 			c.AbortWithStatusJSON(http.StatusForbidden, types.APIResponse{
 				Code:      types.ApiErrorCode,
 				Message:   err.Error(),
@@ -117,13 +122,20 @@ func checkProjectView(c *gin.Context, authCtx *AuthContext) error {
 		return nil
 	}
 
-	// portal session 等非用户态请求没有用户名
-	if authCtx.Username == "" {
-		return errors.New(i18n.T(c, "没有权限"))
-	}
-
 	// 未绑定集群, 只校验项目查看权限
-	return checkIAMPerm(c, authCtx, "")
+	return authorizeUser(authCtx, func() error { return checkIAMPerm(c, authCtx, "") })
+}
+
+// authorizeUser 统一鉴权, 应用态不校验权限, 其他请求按用户校验
+func authorizeUser(authCtx *AuthContext, checkUser func() error) error {
+	return middleauth.Authorize(authCtx.authUser(), middleauth.AuthorizeOptions{
+		CheckUserPerm: func(middleauth.AuthUser) (bool, error) {
+			if err := checkUser(); err != nil {
+				return false, err
+			}
+			return true, nil
+		},
+	})
 }
 
 // SessionRequired session 权限校验
@@ -222,16 +234,12 @@ func ValidateProjectCluster(c *gin.Context, authCtx *AuthContext) error {
 	return nil
 }
 
-// initContextWithIAMProject Dev环境, 可以设置环境变量
-func initContextWithIAMProject(c *gin.Context, authCtx *AuthContext) error {
-	if config.G.Auth.Disable {
-		return nil
+func checkIAMPerm(c *gin.Context, authCtx *AuthContext, namespace string) error {
+	// 只有应用没有用户的请求不能按用户校验
+	if authCtx.Username == "" {
+		return errors.New(i18n.T(c, "没有权限"))
 	}
 
-	return checkIAMPerm(c, authCtx, GetNamespace(c))
-}
-
-func checkIAMPerm(c *gin.Context, authCtx *AuthContext, namespace string) error {
 	allow, err := iam.IsAllowedWithResource(c.Request.Context(), authCtx.ProjectId, authCtx.ClusterId, namespace,
 		authCtx.Username, authCtx.TenantId)
 	if err != nil {
@@ -303,23 +311,18 @@ func CredentialRequired() gin.HandlerFunc {
 
 		c.Set("auth_context", authCtx)
 
-		bkAppCode := authCtx.BKAppCode()
-
-		if bkAppCode == "" {
-			c.AbortWithStatusJSON(http.StatusForbidden, types.APIResponse{
-				Code:      types.ApiErrorCode,
-				Message:   "not valid bk apigw request",
-				RequestID: authCtx.RequestId,
-			})
-			return
-		}
-
 		// namespace 模式
 		namespace := getNamespace(getRequestBody(c.Request))
 
-		// 校验项目 and 集群 and 命名空间权限，
+		// 应用凭证校验项目 and 集群 and 命名空间权限，
 		// 其中共享集群命名空间校验，只支持 namespace/pod_name/container_name 模式，container_id 模式在共享集群检索效率较低，暂不支持
-		if err := checkAppCredScope(authCtx, bkAppCode, namespace); err != nil {
+		err := errNotBKAPIGWRequest
+		if authCtx.BindBCS != nil {
+			err = middleauth.Authorize(*authCtx.BindBCS, portalAuthorizeOptions(authCtx, namespace, func() error {
+				return checkUserClusterPerm(c, authCtx, namespace)
+			}))
+		}
+		if err != nil {
 			c.AbortWithStatusJSON(http.StatusForbidden, types.APIResponse{
 				Code:      types.ApiErrorCode,
 				Message:   err.Error(),
@@ -332,13 +335,68 @@ func CredentialRequired() gin.HandlerFunc {
 	}
 }
 
-// ValidateCredContainerNamespace 直连容器模式下, 按容器实际所在的命名空间校验 App 凭证
+// portalAuthorizeOptions 开放接口鉴权, 应用态不校验应用白名单, 旧网关只认应用白名单, bk-bcs 网关用户态按用户校验
+func portalAuthorizeOptions(authCtx *AuthContext, namespace string,
+	checkUser func() error) middleauth.AuthorizeOptions {
+	// 旧网关未命中白名单时返回白名单的校验结果
+	var credErr error
+	return middleauth.AuthorizeOptions{
+		ExemptClient: func(client string) bool {
+			if client == "" {
+				credErr = errNotBKAPIGWRequest
+				return false
+			}
+			credErr = checkAppCredScope(authCtx, client, namespace)
+			return credErr == nil
+		},
+		CheckUserPerm: func(user middleauth.AuthUser) (bool, error) {
+			if !user.FromBKBCSGateway() {
+				return false, credErr
+			}
+			if err := checkUser(); err != nil {
+				return false, err
+			}
+			return true, nil
+		},
+	}
+}
+
+// checkUserClusterPerm 用户集群/命名空间权限预检, 容器实际所在的命名空间由 ValidateContainerNamespace 校验
+func checkUserClusterPerm(c *gin.Context, authCtx *AuthContext, namespace string) error {
+	if config.G.IsManager(authCtx.Username, authCtx.ClusterId) || config.G.Auth.Disable {
+		return nil
+	}
+	return checkIAMPerm(c, authCtx, namespace)
+}
+
+// PortalSessionUser 开放接口会话用户, bk-bcs 网关用户态取 JWT 用户, 旧网关和应用态取 operator
+func PortalSessionUser(authCtx *AuthContext, operator string) (string, error) {
+	if authCtx.IsBKBCSUser() {
+		return authCtx.Username, nil
+	}
+	if operator == "" {
+		return "", errors.New("operator is required")
+	}
+	return operator, nil
+}
+
+// ValidatePortalContainerNamespace 开放接口按容器实际所在的命名空间校验, 用户态校验用户权限,
+// 应用态只校验共享集群命名空间归属, 旧网关校验 App 凭证
 // CredentialRequired 校验的是请求体中的 namespace, container_id 模式下与容器实际所在的命名空间可能不一致
-func ValidateCredContainerNamespace(authCtx *AuthContext, namespace string) error {
+func ValidatePortalContainerNamespace(c *gin.Context, authCtx *AuthContext, namespace string) error {
 	if namespace == "" {
 		return errors.New("namespace is required")
 	}
-	return checkAppCredScope(authCtx, authCtx.BKAppCode(), namespace)
+	opts := portalAuthorizeOptions(authCtx, namespace, func() error {
+		return ValidateContainerNamespace(c, authCtx, namespace)
+	})
+	opts.CheckSystemPerm = func(middleauth.AuthUser) (bool, error) {
+		if err := checkSharedClusterNamespace(c, authCtx, namespace); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return middleauth.Authorize(authCtx.authUser(), opts)
 }
 
 func checkAppCredScope(authCtx *AuthContext, bkAppCode, namespace string) error {

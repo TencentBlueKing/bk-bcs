@@ -5,7 +5,7 @@ go 1.25.0
 replace (
 	github.com/Tencent/bk-bcs/bcs-common => ../../bcs-common
 	github.com/Tencent/bk-bcs/bcs-common/common/kms => ../../bcs-common/common/kms
-	github.com/Tencent/bk-bcs/bcs-services/pkg => github.com/Tencent/bk-bcs/bcs-services/pkg v0.0.0-20260703073010-610df57086a6
+	github.com/Tencent/bk-bcs/bcs-services/pkg => ../pkg
 	github.com/databus23/helm-diff/v3 => github.com/databus23/helm-diff/v3 v3.9.11
 	helm.sh/helm/v3 => github.com/OvertimeDog/helm/v3 v3.17.3-tx.3
 	k8s.io/api => k8s.io/api v0.32.2

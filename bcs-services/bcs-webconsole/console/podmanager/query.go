@@ -257,7 +257,7 @@ func QueryAuthPodCtx(ctx context.Context, clusterId, username string, consoleQue
 
 // OpenQuery openapi 参数
 type OpenQuery struct {
-	Operator        string   `json:"operator" binding:"required"`
+	Operator        string   `json:"operator"`          // 旧网关和应用态必填, bk-bcs 网关用户态不使用
 	Viewers         []string `json:"viewers"`           // 可共享查看
 	SessionTimeout  int64    `json:"session_timeout"`   // session 过期时间, 单位分钟
 	ConnIdleTimeout int64    `json:"conn_idle_timeout"` // 空闲时间, 单位分钟

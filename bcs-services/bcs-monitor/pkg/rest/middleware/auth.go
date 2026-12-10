@@ -14,12 +14,13 @@
 package middleware
 
 import (
+	"crypto/rsa"
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 
 	jwtauth "github.com/Tencent/bk-bcs/bcs-common/pkg/auth/jwt"
+	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
 	authutils "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/utils"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/render"
@@ -32,14 +33,9 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-monitor/pkg/rest"
 )
 
-const (
-	// InnerClientHeaderKey is the key for client in header
-	InnerClientHeaderKey = "X-Bcs-Client"
-	// AuthorizationHeaderKey is the key for authorization in header
-	AuthorizationHeaderKey = "Authorization"
-	// CustomUsernameHeaderKey is the key for custom username in header
-	CustomUsernameHeaderKey = "X-Bcs-Username"
-)
+var bcsAuth = middleauth.NewHTTPAuth(middleauth.NewRSAJWTDecoder(func() *rsa.PublicKey {
+	return config.G.BCS.JWTPubKeyObj
+})).RequireToken()
 
 // AuthenticationRequired API类型, 兼容多种认证模式
 func AuthenticationRequired(next http.Handler) http.Handler {
@@ -73,40 +69,24 @@ func ProjectAuthorization(next http.Handler) http.Handler {
 			_ = render.Render(w, r, rest.AbortWithWithForbiddenError(restContext, err))
 			return
 		}
-
 		projectID := restContext.ProjectId
-		clusterID := restContext.ClusterId
-		user := authutils.UserInfo{
-			TenantId:   restContext.TenantId,
-			BkUserName: restContext.Username,
-		}
-
-		// check cluster
-		cls, err := bcs.GetCluster(clusterID)
-		if err != nil {
+		if err = checkClusterProject(restContext.ClusterId, projectID); err != nil {
 			_ = render.Render(w, r, rest.AbortWithWithForbiddenError(restContext, err))
-			return
-		}
-		if !cls.IsShared && cls.ProjectID != projectID {
-			_ = render.Render(w, r, rest.AbortWithWithForbiddenError(restContext, fmt.Errorf("cluster is invalid")))
 			return
 		}
 
-		// call iam
-		client, err := iam.GetProjectPermClient(restContext.TenantId)
+		// 应用态只开放给受信任的 app_code，不校验权限中心
+		err = middleauth.Authorize(restContext.AuthUser(), middleauth.AuthorizeOptions{
+			CheckUserPerm: func(user middleauth.AuthUser) (bool, error) {
+				client, errLocal := iam.GetProjectPermClient(restContext.TenantId)
+				if errLocal != nil {
+					return false, errLocal
+				}
+				return permResult(client.CanViewProject(user.GetUsername(), projectID))
+			},
+		})
 		if err != nil {
-			_ = render.Render(w, r, rest.AbortWithWithForbiddenError(restContext, err))
-			return
-		}
-		allow, url, resources, err := client.CanViewProject(user.BkUserName, projectID)
-		if err != nil {
-			_ = render.Render(w, r, rest.AbortWithWithForbiddenError(restContext, err))
-			return
-		}
-		if !allow {
-			// 构建权限信息
-			perms := setResourceActions(resources, url)
-			_ = render.Render(w, r, rest.AbortWithForbiddenWithPerms(restContext, perms))
+			renderAuthorizationError(w, r, restContext, err)
 			return
 		}
 
@@ -122,44 +102,64 @@ func ClusterAuthorization(next http.Handler) http.Handler {
 			_ = render.Render(w, r, rest.AbortWithWithForbiddenError(restContext, err))
 			return
 		}
-
 		projectID := restContext.ProjectId
 		clusterID := restContext.ClusterId
-		user := authutils.UserInfo{
-			TenantId:   restContext.TenantId,
-			BkUserName: restContext.Username,
-		}
-
-		// check cluster
-		cls, err := bcs.GetCluster(clusterID)
-		if err != nil {
+		if err = checkClusterProject(clusterID, projectID); err != nil {
 			_ = render.Render(w, r, rest.AbortWithWithForbiddenError(restContext, err))
-			return
-		}
-		if !cls.IsShared && cls.ProjectID != projectID {
-			_ = render.Render(w, r, rest.AbortWithWithForbiddenError(restContext, fmt.Errorf("cluster is invalid")))
 			return
 		}
 
-		// call iam
-		client, err := iam.GetClusterPermClient(restContext.TenantId)
+		// 应用态只开放给受信任的 app_code，不校验权限中心
+		err = middleauth.Authorize(restContext.AuthUser(), middleauth.AuthorizeOptions{
+			CheckUserPerm: func(user middleauth.AuthUser) (bool, error) {
+				client, errLocal := iam.GetClusterPermClient(restContext.TenantId)
+				if errLocal != nil {
+					return false, errLocal
+				}
+				return permResult(client.CanViewCluster(user.GetUsername(), projectID, clusterID))
+			},
+		})
 		if err != nil {
-			_ = render.Render(w, r, rest.AbortWithWithForbiddenError(restContext, err))
-			return
-		}
-		allow, url, resources, err := client.CanViewCluster(user.BkUserName, projectID, clusterID)
-		if err != nil {
-			_ = render.Render(w, r, rest.AbortWithWithForbiddenError(restContext, err))
-			return
-		}
-		if !allow {
-			perms := setResourceActions(resources, url)
-			_ = render.Render(w, r, rest.AbortWithForbiddenWithPerms(restContext, perms))
+			renderAuthorizationError(w, r, restContext, err)
 			return
 		}
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+// checkClusterProject 独立集群必须属于当前项目
+func checkClusterProject(clusterID, projectID string) error {
+	cls, err := bcs.GetCluster(clusterID)
+	if err != nil {
+		return err
+	}
+	if !cls.IsShared && cls.ProjectID != projectID {
+		return fmt.Errorf("cluster is invalid")
+	}
+	return nil
+}
+
+// permResult 权限中心无权限时返回需要申请的权限
+func permResult(allow bool, url string, resources []authutils.ResourceAction, err error) (bool, error) {
+	if err != nil {
+		return false, err
+	}
+	if !allow {
+		return false, &authutils.PermDeniedError{Perms: authutils.PermData{ApplyURL: url, ActionList: resources}}
+	}
+	return true, nil
+}
+
+func renderAuthorizationError(w http.ResponseWriter, r *http.Request, c *rest.Context, err error) {
+	var permErr *authutils.PermDeniedError
+	if errors.As(err, &permErr) {
+		if perms := setResourceActions(permErr.Perms.ActionList, permErr.Perms.ApplyURL); perms != nil {
+			_ = render.Render(w, r, rest.AbortWithForbiddenWithPerms(c, perms))
+			return
+		}
+	}
+	_ = render.Render(w, r, rest.AbortWithWithForbiddenError(c, err))
 }
 
 // setResourceActions 设置需要申请的权限
@@ -210,31 +210,6 @@ func initContextWithDevEnv(r *http.Request, c *rest.Context) bool {
 	return false
 }
 
-// BCSJWTDecode BCS 网关 JWT 解码
-func BCSJWTDecode(jwtToken string) (*rest.UserClaimsInfo, error) {
-	if config.G.BCS.JWTPubKeyObj == nil {
-		return nil, errors.New("jwt public key not set")
-	}
-
-	token, err := jwt.ParseWithClaims(jwtToken, &rest.UserClaimsInfo{}, func(token *jwt.Token) (interface{}, error) {
-		return config.G.BCS.JWTPubKeyObj, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	if !token.Valid {
-		return nil, errors.New("jwt token not valid")
-	}
-
-	claims, ok := token.Claims.(*rest.UserClaimsInfo)
-	if !ok {
-		return nil, errors.New("jwt token not bcs issuer")
-
-	}
-	return claims, nil
-}
-
 // BKAPIGWJWTDecode 蓝鲸APIGW JWT 解析
 func BKAPIGWJWTDecode(jwtToken string) (*rest.APIGWToken, error) {
 	if config.G.BKAPIGW.JWTPubKeyObj == nil {
@@ -260,56 +235,27 @@ func BKAPIGWJWTDecode(jwtToken string) (*rest.APIGWToken, error) {
 	return claims, nil
 }
 
-// initContextWithBCSJwt BCS APISix JWT 鉴权
+// initContextWithBCSJwt BCS 网关 JWT 认证
 func initContextWithBCSJwt(r *http.Request, c *rest.Context) bool {
-	tokenString := r.Header.Get("Authorization")
-	if len(tokenString) == 0 || !strings.HasPrefix(tokenString, "Bearer ") {
-		return false
-	}
-	tokenString = tokenString[7:]
-
-	claims, err := BCSJWTDecode(tokenString)
+	user, err := bcsAuth.Authenticate(r)
 	if err != nil {
 		return false
 	}
-	username := getUsername(r, claims)
 
-	claims.UserName = username
-	c.BindBCS = claims
-	c.TenantId = claims.TenantId
-	c.Username = username
+	c.BindBCS = &user
+	c.TenantId = user.TenantId
+	c.Username = user.GetUsername()
 	return true
 }
 
-// getUsername 获取用户名
-func getUsername(r *http.Request, claims *rest.UserClaimsInfo) string {
-	clientName := ""
-	username := claims.UserName
-	if claims.SubType == jwtauth.Client.String() {
-		clientName = claims.ClientID
+// IsBKBCSGatewayRequest 请求是否携带 bk-bcs 网关签发的有效 jwt
+func IsBKBCSGatewayRequest(r *http.Request) bool {
+	user, err := bcsAuth.Authenticate(r)
+	if err != nil || !user.FromBKBCSGateway() {
+		return false
 	}
-
-	if len(claims.BKAppCode) != 0 {
-		clientName = claims.BKAppCode
-	}
-
-	if clientName != "" {
-		cusUsername := r.Header.Get(CustomUsernameHeaderKey)
-		if cusUsername != "" {
-			username = cusUsername
-		}
-	}
-
-	// 优先级 username > clientName > innerClientHeader
-	if username != "" {
-		return username
-	}
-
-	if clientName != "" {
-		return clientName
-	}
-
-	return r.Header.Get(InnerClientHeaderKey)
+	// bk-bcs 网关只签发用户态和应用态 jwt
+	return user.SubType == jwtauth.User.String() || user.IsSystem()
 }
 
 func initContextWithAPIGW(r *http.Request, c *rest.Context) bool {

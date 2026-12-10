@@ -49,6 +49,8 @@ type TokenAuthConfig struct {
 	sourceBasicAuthEnabled bool
 	// Only token in this type will be considered as valid
 	ValidTokenType uint
+	// SystemEnabled 是否接受 bk-bcs 网关应用态 jwt
+	SystemEnabled bool
 }
 
 // GetUser get specified user according token
@@ -142,6 +144,8 @@ func (ta *TokenAuthenticater) GetJWTUser() *models.BcsUser {
 			return nil
 		}
 		username = jwtUser.ClientID
+	case jwt.System.String():
+		return ta.systemUser(jwtUser)
 	default:
 		blog.Log(ta.req.Context()).Errorf("invalid jwt user: %v", jwtUser)
 		return nil
@@ -163,6 +167,35 @@ func (ta *TokenAuthenticater) GetJWTUser() *models.BcsUser {
 	}
 	user.ExpiresAt = time.Unix(jwtUser.ExpiresAt, 0)
 	return user
+}
+
+// systemUser 应用态以 bk_app_code 作为操作人；不查 DB，避免与同名用户的类型混用
+func (ta *TokenAuthenticater) systemUser(jwtUser *jwt.UserClaimsInfo) *models.BcsUser {
+	ctx := ta.req.Context()
+	if !ta.config.SystemEnabled {
+		blog.Log(ctx).Errorf("system jwt is not allowed, bk_app_code: %s", jwtUser.BKAppCode)
+		return nil
+	}
+	if jwtUser.GetIssuer() != jwt.BCSAuthPluginIssuer || jwtUser.BKAppCode == "" {
+		blog.Log(ctx).Errorf("invalid system jwt, issuer: %s, bk_app_code: %s",
+			jwtUser.GetIssuer(), jwtUser.BKAppCode)
+		return nil
+	}
+	tenantID := jwtUser.TenantId
+	if tenantID == "" {
+		tenantID = utils.DefaultTenantID
+	}
+	if headerTenantID := ta.req.Header.Get(utils.HeaderTenantID); headerTenantID != "" && headerTenantID != tenantID {
+		blog.Log(ctx).Errorf("system jwt tenant %s mismatch header tenant %s", tenantID, headerTenantID)
+		return nil
+	}
+	return &models.BcsUser{
+		Name:      jwtUser.BKAppCode,
+		UserType:  models.PlainUser,
+		TenantID:  tenantID,
+		SubType:   jwt.System.String(),
+		ExpiresAt: time.Unix(jwtUser.ExpiresAt, 0),
+	}
 }
 
 // AdminAuthFunc auth filter
@@ -208,10 +241,27 @@ func ManagerAuthFunc(rb *restful.RouteBuilder) *restful.RouteBuilder {
 	return rb
 }
 
+// SystemTokenAuthenticateV2Func token filter, accept bk-bcs gateway system jwt
+func SystemTokenAuthenticateV2Func(rb *restful.RouteBuilder) *restful.RouteBuilder {
+	rb.Filter(SystemTokenAuthenticateV2)
+	return rb
+}
+
 // TokenAuthenticateV2 uesr token verification
 func TokenAuthenticateV2(request *restful.Request, response *restful.Response, chain *restful.FilterChain) {
+	tokenAuthenticateV2(request, response, chain, false)
+}
+
+// SystemTokenAuthenticateV2 user token verification, accept bk-bcs gateway system jwt
+func SystemTokenAuthenticateV2(request *restful.Request, response *restful.Response, chain *restful.FilterChain) {
+	tokenAuthenticateV2(request, response, chain, true)
+}
+
+func tokenAuthenticateV2(request *restful.Request, response *restful.Response, chain *restful.FilterChain,
+	systemEnabled bool) {
 	authenticater := newTokenAuthenticater(request.Request, &TokenAuthConfig{
 		SourceBearerEnabled: true,
+		SystemEnabled:       systemEnabled,
 	})
 	user := authenticater.GetUser()
 	if user == nil || user.HasExpired() {
@@ -277,6 +327,9 @@ func ProjectViewAuthorization(request *restful.Request, response *restful.Respon
 		utils.ResponseParamsError(response, errors.ErrProjectNotFound)
 		return
 	}
+	if systemProjectAuthorization(request, response, chain, project) {
+		return
+	}
 	permCtx := &PermCtx{ResourceType: "project", ProjectID: project.ProjectID}
 	PermsAuthFunc("project_view", permCtx)(request, response, chain)
 }
@@ -288,8 +341,43 @@ func ProjectEditAuthorization(request *restful.Request, response *restful.Respon
 		utils.ResponseParamsError(response, errors.ErrProjectNotFound)
 		return
 	}
+	if systemProjectAuthorization(request, response, chain, project) {
+		return
+	}
 	permCtx := &PermCtx{ResourceType: "project", ProjectID: project.ProjectID}
 	PermsAuthFunc("project_edit", permCtx)(request, response, chain)
+}
+
+// systemProjectAuthorization 应用态不走权限中心，只校验项目租户；返回 true 表示已处理请求
+func systemProjectAuthorization(request *restful.Request, response *restful.Response, chain *restful.FilterChain,
+	project *component.Project) bool {
+	user := utils.GetUserFromAttribute(request)
+	if user == nil || !user.IsSystem() {
+		return false
+	}
+	if err := checkSystemProjectTenant(project, utils.GetTenantIDFromAttribute(request)); err != nil {
+		blog.Log(request.Request.Context()).Errorf("system caller %s denied: %s", user.Name, err.Error())
+		utils.ResponsePermissionError(response, err)
+		return true
+	}
+	chain.ProcessFilter(request, response)
+	return true
+}
+
+// checkSystemProjectTenant 多租户模式下项目租户（为空按 default）必须与请求租户一致
+func checkSystemProjectTenant(project *component.Project, tenantID string) error {
+	if !config.GetGlobalConfig().Tenant.IsMultiTenantEnabled() {
+		return nil
+	}
+	projectTenantID := project.TenantID
+	if projectTenantID == "" {
+		projectTenantID = utils.DefaultTenantID
+	}
+	if projectTenantID != tenantID {
+		return fmt.Errorf("project %s belongs to tenant %s, request tenant %s",
+			project.ProjectCode, projectTenantID, tenantID)
+	}
+	return nil
 }
 
 // ManagerAuth manager token verification

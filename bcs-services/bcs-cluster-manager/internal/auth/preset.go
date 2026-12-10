@@ -68,6 +68,7 @@ var NoCheckTenantMethod = []string{
 
 	// Operator Biz
 	"ClusterManager.GetBizTopologyHost",
+	"ClusterManager.ListBusinessCluster",
 	"ClusterManager.GetTopologyNodes",
 	"ClusterManager.GetTopologyHostIdsNodes",
 	"ClusterManager.GetHostsDetails",

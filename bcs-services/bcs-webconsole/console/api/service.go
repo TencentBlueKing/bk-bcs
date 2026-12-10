@@ -42,8 +42,6 @@ import (
 const (
 	// FileSizeUnitMb xxx
 	FileSizeUnitMb = 1024 * 1024
-	// FileSizeLimits xxx
-	FileSizeLimits = 30
 )
 
 type service struct {
@@ -56,7 +54,16 @@ func NewRouteRegistrar(opts *route.Options) route.Registrar {
 }
 
 // RegisterRoute xxx
-func (s service) RegisterRoute(router gin.IRoutes) {
+func (s service) RegisterRoute(router gin.IRouter) {
+	// 文件上传下载, 仅凭 websocket session 鉴权
+	// 网关对 /api/sessions/ 前缀免登录放行, 该前缀下新增的接口必须同样挂载 WebSocketSessionRequired
+	// 必须在 router.Use 之前创建分组, 否则会继承下方的 APIAuthRequired
+	file := router.Group("", route.WebSocketSessionRequired(), tracing.FileTransferMiddleware())
+	file.POST("/api/sessions/:sessionId/upload/", metrics.RequestCollect("Upload"), s.UploadHandler)
+	file.GET("/api/sessions/:sessionId/download/", metrics.RequestCollect("Download"), s.DownloadHandler)
+	file.GET("/api/sessions/:sessionId/download/check/", metrics.RequestCollect("CheckDownload"),
+		s.CheckDownloadHandler)
+
 	api := router.Use(route.APIAuthRequired(), route.TenantCheck(), gintrace.Middleware(tracing.ServiceName))
 
 	// 用户登入态鉴权, session鉴权
@@ -70,17 +77,13 @@ func (s service) RegisterRoute(router gin.IRoutes) {
 	api.GET("/api/portal/sessions/:sessionId/",
 		metrics.RequestCollect("CreatePortalSession"), s.CreatePortalSession)
 	api.POST("/api/portal/projects/:projectId/clusters/:clusterId/container/",
-		metrics.RequestCollect("CreateContainerPortalSession"), route.CredentialRequired(), s.CreateContainerPortalSession)
+		metrics.RequestCollect("CreateContainerPortalSession"), route.CredentialRequired(),
+		route.AuditHandler(), s.CreateContainerPortalSession)
 	api.POST("/api/portal/projects/:projectId/clusters/:clusterId/cluster/",
 		metrics.RequestCollect("CreateClusterPortalSession"), route.CredentialRequired(), s.CreateClusterPortalSession)
 
 	// websocket协议, session鉴权
 	api.GET("/ws/sessions/:sessionId/", metrics.RequestCollect("BCSWebSocket"), s.BCSWebSocketHandler)
-
-	// 文件上传下载
-	api.POST("/api/sessions/:sessionId/upload/", metrics.RequestCollect("Upload"), s.UploadHandler)
-	api.GET("/api/sessions/:sessionId/download/", metrics.RequestCollect("Download"), s.DownloadHandler)
-	api.GET("/api/sessions/:sessionId/download/check/", metrics.RequestCollect("CheckDownload"), s.CheckDownloadHandler)
 
 	// 用户命令延时统计api
 	api.PUT("/api/command/delay/:username", metrics.RequestCollect("SetUserDelaySwitch"),
@@ -269,6 +272,12 @@ func (s *service) CreateContainerPortalSession(c *gin.Context) {
 		return
 	}
 
+	sessionUser, err := route.PortalSessionUser(authCtx, consoleQuery.Operator)
+	if err != nil {
+		rest.APIError(c, i18n.T(c, "请求参数错误: %s", err))
+		return
+	}
+
 	// 自定义命令行
 	commands, err := consoleQuery.SplitCommand()
 	if err != nil {
@@ -283,18 +292,21 @@ func (s *service) CreateContainerPortalSession(c *gin.Context) {
 		return
 	}
 
-	if err = route.ValidateCredContainerNamespace(authCtx, podCtx.Namespace); err != nil {
+	if err = route.ValidatePortalContainerNamespace(c, authCtx, podCtx.Namespace); err != nil {
 		rest.APIForbidden(c, err.Error())
 		return
 	}
 
 	podCtx.ProjectId = authCtx.ProjectId
-	// bkapigw 校验, 使用 Operator 做用户标识
-	podCtx.Username = consoleQuery.Operator
+	podCtx.Username = sessionUser
+	authCtx.Operator = sessionUser
 	// 设置临时 session 过期时间
 	podCtx.ConnIdleTimeout = consoleQuery.ConnIdleTimeout
 	podCtx.SessionTimeout = consoleQuery.SessionTimeout
-	podCtx.Viewers = consoleQuery.Viewers
+	// bk-bcs 网关不支持共享查看
+	if !authCtx.FromBKBCSGateway() {
+		podCtx.Viewers = consoleQuery.Viewers
+	}
 
 	if len(commands) > 0 {
 		podCtx.Commands = commands

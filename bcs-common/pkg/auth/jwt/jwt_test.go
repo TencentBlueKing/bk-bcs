@@ -15,6 +15,7 @@ package jwt
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/golang-jwt/jwt/v4"
 )
@@ -78,6 +79,85 @@ func TestJWTClient_JWTDecode(t *testing.T) {
 	}
 
 	t.Logf("%+v", user)
+}
+
+func TestJWTClient_JWTSignRejectSystem(t *testing.T) {
+	cli, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cli.JWTSign(&UserInfo{
+		SubType:     System.String(),
+		ClientName:  "app",
+		ExpiredTime: 100,
+	})
+	if err != ErrJWtSubType {
+		t.Fatalf("expect ErrJWtSubType, got %v", err)
+	}
+}
+
+func TestJWTClient_JWTDecodeSystemClaims(t *testing.T) {
+	cli, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := &UserClaimsInfo{
+		SubType:   System.String(),
+		TenantId:  "t1",
+		BKAppCode: "app",
+		Gateway:   GatewayBKBCS,
+		StandardClaims: &jwt.StandardClaims{
+			ExpiresAt: time.Now().Add(time.Minute).Unix(),
+			Issuer:    BCSAuthPluginIssuer,
+		},
+	}
+	token, err := jwt.NewWithClaims(BCSJWTSigningMethod, claims).SignedString(cli.signKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := cli.JWTDecode(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SubType != System.String() || got.Gateway != GatewayBKBCS || got.BKAppCode != "app" ||
+		got.TenantId != "t1" || got.GetIssuer() != BCSAuthPluginIssuer {
+		t.Fatalf("unexpected claims: %+v", got)
+	}
+}
+
+func TestJWTDecodeWithoutStandardClaims(t *testing.T) {
+	cli, err := NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := jwt.NewWithClaims(BCSJWTSigningMethod, jwt.MapClaims{
+		"sub_type": User.String(),
+		"username": username,
+	}).SignedString(cli.signKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := cli.JWTDecode(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.StandardClaims == nil || got.GetIssuer() != "" || got.ExpiresAt != 0 {
+		t.Fatalf("unexpected standard claims: %+v", got.StandardClaims)
+	}
+}
+
+func TestUserClaimsInfo_GetIssuer(t *testing.T) {
+	var nilClaims *UserClaimsInfo
+	if nilClaims.GetIssuer() != "" {
+		t.Fatal("nil claims should return empty issuer")
+	}
+	if (&UserClaimsInfo{}).GetIssuer() != "" {
+		t.Fatal("claims without standard claims should return empty issuer")
+	}
+	c := &UserClaimsInfo{StandardClaims: &jwt.StandardClaims{Issuer: JWTIssuer}}
+	if c.GetIssuer() != JWTIssuer {
+		t.Fatalf("expect %s, got %s", JWTIssuer, c.GetIssuer())
+	}
 }
 
 func newErrPubKeyClient() (*JWTClient, error) {

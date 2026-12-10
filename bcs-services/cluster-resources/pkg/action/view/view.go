@@ -73,7 +73,7 @@ func NewViewAction(model store.ClusterResourcesModel) *ViewAction {
 }
 
 func (v *ViewAction) checkAccess(ctx context.Context) error {
-	if config.G.Auth.Disabled {
+	if config.G.Auth.Disabled || ctxkey.IsSystemCaller(ctx) {
 		return nil
 	}
 	project, err := project.FromContext(ctx)

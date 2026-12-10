@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"time"
 
+	middleauth "github.com/Tencent/bk-bcs/bcs-services/pkg/bcs-auth/middleware"
 	httpin_integration "github.com/ggicci/httpin/integration"
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v4"
@@ -32,22 +33,22 @@ func init() {
 // Context xxx
 type Context struct {
 	*http.Request
-	RequestId         string          `json:"request_id"`
-	StartTime         time.Time       `json:"start_time"`
-	Operator          string          `json:"operator"`
-	Username          string          `json:"username"`
-	TenantId          string          `json:"tenant_id"`
-	ProjectId         string          `json:"project_id"`
-	ProjectCode       string          `json:"project_code"`
-	TenantProjectCode string          `json:"tenant_project_code"`
-	ClusterId         string          `json:"cluster_id"`
-	SharedCluster     bool            `json:"shared_cluster"`
-	HandleName        string          `json:"handle_name"`
-	BindEnv           *EnvToken       `json:"bind_env"`
-	BindBCS           *UserClaimsInfo `json:"bind_bcs"`
-	BindAPIGW         *APIGWToken     `json:"bind_apigw"`
-	BindCluster       *bcs.Cluster    `json:"bind_cluster"`
-	BindProject       *bcs.Project    `json:"bind_project"`
+	RequestId         string               `json:"request_id"`
+	StartTime         time.Time            `json:"start_time"`
+	Operator          string               `json:"operator"`
+	Username          string               `json:"username"`
+	TenantId          string               `json:"tenant_id"`
+	ProjectId         string               `json:"project_id"`
+	ProjectCode       string               `json:"project_code"`
+	TenantProjectCode string               `json:"tenant_project_code"`
+	ClusterId         string               `json:"cluster_id"`
+	SharedCluster     bool                 `json:"shared_cluster"`
+	HandleName        string               `json:"handle_name"`
+	BindEnv           *EnvToken            `json:"bind_env"`
+	BindBCS           *middleauth.AuthUser `json:"bind_bcs"`
+	BindAPIGW         *APIGWToken          `json:"bind_apigw"`
+	BindCluster       *bcs.Cluster         `json:"bind_cluster"`
+	BindProject       *bcs.Project         `json:"bind_project"`
 }
 
 // WriteAttachment 提供附件下载能力
@@ -87,15 +88,15 @@ func (a *APIGWToken) String() string {
 	return fmt.Sprintf("<%s, %v>", a.App.AppCode, a.App.Verified)
 }
 
-// UserClaimsInfo custom jwt claims
-type UserClaimsInfo struct {
-	SubType      string `json:"sub_type"`
-	UserName     string `json:"username"`
-	TenantId     string `json:"tenant_id"`
-	BKAppCode    string `json:"bk_app_code"`
-	ClientID     string `json:"client_id"`
-	ClientSecret string `json:"client_secret"`
-	// https://tools.ietf.org/html/rfc7519#section-4.1
-	// aud: 接收jwt一方; exp: jwt过期时间; jti: jwt唯一身份认证; IssuedAt: 签发时间; Issuer: jwt签发者
-	*jwt.StandardClaims
+// IsSystem 是否为 bk-bcs 网关应用态调用
+func (c *Context) IsSystem() bool {
+	return c.BindBCS != nil && c.BindBCS.IsSystem()
+}
+
+// AuthUser 鉴权用户, 非 BCS JWT 认证时只有用户名
+func (c *Context) AuthUser() middleauth.AuthUser {
+	if c.BindBCS != nil {
+		return *c.BindBCS
+	}
+	return middleauth.AuthUser{Username: c.Username}
 }

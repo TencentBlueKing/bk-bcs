@@ -9,6 +9,10 @@
 | `/data/bk-bcs/` | `bk-bcs`（默认） | 新网关，按资源区分用户态与应用态；新接口只加到这里 |
 | `/data/bcs-api-gateway/` | `bcs-api-gateway` | 旧网关，资源冻结（只减不增），只有社区版 1.31 同步，1.32 移除 |
 
+旧网关冻结的例外：为兼容仍走旧网关的调用方，把 `bk-bcs` 中调用方需要的 cluster-resources 用户态接口同步补到了旧网关 —— `get_events_by_post`（POST 查集群事件）、`list_po`、`get_po`、`fetch_multi_cluster_resource`，逐个与 `bk-bcs` 同名资源的对外路径、后端路径、tag 保持一致（用户态、不公开、不可申请）。除这几个资源外旧网关不再新增资源。
+
+事件与多集群资源接口的 tag 两个网关统一为 `ClusterResources`：`get_events` / `get_events_by_post` 从 `Cluster` 改为 `ClusterResources`（旧网关因此新增 `ClusterResources` 分组，目前含上述 5 个资源），两个网关共享资源的 tag 保持一致（测试 `test_shared_resources_keep_legacy_tags` 校验）。
+
 ## 环境变量依赖
 
 
@@ -62,6 +66,7 @@
 | 应用态 | `system_xxx` | `/system/...` | `/bcsapi/v4/system/{module}/...` | 只校验应用；不公开、不可申请 |
 
 - 旧网关的资源按接口归类为用户态、应用态或双态（同时注册 `xxx` 和 `system_xxx`）：系统回调、平台级全量数据、无用户上下文的自动化接口为应用态；有用户上下文的周边系统一律走用户态。
+- webconsole 开放接口为双态：用户态 `create_web_console_sessions` 以网关认证的用户创建会话，请求体没有 `operator`、`viewers`；应用态 `system_create_web_console_sessions` 以 `operator` 指定会话用户，不校验 webconsole 应用白名单。两者都不支持 `viewers`。
 - bcs-ui 调用而旧网关没有的接口注册为用户态资源，不公开、不可申请。只声明了路径参数，请求参数后续补充。
 - 只有 MCP Server 引用的资源公开（`isPublic: true`），其余资源（包括旧网关迁来的公开资源）都不公开；MCP 增减资源时需同步调整 `isPublic`。
 - 不注册整模块转发资源，所有资源 `matchSubpath: false`。federation-manager、mesh-manager、platform-manager 的接口暂不加入。
