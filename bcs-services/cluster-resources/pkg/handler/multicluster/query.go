@@ -735,9 +735,13 @@ func buildList(ctx context.Context, resources []*storage.Resource) map[string]in
 var containerSpecPaths = map[string]string{
 	constants.Po:     "spec",
 	constants.Deploy: "spec.template.spec",
+	constants.STS:    "spec.template.spec",
+	constants.DS:     "spec.template.spec",
+	constants.Job:    "spec.template.spec",
+	constants.CJ:     "spec.jobTemplate.spec.template.spec",
 }
 
-// pruneResource 裁剪资源数据，Pod/Deployment 额外补充容器数据
+// pruneResource 裁剪资源数据，Pod/Deployment 等工作负载额外补充容器数据
 func pruneResource(kind string, data map[string]interface{},
 	pruneFunc func(manifest map[string]interface{}) map[string]interface{}) map[string]interface{} {
 	manifest := pruneFunc(data)
@@ -745,7 +749,7 @@ func pruneResource(kind string, data map[string]interface{},
 	return manifest
 }
 
-// attachContainerInfo 为 Pod/Deployment 补充容器数据
+// attachContainerInfo 为支持的工作负载补充容器数据
 func attachContainerInfo(kind string, data, manifest map[string]interface{}) {
 	specPath, ok := containerSpecPaths[kind]
 	if !ok {

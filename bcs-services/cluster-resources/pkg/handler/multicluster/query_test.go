@@ -131,6 +131,35 @@ func TestPruneResourceWithContainerInfo(t *testing.T) {
 	assert.Equal(t, []interface{}{},
 		deployManifest["metadata"].(map[string]interface{})["ownerReferences"])
 
+	stsData := map[string]interface{}{
+		"apiVersion": "apps/v1",
+		"kind":       resCsts.STS,
+		"metadata":   map[string]interface{}{"name": "test-sts"},
+		"spec": map[string]interface{}{
+			"replicas": 1,
+			"template": map[string]interface{}{
+				"spec": map[string]interface{}{
+					"containers": []interface{}{
+						map[string]interface{}{"name": "aaa", "image": "xxx"},
+					},
+					"initContainers": []interface{}{
+						map[string]interface{}{"name": "bbb", "image": "yyy"},
+					},
+				},
+			},
+		},
+	}
+	stsManifest := pruneResource(resCsts.STS, stsData, formatter.PruneSTS)
+	stsSpec := stsManifest["spec"].(map[string]interface{})
+	assert.Equal(t, 1, stsSpec["replicas"])
+	stsPodSpec := stsSpec["template"].(map[string]interface{})["spec"].(map[string]interface{})
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{"name": "aaa", "image": "xxx"},
+	}, stsPodSpec["containers"])
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{"name": "bbb", "image": "yyy"},
+	}, stsPodSpec["initContainers"])
+
 	// 其他资源类型不补充容器数据
 	cmManifest := pruneResource(resCsts.CM, map[string]interface{}{},
 		func(manifest map[string]interface{}) map[string]interface{} {
@@ -158,4 +187,63 @@ func TestPruneResourceWithContainerInfo(t *testing.T) {
 	// Pod 未分配 podIP 时返回 nil（JSON 中为 null）
 	podNoIPManifest := pruneResource(resCsts.Po, map[string]interface{}{}, formatter.PrunePod)
 	assert.Nil(t, podNoIPManifest["status"].(map[string]interface{})["podIP"])
+}
+
+func TestPruneResourceWithContainerInfoForWorkloads(t *testing.T) {
+	podTemplateData := func() map[string]interface{} {
+		return map[string]interface{}{
+			"spec": map[string]interface{}{
+				"template": map[string]interface{}{
+					"spec": map[string]interface{}{
+						"containers": []interface{}{
+							map[string]interface{}{"name": "aaa", "image": "xxx"},
+						},
+						"initContainers": []interface{}{
+							map[string]interface{}{"name": "bbb", "image": "yyy"},
+						},
+					},
+				},
+			},
+		}
+	}
+	for _, kind := range []string{resCsts.DS, resCsts.Job} {
+		manifest := pruneResource(kind, podTemplateData(), formatter.GetPruneFunc(kind))
+		spec := manifest["spec"].(map[string]interface{})
+		podSpec := spec["template"].(map[string]interface{})["spec"].(map[string]interface{})
+		assert.Equal(t, []interface{}{
+			map[string]interface{}{"name": "aaa", "image": "xxx"},
+		}, podSpec["containers"])
+		assert.Equal(t, []interface{}{
+			map[string]interface{}{"name": "bbb", "image": "yyy"},
+		}, podSpec["initContainers"])
+	}
+
+	cjData := map[string]interface{}{
+		"spec": map[string]interface{}{
+			"jobTemplate": map[string]interface{}{
+				"spec": map[string]interface{}{
+					"template": map[string]interface{}{
+						"spec": map[string]interface{}{
+							"containers": []interface{}{
+								map[string]interface{}{"name": "aaa", "image": "xxx"},
+							},
+							"initContainers": []interface{}{
+								map[string]interface{}{"name": "bbb", "image": "yyy"},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	cjManifest := pruneResource(resCsts.CJ, cjData, formatter.PruneCJ)
+	cjSpec := cjManifest["spec"].(map[string]interface{})
+	cjJobSpec := cjSpec["jobTemplate"].(map[string]interface{})["spec"].(map[string]interface{})
+	cjPodSpec := cjJobSpec["template"].(map[string]interface{})["spec"].(map[string]interface{})
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{"name": "aaa", "image": "xxx"},
+	}, cjPodSpec["containers"])
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{"name": "bbb", "image": "yyy"},
+	}, cjPodSpec["initContainers"])
 }
