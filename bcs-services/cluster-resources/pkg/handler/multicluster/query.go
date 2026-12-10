@@ -731,22 +731,10 @@ func buildList(ctx context.Context, resources []*storage.Resource) map[string]in
 	return map[string]interface{}{"manifest": manifest, "manifestExt": manifestExt}
 }
 
-// containerSpecPath 容器信息所在字段路径
-type containerSpecPath struct {
-	Containers     string
-	InitContainers string
-}
-
-// containerSpecPaths 各资源类型容器信息的字段路径
-var containerSpecPaths = map[string]containerSpecPath{
-	constants.Po: {
-		Containers:     "spec.containers",
-		InitContainers: "spec.initContainers",
-	},
-	constants.Deploy: {
-		Containers:     "spec.template.spec.containers",
-		InitContainers: "spec.template.spec.initContainers",
-	},
+// containerSpecPaths 各资源类型容器信息所在的基础路径
+var containerSpecPaths = map[string]string{
+	constants.Po:     "spec",
+	constants.Deploy: "spec.template.spec",
 }
 
 // pruneResource 裁剪资源数据，Pod/Deployment 额外补充容器数据
@@ -759,15 +747,15 @@ func pruneResource(kind string, data map[string]interface{},
 
 // attachContainerInfo 为 Pod/Deployment 补充容器数据
 func attachContainerInfo(kind string, data, manifest map[string]interface{}) {
-	paths, ok := containerSpecPaths[kind]
+	specPath, ok := containerSpecPaths[kind]
 	if !ok {
 		return
 	}
 	metadata := getOrInitManifestMap(manifest, "metadata")
 	metadata["ownerReferences"] = mapx.GetList(data, "metadata.ownerReferences")
 	spec := getOrInitManifestMap(manifest, "spec")
-	spec["containers"] = simplifyContainers(mapx.GetList(data, paths.Containers))
-	spec["initContainers"] = simplifyContainers(mapx.GetList(data, paths.InitContainers))
+	spec["containers"] = simplifyContainers(mapx.GetList(data, specPath+".containers"))
+	spec["initContainers"] = simplifyContainers(mapx.GetList(data, specPath+".initContainers"))
 	// Pod 独有内容
 	if kind == constants.Po {
 		podIP, _ := mapx.GetItems(data, "status.podIP")

@@ -131,9 +131,30 @@ func TestPruneResourceWithContainerInfo(t *testing.T) {
 		deployManifest["metadata"].(map[string]interface{})["ownerReferences"])
 
 	// 其他资源类型不补充容器数据
-	cmManifest := pruneResource(resCsts.CM, map[string]interface{}{}, func(manifest map[string]interface{}) map[string]interface{} {
-		return map[string]interface{}{"kind": resCsts.CM}
-	})
+	cmManifest := pruneResource(resCsts.CM, map[string]interface{}{},
+		func(manifest map[string]interface{}) map[string]interface{} {
+			return map[string]interface{}{"kind": resCsts.CM}
+		})
 	_, ok = cmManifest["spec"]
 	assert.False(t, ok)
+
+	// Deployment只有 containers、没有initContainers时返回空数组
+	deployNoInitManifest := pruneResource(resCsts.Deploy,
+		map[string]interface{}{
+			"spec": map[string]interface{}{
+				"template": map[string]interface{}{
+					"spec": map[string]interface{}{
+						"containers": []interface{}{
+							map[string]interface{}{"name": "aaa", "image": "xxx"},
+						},
+					},
+				},
+			},
+		}, formatter.PruneDeploy)
+	assert.Equal(t, []interface{}{},
+		deployNoInitManifest["spec"].(map[string]interface{})["initContainers"])
+
+	// Pod 未分配 podIP 时返回 nil（JSON 中为 null）
+	podNoIPManifest := pruneResource(resCsts.Po, map[string]interface{}{}, formatter.PrunePod)
+	assert.Nil(t, podNoIPManifest["status"].(map[string]interface{})["podIP"])
 }
