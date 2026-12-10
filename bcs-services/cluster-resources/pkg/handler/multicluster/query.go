@@ -753,9 +753,9 @@ func attachContainerInfo(kind string, data, manifest map[string]interface{}) {
 	}
 	metadata := getOrInitManifestMap(manifest, "metadata")
 	metadata["ownerReferences"] = mapx.GetList(data, "metadata.ownerReferences")
-	spec := getOrInitManifestMap(manifest, "spec")
-	spec["containers"] = simplifyContainers(mapx.GetList(data, specPath+".containers"))
-	spec["initContainers"] = simplifyContainers(mapx.GetList(data, specPath+".initContainers"))
+	podSpec := getOrInitManifestMapByPath(manifest, specPath)
+	podSpec["containers"] = simplifyContainers(mapx.GetList(data, specPath+".containers"))
+	podSpec["initContainers"] = simplifyContainers(mapx.GetList(data, specPath+".initContainers"))
 	// Pod 独有内容
 	if kind == constants.Po {
 		podIP, _ := mapx.GetItems(data, "status.podIP")
@@ -773,6 +773,15 @@ func getOrInitManifestMap(manifest map[string]interface{}, key string) map[strin
 	m := map[string]interface{}{}
 	manifest[key] = m
 	return m
+}
+
+// getOrInitManifestMapByPath 按路径逐层获取或初始化 manifest 中的 map
+func getOrInitManifestMapByPath(manifest map[string]interface{}, path string) map[string]interface{} {
+	current := manifest
+	for _, key := range strings.Split(path, ".") {
+		current = getOrInitManifestMap(current, key)
+	}
+	return current
 }
 
 // simplifyContainers 提取容器名称与镜像

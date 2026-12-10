@@ -121,12 +121,13 @@ func TestPruneResourceWithContainerInfo(t *testing.T) {
 	deployManifest := pruneResource(resCsts.Deploy, deployData, formatter.PruneDeploy)
 	deploySpec := deployManifest["spec"].(map[string]interface{})
 	assert.Equal(t, 1, deploySpec["replicas"])
+	deployPodSpec := deploySpec["template"].(map[string]interface{})["spec"].(map[string]interface{})
 	assert.Equal(t, []interface{}{
 		map[string]interface{}{"name": "aaa", "image": "xxx"},
-	}, deploySpec["containers"])
+	}, deployPodSpec["containers"])
 	assert.Equal(t, []interface{}{
 		map[string]interface{}{"name": "bbb", "image": "yyy"},
-	}, deploySpec["initContainers"])
+	}, deployPodSpec["initContainers"])
 	assert.Equal(t, []interface{}{},
 		deployManifest["metadata"].(map[string]interface{})["ownerReferences"])
 
@@ -151,8 +152,8 @@ func TestPruneResourceWithContainerInfo(t *testing.T) {
 				},
 			},
 		}, formatter.PruneDeploy)
-	assert.Equal(t, []interface{}{},
-		deployNoInitManifest["spec"].(map[string]interface{})["initContainers"])
+	deployNoInitPodSpec := deployNoInitManifest["spec"].(map[string]interface{})["template"].(map[string]interface{})["spec"].(map[string]interface{})
+	assert.Equal(t, []interface{}{}, deployNoInitPodSpec["initContainers"])
 
 	// Pod 未分配 podIP 时返回 nil（JSON 中为 null）
 	podNoIPManifest := pruneResource(resCsts.Po, map[string]interface{}{}, formatter.PrunePod)
