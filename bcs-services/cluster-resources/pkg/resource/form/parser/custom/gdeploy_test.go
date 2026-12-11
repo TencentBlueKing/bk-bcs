@@ -150,6 +150,14 @@ var exceptedContainerGroup = model.ContainerGroup{
 					Command:          []string{"echo hello"},
 				},
 			},
+			LifeCycle: model.ContainerLifeCycle{
+				PostStart: model.LifeCycleHandler{
+					Enabled: false, Type: resCsts.HookTypeHTTPGet, Port: "80", Scheme: "HTTP", Seconds: 5,
+				},
+				PreStop: model.LifeCycleHandler{
+					Enabled: false, Type: resCsts.HookTypeHTTPGet, Port: "80", Scheme: "HTTP", Seconds: 5,
+				},
+			},
 		},
 	},
 }

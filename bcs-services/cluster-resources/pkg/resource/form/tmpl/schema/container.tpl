@@ -64,6 +64,7 @@ containers:
       {{- include "container.service" . | indent 6 }}
       {{- include "container.envs" . | indent 6 }}
       {{- include "container.healthz" . | indent 6 }}
+      {{- include "container.lifecycle" . | indent 6 }}
       {{- include "container.resource" . | indent 6 }}
       {{- include "container.security" . | indent 6 }}
       {{- include "container.mount" . | indent 6 }}
@@ -77,6 +78,7 @@ containers:
       - service
       - envs
       - healthz
+      - lifecycle
       - resource
       - security
       - mount
@@ -507,6 +509,266 @@ properties:
     ui:component:
       props:
         max: 2048
+{{- end }}
+
+{{- define "container.lifecycle" }}
+lifecycle:
+  title: {{ i18n "生命周期" .lang }}
+  type: object
+  properties:
+    postStart:
+      title: {{ i18n "启动后" .lang }}
+      type: object
+      {{- include "container.lifeCycleHandler" . | indent 6 }}
+    preStop:
+      title: {{ i18n "停止前" .lang }}
+      type: object
+      {{- include "container.lifeCycleHandler" . | indent 6 }}
+  ui:group:
+    name: collapse
+  ui:order:
+    - postStart
+    - preStop
+{{- end }}
+
+{{- define "container.lifeCycleHandler" }}
+properties:
+  enabled:
+    title: {{ i18n "启用" .lang }}
+    type: boolean
+    default: false
+    ui:reactions:
+      - target: "{{`{{`}} $widgetNode?.getSibling('type')?.id {{`}}`}}"
+        if: "{{`{{`}} $self.value {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            visible: false
+      - target: "{{`{{`}} $widgetNode?.getSibling('port')?.id {{`}}`}}"
+        if: "{{`{{`}} $self.value && ($widgetNode?.getSibling('type')?.instance?.value === 'httpGet' || $widgetNode?.getSibling('type')?.instance?.value === 'tcpSocket') {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            value: "80"
+            visible: false
+      - target: "{{`{{`}} $widgetNode?.getSibling('path')?.id {{`}}`}}"
+        if: "{{`{{`}} $self.value && $widgetNode?.getSibling('type')?.instance?.value === 'httpGet' {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            value: ""
+            visible: false
+      - target: "{{`{{`}} $widgetNode?.getSibling('host')?.id {{`}}`}}"
+        if: "{{`{{`}} $self.value && ($widgetNode?.getSibling('type')?.instance?.value === 'httpGet' || $widgetNode?.getSibling('type')?.instance?.value === 'tcpSocket') {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            value: ""
+            visible: false
+      - target: "{{`{{`}} $widgetNode?.getSibling('scheme')?.id {{`}}`}}"
+        if: "{{`{{`}} $self.value && $widgetNode?.getSibling('type')?.instance?.value === 'httpGet' {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            value: "HTTP"
+            visible: false
+      - target: "{{`{{`}} $widgetNode?.getSibling('httpHeaders')?.id {{`}}`}}"
+        if: "{{`{{`}} $self.value && $widgetNode?.getSibling('type')?.instance?.value === 'httpGet' {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            value: []
+            visible: false
+      - target: "{{`{{`}} $widgetNode?.getSibling('seconds')?.id {{`}}`}}"
+        if: "{{`{{`}} $self.value && $widgetNode?.getSibling('type')?.instance?.value === 'sleep' {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            value: 5
+            visible: false
+      - target: "{{`{{`}} $widgetNode?.getSibling('command')?.id {{`}}`}}"
+        if: "{{`{{`}} $self.value && $widgetNode?.getSibling('type')?.instance?.value === 'exec' {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            value: []
+            visible: false
+  type:
+    title: {{ i18n "执行类型" .lang }}
+    type: string
+    default: httpGet
+    ui:component:
+      name: select
+      props:
+        clearable: false
+        datasource:
+          - label: httpGet
+            value: httpGet
+          - label: {{ i18n "tcpSocket（K8s 已废弃，钩子不会生效）" .lang }}
+            value: tcpSocket
+          - label: exec
+            value: exec
+          - label: sleep
+            value: sleep
+    ui:reactions:
+      - target: "{{`{{`}} $widgetNode?.getSibling('port')?.id {{`}}`}}"
+        if: "{{`{{`}} !$widgetNode?.getSibling('enabled')?.instance?.value || ($self.value !== 'httpGet' && $self.value !== 'tcpSocket') {{`}}`}}"
+        then:
+          state:
+            value: "80"
+            visible: false
+        else:
+          state:
+            visible: true
+      - target: "{{`{{`}} $widgetNode?.getSibling('path')?.id {{`}}`}}"
+        if: "{{`{{`}} $widgetNode?.getSibling('enabled')?.instance?.value && $self.value === 'httpGet' {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            value: ""
+            visible: false
+      - target: "{{`{{`}} $widgetNode?.getSibling('host')?.id {{`}}`}}"
+        if: "{{`{{`}} $widgetNode?.getSibling('enabled')?.instance?.value && ($self.value === 'httpGet' || $self.value === 'tcpSocket') {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            value: ""
+            visible: false
+      - target: "{{`{{`}} $widgetNode?.getSibling('scheme')?.id {{`}}`}}"
+        if: "{{`{{`}} $widgetNode?.getSibling('enabled')?.instance?.value && $self.value === 'httpGet' {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            value: "HTTP"
+            visible: false
+      - target: "{{`{{`}} $widgetNode?.getSibling('httpHeaders')?.id {{`}}`}}"
+        if: "{{`{{`}} $widgetNode?.getSibling('enabled')?.instance?.value && $self.value === 'httpGet' {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            value: []
+            visible: false
+      - target: "{{`{{`}} $widgetNode?.getSibling('seconds')?.id {{`}}`}}"
+        if: "{{`{{`}} $widgetNode?.getSibling('enabled')?.instance?.value && $self.value === 'sleep' {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            value: 5
+            visible: false
+      - target: "{{`{{`}} $widgetNode?.getSibling('command')?.id {{`}}`}}"
+        if: "{{`{{`}} $widgetNode?.getSibling('enabled')?.instance?.value && $self.value === 'exec' {{`}}`}}"
+        then:
+          state:
+            visible: true
+        else:
+          state:
+            value: []
+            visible: false
+  port:
+    title: {{ i18n "端口" .lang }}
+    type: string
+    default: "80"
+    ui:rules:
+      - maxLength16
+      - rfc1123LabelRegex
+      - validator: "{{`{{`}} !$widgetNode?.getSibling('enabled')?.instance?.value || ($widgetNode?.getSibling('type')?.instance?.value !== 'httpGet' && $widgetNode?.getSibling('type')?.instance?.value !== 'tcpSocket') || $self.value !== '' {{`}}`}}"
+        message: {{ i18n "值不能为空" .lang }}
+  path:
+    title: {{ i18n "请求路径" .lang }}
+    type: string
+    ui:rules:
+      - maxLength250
+      - validator: "{{`{{`}} !$widgetNode?.getSibling('enabled')?.instance?.value || $widgetNode?.getSibling('type')?.instance?.value !== 'httpGet' || $self.value !== '' {{`}}`}}"
+        message: {{ i18n "值不能为空" .lang }}
+  host:
+    title: {{ i18n "主机" .lang }}
+    type: string
+    ui:rules:
+      - maxLength250
+  scheme:
+    title: {{ i18n "协议" .lang }}
+    type: string
+    default: HTTP
+    ui:component:
+      name: select
+      props:
+        clearable: false
+        datasource:
+          - label: HTTP
+            value: HTTP
+          - label: HTTPS
+            value: HTTPS
+  httpHeaders:
+    title: {{ i18n "请求头" .lang }}
+    type: array
+    items:
+      type: object
+      properties:
+        name:
+          title: {{ i18n "名称" .lang }}
+          type: string
+          ui:rules:
+            - maxLength128
+        value:
+          title: {{ i18n "值" .lang }}
+          type: string
+          ui:rules:
+            - maxLength250
+    ui:component:
+      name: bfArray
+  seconds:
+    title: {{ i18n "睡眠时间" .lang }}
+    type: integer
+    default: 5
+    ui:component:
+      name: bfInput
+      props:
+        min: 0
+        max: 3600
+        unit: s
+    ui:rules:
+      - validator: "{{`{{`}} !$widgetNode?.getSibling('enabled')?.instance?.value || $widgetNode?.getSibling('type')?.instance?.value !== 'sleep' || $self.value >= 0 {{`}}`}}"
+        message: {{ i18n "值不能小于零" .lang }}
+  command:
+    items:
+      title: {{ i18n "命令" .lang }}
+      type: string
+      ui:rules:
+        - required
+        - maxLength128
+    title: {{ i18n "命令" .lang }}
+    type: array
+    ui:component:
+      name: bfArray
+    ui:rules:
+      - validator: "{{`{{`}} !$widgetNode?.getSibling('enabled')?.instance?.value || $widgetNode?.getSibling('type')?.instance?.value !== 'exec' || $self.value.length > 0 {{`}}`}}"
+        message: {{ i18n "至少包含一条命令" .lang }}
 {{- end }}
 
 {{- define "container.resource" }}
