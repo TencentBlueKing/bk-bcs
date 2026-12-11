@@ -86,10 +86,11 @@ func (pph *PortPoolHandler) ensurePortPool(ctx context.Context, pool *networkext
 	publishCache := func() {
 		poolKey := ingresscommon.GetNamespacedNameKey(pool.GetName(), pool.GetNamespace())
 		pph.ensureCache(poolKey, pool.GetAllocatePolicy(), tmpItemsStatus, successDeletedKeyMap, failedDeletedKeyMap,
-			newItemStatusList, updateItemStatusMap)
+			newItemStatusList, updateItemStatusMap, poolItemHandler.slotNotes)
 	}
-	if pph.cloud == constant.CloudIBM {
-		// A binding update failure must not leave an IBM item allocatable after it loses readiness.
+	trackReadiness := pph.cloud == constant.CloudIBM || pph.cloud == constant.CloudAliyun
+	if trackReadiness {
+		// Withdraw unready slots before attempting to synchronize bindings.
 		publishCache()
 	}
 
@@ -98,7 +99,7 @@ func (pph *PortPoolHandler) ensurePortPool(ctx context.Context, pool *networkext
 		return true, errors.Wrapf(err, "pool[%s/%s] ensurePortBinding failed", pool.GetNamespace(), pool.GetName())
 	}
 
-	if pph.cloud != constant.CloudIBM {
+	if !trackReadiness {
 		publishCache()
 	}
 
@@ -121,15 +122,16 @@ func indexPoolItems(pool *networkextensionv1.PortPool) (
 
 func (pph *PortPoolHandler) newPoolItemHandler(pool *networkextensionv1.PortPool) *PortPoolItemHandler {
 	return &PortPoolItemHandler{
-		Cloud:         pph.cloud,
-		PortPoolName:  pool.Name,
-		Namespace:     pph.namespace,
-		DefaultRegion: pph.region,
-		LbClient:      pph.lbClient,
-		K8sClient:     pph.k8sClient,
-		ListenerAttr:  pool.Spec.ListenerAttribute,
-		lbIDCache:     pph.lbIDCache,
-		lbNameCache:   pph.lbNameCache,
+		Cloud:            pph.cloud,
+		requireSlotReady: pph.cloud == constant.CloudAliyun,
+		PortPoolName:     pool.Name,
+		Namespace:        pph.namespace,
+		DefaultRegion:    pph.region,
+		LbClient:         pph.lbClient,
+		K8sClient:        pph.k8sClient,
+		ListenerAttr:     pool.Spec.ListenerAttribute,
+		lbIDCache:        pph.lbIDCache,
+		lbNameCache:      pph.lbNameCache,
 	}
 }
 
@@ -363,7 +365,8 @@ func applyPoolItemToBinding(pool *networkextensionv1.PortPool, poolItem *network
 func (pph *PortPoolHandler) ensureCache(poolKey string, allocatePolicy string, tmpItemsStatus []*networkextensionv1.
 	PortPoolItemStatus,
 	successDeletedKeyMap, failedDeletedKeyMap map[string]struct{}, newItemStatusList []*networkextensionv1.
-		PortPoolItemStatus, updateItemStatusMap map[string]*networkextensionv1.PortPoolItemStatus) {
+		PortPoolItemStatus, updateItemStatusMap map[string]*networkextensionv1.PortPoolItemStatus,
+	slotNotes map[string][]lbSlot) {
 
 	pph.poolCache.Lock()
 	defer pph.poolCache.Unlock()
@@ -388,11 +391,23 @@ func (pph *PortPoolHandler) ensureCache(poolKey string, allocatePolicy string, t
 			blog.Warnf("failed to add port pool %s item %v to cache, err %s", poolKey, itemStatus, err.Error())
 		} else {
 			blog.Infof("add port pool %s item %v to cache", poolKey, itemStatus)
+			pph.applyItemSlots(poolKey, itemStatus.ItemName, slotNotes)
 		}
 	}
 	// Existing items retain their allocated ports when their status is refreshed.
 	for _, itemStatus := range updateItemStatusMap {
 		pph.poolCache.SetPortPoolItemStatus(poolKey, itemStatus) // nolint
 		blog.Infof("set port pool %s item %s status to %s", poolKey, itemStatus.ItemName, itemStatus.Status)
+		pph.applyItemSlots(poolKey, itemStatus.ItemName, slotNotes)
+	}
+}
+
+// applyItemSlots writes supply bits after cache ports exist. Caller already holds the lock.
+func (pph *PortPoolHandler) applyItemSlots(poolKey, itemName string, notes map[string][]lbSlot) {
+	if pph.cloud != constant.CloudAliyun {
+		return
+	}
+	for _, slot := range notes[itemName] {
+		pph.poolCache.SetSlotReady(poolKey, itemName, slot.protocol, slot.startPort, slot.endPort, slot.ready)
 	}
 }

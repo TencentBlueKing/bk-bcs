@@ -50,7 +50,8 @@ type EventHandler struct {
 	lbID   string
 	region string
 
-	lbClient cloud.LoadBalance
+	lbClient           cloud.LoadBalance
+	deleteWithProvider func(namespace, region, lbID string, remove func() error) error
 
 	k8sCli client.Client
 
@@ -80,6 +81,7 @@ func NewEventHandler(opt EventHandlerOption) *EventHandler {
 		lbID:                 opt.LbID,
 		region:               opt.Region,
 		lbClient:             opt.LbClient,
+		deleteWithProvider:   opt.DeleteWithProvider,
 		k8sCli:               opt.K8sCli,
 		isBulkMode:           opt.IsBulkMode,
 		listenerEventer:      opt.ListenerEventer,
@@ -421,105 +423,52 @@ func (h *EventHandler) deleteMultiListeners(listeners []*networkextensionv1.List
 	if len(listeners) == 0 {
 		return nil
 	}
-
 	if h.isIBM {
-		for _, li := range listeners {
-			obj := k8stypes.NamespacedName{Namespace: li.Namespace, Name: li.Name}
-			if err := h.deleteListener(li); err != nil {
-				h.retryListener(obj, err, "delete listener")
-			} else {
-				h.eventQueue.Forget(obj)
-			}
-			h.eventQueue.Done(obj)
-		}
+		h.handleListeners(listeners, "delete listener", h.deleteListener)
 		return nil
 	}
 
 	startTime := time.Now()
-	var protocolLayer string
-	var err error
-	switch listeners[0].Spec.Protocol {
-	case constant.ProtocolUDP, constant.ProtocolTCP:
-		protocolLayer = constant.ProtocolLayerTransport
-	case constant.ProtocolHTTP, constant.ProtocolHTTPS:
-		protocolLayer = constant.ProtocolLayerApplication
-	}
-	// 删除时判断LB是否存在,避免监听器删除接口调用失败，进而导致相关资源无法释放
-	if h.lbClient.IsNamespaced() {
-		_, err = h.lbClient.DescribeLoadBalancerWithNs(listeners[0].Namespace, h.region, h.lbID, "", protocolLayer)
-	} else {
-		_, err = h.lbClient.DescribeLoadBalancer(h.region, h.lbID, "", protocolLayer)
-	}
-	if err != nil && err != cloud.ErrLoadbalancerNotFound {
-		blog.Errorf("cloud lb client DescribeLoadBalancer failed, err %s", err.Error())
-		for _, li := range listeners {
-			obj := k8stypes.NamespacedName{
-				Namespace: li.GetNamespace(),
-				Name:      li.GetName(),
-			}
-			h.recordListenerDeleteFailedEvent(li, err)
-			metrics.ReportHandleListenerMetric(len(listeners), h.isBulkMode,
-				metrics.ListenerMethodDeleteListener, err, startTime)
-			h.eventQueue.AddRateLimited(obj)
-			h.eventQueue.Done(obj)
-		}
-		return err
-	}
-	// 只有当LB未被删除时，才需要处理删除监听器
-	if err == nil {
-		err = h.lbClient.DeleteMultiListeners(h.region, h.lbID, listeners)
+	err := h.checkDeleteLB(listeners[0])
+	switch err {
+	case nil:
+		err = h.invokeDelete(listeners[0].Namespace, func() error {
+			return h.lbClient.DeleteMultiListeners(h.region, h.lbID, listeners)
+		})
 		if err != nil {
 			blog.Warnf("delete listeners failed, requeue listeners, err: %s", err.Error())
-			for _, li := range listeners {
-				obj := k8stypes.NamespacedName{
-					Namespace: li.GetNamespace(),
-					Name:      li.GetName(),
-				}
-				h.recordListenerDeleteFailedEvent(li, err)
-				metrics.ReportHandleListenerMetric(len(listeners), h.isBulkMode,
-					metrics.ListenerMethodDeleteListener, err, startTime)
-				h.eventQueue.AddRateLimited(obj)
-				h.eventQueue.Done(obj)
-			}
-			return err
 		}
+	case cloud.ErrLoadbalancerNotFound:
+		err = nil
+	default:
+		blog.Errorf("cloud lb client DescribeLoadBalancer failed, err %s", err.Error())
 	}
 
 	for _, li := range listeners {
-		obj := k8stypes.NamespacedName{
-			Namespace: li.GetNamespace(),
-			Name:      li.GetName(),
-		}
-
-		if err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			listener := &networkextensionv1.Listener{}
-			if err = h.k8sCli.Get(context.TODO(), obj, listener); err != nil {
-				if k8serrors.IsNotFound(err) {
-					return nil
-				}
-				return err
-			}
-			cpListener := listener.DeepCopy()
-			cpListener.Finalizers = common.RemoveString(cpListener.Finalizers, constant.FinalizerNameBcsIngressController)
-			return h.k8sCli.Update(context.Background(), cpListener)
-		}); err != nil {
-			blog.Warnf("failed to remove finalizer from listener %s/%s, err %s",
-				li.GetNamespace(), li.GetName(), err.Error())
-
-			metrics.ReportHandleListenerMetric(len(listeners), h.isBulkMode,
-				metrics.ListenerMethodDeleteListener, err, startTime)
-			h.eventQueue.AddRateLimited(obj)
-			h.eventQueue.Done(obj)
-			continue
-		}
-
-		metrics.ReportHandleListenerMetric(len(listeners), h.isBulkMode,
-			metrics.ListenerMethodDeleteListener, nil, startTime)
-		blog.V(3).Infof("delete listener %s/%s from cloud successfully", li.GetName(), li.GetNamespace())
-		h.eventQueue.Forget(obj)
-		h.eventQueue.Done(obj)
+		h.finishBatchDelete(li, err, len(listeners), startTime)
 	}
-	return nil
+	return err
+}
+
+func (h *EventHandler) finishBatchDelete(li *networkextensionv1.Listener, deleteErr error, count int, started time.Time) {
+	obj := k8stypes.NamespacedName{Namespace: li.Namespace, Name: li.Name}
+	defer h.eventQueue.Done(obj)
+
+	if deleteErr != nil {
+		h.recordListenerDeleteFailedEvent(li, deleteErr)
+		metrics.ReportHandleListenerMetric(count, h.isBulkMode, metrics.ListenerMethodDeleteListener, deleteErr, started)
+		h.eventQueue.AddRateLimited(obj)
+		return
+	}
+	err := h.removeListenerFinalizer(obj)
+	metrics.ReportHandleListenerMetric(count, h.isBulkMode, metrics.ListenerMethodDeleteListener, err, started)
+	if err != nil {
+		blog.Warnf("failed to remove finalizer from listener %s, err %s", obj, err)
+		h.eventQueue.AddRateLimited(obj)
+		return
+	}
+	blog.V(3).Infof("delete listener %s from cloud successfully", obj)
+	h.eventQueue.Forget(obj)
 }
 
 // RunQueueRecving run queue receiver
@@ -551,52 +500,18 @@ func (h *EventHandler) ensureListener(li *networkextensionv1.Listener) error {
 	if h.isIBM {
 		snapshot = li.DeepCopy()
 	}
-	var listenerID string
-	var err error
-	// 通过EndPort区分端口段监听器
+	ensure, method := h.lbClient.EnsureListener, "EnsureListener"
 	if li.Spec.EndPort > 0 {
-		listenerID, err = h.lbClient.EnsureSegmentListener(h.region, li)
-		if h.isIBM && cloud.IsPending(err) {
-			return h.deferPending(snapshot, err)
-		}
-		if err != nil {
-			h.recordListenerFailedEvent(li, err)
-			metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodEnsureListener, err, startTime)
-			blog.Errorf("cloud lb client EnsureSegmentListener failed, err %s", err.Error())
-			if inErr := h.patchListenerStatus(snapshot, "", networkextensionv1.ListenerStatusNotSynced,
-				err.Error()); inErr != nil {
-				blog.Warnf("patch listener id of %s/%s failed, err %s", li.GetName(), li.GetNamespace(), inErr.Error())
-			}
-			return fmt.Errorf("cloud lb client EnsureSegmentListener failed, err %s", err.Error())
-		}
-	} else {
-		listenerID, err = h.lbClient.EnsureListener(h.region, li)
-		if h.isIBM && cloud.IsPending(err) {
-			return h.deferPending(snapshot, err)
-		}
-		if err != nil {
-			var warnErr *cloud.ListenerEnsureWarning
-			if errors.As(err, &warnErr) {
-				metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodEnsureListener, nil, startTime)
-				if inErr := h.handleListenerEnsureWarning(snapshot, warnErr.ListenerID, warnErr.Message); inErr != nil {
-					blog.Warnf("patch listener warning status of %s/%s failed, err %s",
-						li.GetName(), li.GetNamespace(), inErr.Error())
-					return fmt.Errorf("patch listener warning status failed, err %s", inErr.Error())
-				}
-				return nil
-			}
-			h.recordListenerFailedEvent(li, err)
-			metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodEnsureListener, err, startTime)
-			blog.Errorf("cloud lb client EnsureListener failed, err %s", err.Error())
-			if inErr := h.patchListenerStatus(snapshot, "", networkextensionv1.ListenerStatusNotSynced,
-				err.Error()); inErr != nil {
-				blog.Warnf("patch listener id of %s/%s failed, err %s", li.GetName(), li.GetNamespace(), inErr.Error())
-			}
-			return fmt.Errorf("cloud lb client EnsureListener failed, err %s", err.Error())
-		}
+		ensure, method = h.lbClient.EnsureSegmentListener, "EnsureSegmentListener"
 	}
-	if err = h.patchListenerStatus(snapshot, listenerID, networkextensionv1.ListenerStatusSynced,
-		"ensure success"); err != nil {
+	listenerID, err := ensure(h.region, li)
+	if h.isIBM && cloud.IsPending(err) {
+		return h.deferPending(snapshot, err)
+	}
+	if err != nil {
+		return h.handleEnsureError(li, snapshot, err, method, startTime)
+	}
+	if err := h.patchListenerStatus(snapshot, listenerID, networkextensionv1.ListenerStatusSynced, "ensure success"); err != nil {
 		if h.isIBM && cloud.IsPending(err) {
 			return err
 		}
@@ -608,80 +523,101 @@ func (h *EventHandler) ensureListener(li *networkextensionv1.Listener) error {
 	return nil
 }
 
-func (h *EventHandler) deleteListener(li *networkextensionv1.Listener) error {
-	startTime := time.Now()
-	var protocolLayer string
-	var err error
+func (h *EventHandler) handleEnsureError(li, snapshot *networkextensionv1.Listener, err error, method string, started time.Time) error {
+	var warning *cloud.ListenerEnsureWarning
+	if li.Spec.EndPort <= 0 && errors.As(err, &warning) {
+		metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodEnsureListener, nil, started)
+		if err := h.handleListenerEnsureWarning(snapshot, warning.ListenerID, warning.Message); err != nil {
+			blog.Warnf("patch listener warning status of %s/%s failed, err %s", li.Namespace, li.Name, err)
+			return fmt.Errorf("patch listener warning status failed, err %s", err.Error())
+		}
+		return nil
+	}
+	h.recordListenerFailedEvent(li, err)
+	metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodEnsureListener, err, started)
+	blog.Errorf("cloud lb client %s failed, err %s", method, err)
+	if inErr := h.patchListenerStatus(snapshot, "", networkextensionv1.ListenerStatusNotSynced, err.Error()); inErr != nil {
+		blog.Warnf("patch listener id of %s/%s failed, err %s", li.Namespace, li.Name, inErr)
+	}
+	return fmt.Errorf("cloud lb client %s failed, err %s", method, err.Error())
+}
+
+func (h *EventHandler) checkDeleteLB(li *networkextensionv1.Listener) error {
+	if h.isIBM || h.deleteWithProvider != nil {
+		return nil
+	}
+	var layer string
 	switch li.Spec.Protocol {
 	case constant.ProtocolUDP, constant.ProtocolTCP:
-		protocolLayer = constant.ProtocolLayerTransport
+		layer = constant.ProtocolLayerTransport
 	case constant.ProtocolHTTP, constant.ProtocolHTTPS:
-		protocolLayer = constant.ProtocolLayerApplication
+		layer = constant.ProtocolLayerApplication
 	}
-	// 删除时判断LB是否存在,避免监听器删除接口调用失败，进而导致相关资源无法释放
-	// The IBM adapter checks the parent as part of deletion.
-	if !h.isIBM {
-		if h.lbClient.IsNamespaced() {
-			_, err = h.lbClient.DescribeLoadBalancerWithNs(li.Namespace, h.region, h.lbID, "", protocolLayer)
-		} else {
-			_, err = h.lbClient.DescribeLoadBalancer(h.region, h.lbID, "", protocolLayer)
+	if h.lbClient.IsNamespaced() {
+		_, err := h.lbClient.DescribeLoadBalancerWithNs(li.Namespace, h.region, h.lbID, "", layer)
+		return err
+	}
+	_, err := h.lbClient.DescribeLoadBalancer(h.region, h.lbID, "", layer)
+	return err
+}
+
+func (h *EventHandler) deleteListener(li *networkextensionv1.Listener) error {
+	startTime := time.Now()
+	err := h.checkDeleteLB(li)
+	switch err {
+	case nil:
+		remove := h.lbClient.DeleteListener
+		if li.Spec.EndPort > 0 {
+			remove = h.lbClient.DeleteSegmentListener
 		}
-	}
-	if err != nil && err != cloud.ErrLoadbalancerNotFound {
+		if err := h.invokeDelete(li.Namespace, func() error { return remove(h.region, li) }); err != nil {
+			if h.isIBM && cloud.IsPending(err) {
+				return err
+			}
+			h.recordListenerDeleteFailedEvent(li, err)
+			metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodDeleteListener, err, startTime)
+			blog.Errorf("cloud lb client delete listener failed, err %s", err)
+			return fmt.Errorf("cloud lb client delete listener failed, err %w", err)
+		}
+	case cloud.ErrLoadbalancerNotFound:
+		// Skip cloud deletion when the load balancer lookup returns not found.
+	default:
 		h.recordListenerDeleteFailedEvent(li, err)
 		metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodDeleteListener, err, startTime)
-		blog.Errorf("cloud lb client DescribeLoadBalancer failed, err %s", err.Error())
+		blog.Errorf("cloud lb client DescribeLoadBalancer failed, err %s", err)
 		return fmt.Errorf("cloud lb client DescribeLoadBalancer failed, err %s", err.Error())
 	}
-	// 只有当LB未被删除时，才需要处理删除监听器
-	if err == nil {
-		if li.Spec.EndPort > 0 {
-			err = h.lbClient.DeleteSegmentListener(h.region, li)
-			if h.isIBM && cloud.IsPending(err) {
-				return err
-			}
-			if err != nil {
-				h.recordListenerDeleteFailedEvent(li, err)
-				metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodDeleteListener, err, startTime)
-				blog.Errorf("cloud lb client DeleteSegmentListener failed, err %s", err.Error())
-				return fmt.Errorf("cloud lb client DeleteSegmentListener failed, err %s", err.Error())
-			}
-		} else {
-			err = h.lbClient.DeleteListener(h.region, li)
-			if h.isIBM && cloud.IsPending(err) {
-				return err
-			}
-			if err != nil {
-				h.recordListenerDeleteFailedEvent(li, err)
-				metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodDeleteListener, err, startTime)
-				blog.Errorf("cloud lb client DeleteListener failed, err %s", err.Error())
-				return fmt.Errorf("cloud lb client DeleteListener failed, err %s", err.Error())
-			}
-		}
-	}
 
-	if err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	obj := k8stypes.NamespacedName{Namespace: li.Namespace, Name: li.Name}
+	err = h.removeListenerFinalizer(obj)
+	metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodDeleteListener, err, startTime)
+	if err != nil {
+		blog.Errorf("failed to remove finalizer from listener %s, err %s", obj, err)
+		return fmt.Errorf("failed to remove finalizer from listener %s, err %s", obj, err.Error())
+	}
+	return nil
+}
+
+func (h *EventHandler) invokeDelete(namespace string, remove func() error) error {
+	if h.deleteWithProvider != nil {
+		return h.deleteWithProvider(namespace, h.region, h.lbID, remove)
+	}
+	return remove()
+}
+
+func (h *EventHandler) removeListenerFinalizer(obj k8stypes.NamespacedName) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		listener := &networkextensionv1.Listener{}
-		if err = h.k8sCli.Get(context.TODO(), k8stypes.NamespacedName{Namespace: li.GetNamespace(), Name: li.GetName()},
-			listener); err != nil {
+		if err := h.k8sCli.Get(context.TODO(), obj, listener); err != nil {
 			if k8serrors.IsNotFound(err) {
 				return nil
 			}
 			return err
 		}
-		cpListener := listener.DeepCopy()
-		cpListener.Finalizers = common.RemoveString(cpListener.Finalizers, constant.FinalizerNameBcsIngressController)
-		return h.k8sCli.Update(context.Background(), cpListener)
-	}); err != nil {
-		blog.Errorf("failed to remove finalizer from listener %s/%s, err %s",
-			li.GetNamespace(), li.GetName(), err.Error())
-		metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodDeleteListener, err, startTime)
-		return fmt.Errorf("failed to remove finalizer from listener %s/%s, err %s",
-			li.GetNamespace(), li.GetName(), err.Error())
-	}
-
-	metrics.ReportHandleListenerMetric(1, h.isBulkMode, metrics.ListenerMethodDeleteListener, nil, startTime)
-	return nil
+		cp := listener.DeepCopy()
+		cp.Finalizers = common.RemoveString(cp.Finalizers, constant.FinalizerNameBcsIngressController)
+		return h.k8sCli.Update(context.Background(), cp)
+	})
 }
 
 // Stop stop event handler

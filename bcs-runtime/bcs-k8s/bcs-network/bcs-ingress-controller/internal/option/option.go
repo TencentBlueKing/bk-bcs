@@ -320,3 +320,22 @@ func (op *ControllerOption) BindFromCommandLine() {
 	}
 	op.PendingRetryInterval = pendingRetryInterval
 }
+
+// ParseExemptNamespaces parses a comma-separated namespace list into a set.
+// Returns nil when the input is empty so that callers can distinguish "unset" from "empty set".
+func ParseExemptNamespaces(raw string) map[string]struct{} {
+	if raw == "" {
+		return nil
+	}
+	result := make(map[string]struct{})
+	for _, ns := range strings.Split(raw, ",") {
+		ns = strings.TrimSpace(ns)
+		if ns != "" {
+			result[ns] = struct{}{}
+		}
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}

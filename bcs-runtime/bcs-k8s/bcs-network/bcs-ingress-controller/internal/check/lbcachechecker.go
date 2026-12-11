@@ -15,6 +15,7 @@ package check
 import (
 	"container/heap"
 	"context"
+	"errors"
 	"time"
 
 	gocache "github.com/patrickmn/go-cache"
@@ -30,8 +31,9 @@ import (
 
 // IngressChecker do ingress related check
 type IngressChecker struct {
-	cli      client.Client
-	lbClient cloud.LoadBalance
+	cli              client.Client
+	lbClient         cloud.LoadBalance
+	ingressValidater cloud.Validater
 
 	// cache for cloud loadbalance id
 	lbIDCache *gocache.Cache
@@ -43,10 +45,11 @@ type IngressChecker struct {
 
 // NewIngressChecker return new ingress checker
 func NewIngressChecker(cli client.Client, lbClient cloud.LoadBalance, lbIDCache, lbNameCache *gocache.Cache,
-	lbCacheExpiration int) *IngressChecker {
+	lbCacheExpiration int, validater cloud.Validater) *IngressChecker {
 	return &IngressChecker{
 		cli:               cli,
 		lbClient:          lbClient,
+		ingressValidater:  validater,
 		lbIDCache:         lbIDCache,
 		lbNameCache:       lbNameCache,
 		lbCacheExpiration: lbCacheExpiration,
@@ -70,7 +73,7 @@ func (ic *IngressChecker) Run() {
 	renewCnt := 0
 
 	for _, ingress := range ingressList.Items {
-		protocolLayer := common.GetIngressProtocolLayer(&ingress)
+		protocolLayer := ic.ingressProtocolLayer(&ingress)
 		for _, lbStatus := range ingress.Status.Loadbalancers {
 			// 如果当前ingress的lb缓存消失或即将超时，从腾讯云重新拉信息并刷新缓存
 			_, expiration, exist := ic.lbIDCache.GetWithExpiration(lbStatus.BuildKeyID())
@@ -142,6 +145,14 @@ func (ic *IngressChecker) Run() {
 	blog.Infof("ingress checker done")
 }
 
+// ingressProtocolLayer resolves the protocol layer for the given Ingress, using the cloud selector when supported.
+func (ic *IngressChecker) ingressProtocolLayer(ingress *networkextensionv1.Ingress) string {
+	if selector, ok := ic.ingressValidater.(cloud.IngressLayerSelector); ok {
+		return selector.IngressProtocolLayer(ingress)
+	}
+	return common.GetIngressProtocolLayer(ingress)
+}
+
 func (ic *IngressChecker) renewCache(info lbInfo) {
 	var lbObj *cloud.LoadBalanceObject
 	var err error
@@ -155,7 +166,7 @@ func (ic *IngressChecker) renewCache(info lbInfo) {
 	}
 
 	if err != nil {
-		if err == cloud.ErrLoadbalancerNotFound {
+		if errors.Is(err, cloud.ErrLoadbalancerNotFound) {
 			// 删除对应缓存，避免后续重复尝试刷新
 			blog.Warnf("%s/%s lb '%s' not found", info.EntityNamespace, info.EntityName, info.LoadBalancerID)
 			ic.lbIDCache.Delete(info.Region + ":" + info.LoadBalancerID)

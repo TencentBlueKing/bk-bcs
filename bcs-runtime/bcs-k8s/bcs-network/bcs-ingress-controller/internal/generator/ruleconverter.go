@@ -453,10 +453,15 @@ func (rc *RuleConverter) isPortMatch(port federationv1.EndpointPort, svcPort *k8
 	return portMatch && protocolMatch
 }
 
+type backendKey struct {
+	ip   string
+	port int
+}
+
 func (rc *RuleConverter) generateBackends(matchedEps []federationv1.MultiClusterEndpointSlice, svcPort *k8scorev1.ServicePort, svcRoute *networkextensionv1.ServiceRoute) []networkextensionv1.ListenerBackend {
 	var backends []networkextensionv1.ListenerBackend
 	// Deduplicate by IP+Port across MultiClusterEndpointSlices from different sub-clusters.
-	backendMap := make(map[string]struct{})
+	backendMap := make(map[backendKey]struct{})
 	for _, mEps := range matchedEps {
 		for _, ep := range mEps.Spec.Endpoints {
 			for _, port := range ep.Ports {
@@ -485,7 +490,7 @@ func (rc *RuleConverter) generateBackends(matchedEps []federationv1.MultiCluster
 						Weight: svcRoute.GetWeight(),
 					}
 				}
-				key := newBackend.IP + strconv.Itoa(newBackend.Port)
+				key := backendKey{newBackend.IP, newBackend.Port}
 				if _, ok := backendMap[key]; ok {
 					continue
 				}
@@ -510,12 +515,14 @@ func (rc *RuleConverter) getServiceNamespace(svcRoute *networkextensionv1.Servic
 func mergeBackendList(
 	existedList, newList []networkextensionv1.ListenerBackend) []networkextensionv1.ListenerBackend {
 
-	tmpMap := make(map[string]networkextensionv1.ListenerBackend)
+	seen := make(map[backendKey]struct{}, len(existedList)+len(newList))
 	for _, backend := range existedList {
-		tmpMap[backend.IP+strconv.Itoa(backend.Port)] = backend
+		seen[backendKey{backend.IP, backend.Port}] = struct{}{}
 	}
 	for _, backend := range newList {
-		if _, ok := tmpMap[backend.IP+strconv.Itoa(backend.Port)]; !ok {
+		key := backendKey{backend.IP, backend.Port}
+		if _, ok := seen[key]; !ok {
+			seen[key] = struct{}{}
 			existedList = append(existedList, backend)
 		}
 	}
@@ -653,12 +660,13 @@ func (rc *RuleConverter) getNodePortBackends(
 	}
 
 	var retBackends []networkextensionv1.ListenerBackend
-	backendMap := make(map[string]networkextensionv1.ListenerBackend)
+	backendMap := make(map[backendKey]struct{})
 	for _, pod := range pods {
 		if len(pod.Status.HostIP) == 0 {
 			continue
 		}
-		if _, ok := backendMap[pod.Status.HostIP+strconv.Itoa(int(svcPort.NodePort))]; ok {
+		key := backendKey{pod.Status.HostIP, int(svcPort.NodePort)}
+		if _, ok := backendMap[key]; ok {
 			continue
 		}
 		newBackend := networkextensionv1.ListenerBackend{
@@ -666,7 +674,7 @@ func (rc *RuleConverter) getNodePortBackends(
 			Port:   int(svcPort.NodePort),
 			Weight: weight,
 		}
-		backendMap[pod.Status.HostIP+strconv.Itoa(int(svcPort.NodePort))] = newBackend
+		backendMap[key] = struct{}{}
 		retBackends = append(retBackends, newBackend)
 	}
 	return retBackends, nil

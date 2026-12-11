@@ -65,15 +65,23 @@ func (s *Server) mutateIngress(ingress, oldIngress *networkextensionv1.Ingress, 
 		return nil, errors.New(msg)
 	}
 
-	return nil, s.checkIngressTargets(ingress, operation)
+	return nil, s.checkIngressTargets(ingress, oldIngress, operation)
 }
 
-func (s *Server) checkIngressTargets(ingress *networkextensionv1.Ingress, operation v1.Operation) error {
+func (s *Server) checkIngressTargets(ingress, oldIngress *networkextensionv1.Ingress, operation v1.Operation) error {
 	strict := s.ingressConverter.GetCloud() == constant.CloudIBM
 	targets, err := s.ingressConverter.GetIngressLoadBalancers(ingress)
 	if err != nil {
-		if !strict && operation == v1.Update && stderrors.Is(err, cloud.ErrLoadbalancerNotFound) {
-			return nil
+		if operation == v1.Update {
+			var allowUpdate bool
+			if policy, ok := s.ingressValidater.(cloud.MissingLBUpdatePolicy); ok {
+				allowUpdate = policy.AllowUpdateWithMissingLB(oldIngress, ingress, err)
+			} else if !strict {
+				allowUpdate = stderrors.Is(err, cloud.ErrLoadbalancerNotFound)
+			}
+			if allowUpdate {
+				return nil
+			}
 		}
 		return err
 	}

@@ -28,6 +28,7 @@ type EventHandlerOption struct {
 	Region               string
 	LbID                 string
 	LbClient             cloud.LoadBalance
+	DeleteWithProvider   func(namespace, region, lbID string, remove func() error) error
 	K8sCli               client.Client
 	ListenerEventer      record.EventRecorder
 	IsBulkMode           bool

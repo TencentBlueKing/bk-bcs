@@ -20,6 +20,7 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 
 	ingresscommon "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/pkg/common"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
@@ -27,8 +28,9 @@ import (
 // Cache for ports in port pools
 type Cache struct {
 	sync.Mutex
-	portPoolMap map[string]*CachePool
-	cloud       string
+	portPoolMap              map[string]*CachePool
+	cloud                    string
+	requireExplicitSlotReady bool
 }
 
 // NewCache create new cache
@@ -37,6 +39,11 @@ func NewCache(cloud string) *Cache {
 		portPoolMap: make(map[string]*CachePool),
 		cloud:       cloud,
 	}
+}
+
+// RequireExplicitSlotReady marks newly added or expanded pool slots unready until SetSlotReady runs.
+func (c *Cache) RequireExplicitSlotReady() {
+	c.requireExplicitSlotReady = true
 }
 
 // Start start report metric
@@ -87,6 +94,12 @@ func (c *Cache) AddPortPoolItem(poolKey string, allocatePolicy string, itemStatu
 	if err := c.portPoolMap[poolKey].AddPoolItem(itemStatus); err != nil {
 		return fmt.Errorf("add pool item failed, err %s", err.Error())
 	}
+	if c.requireExplicitSlotReady {
+		if item := c.portPoolMap[poolKey].getItem(itemStatus.GetKey()); item != nil {
+			item.requireSlotReady = true
+			item.setSlotsUnready(0)
+		}
+	}
 	return nil
 }
 
@@ -111,7 +124,28 @@ func (c *Cache) SetPortPoolItemStatus(poolKey string, itemStatus *networkextensi
 	if !ok {
 		return fmt.Errorf("pool %s not found in cache", poolKey)
 	}
-	return pool.SetItemStatus(itemStatus)
+	var oldEndPort int
+	if c.requireExplicitSlotReady {
+		if item := pool.getItem(itemStatus.GetKey()); item != nil && item.ItemStatus != nil {
+			oldEndPort = int(item.ItemStatus.EndPort)
+		}
+	}
+	if err := pool.SetItemStatus(itemStatus); err != nil {
+		return err
+	}
+	if c.requireExplicitSlotReady {
+		item := pool.getItem(itemStatus.GetKey())
+		switch itemStatus.Status {
+		case constant.PortPoolItemStatusDeleting, constant.PortPoolItemStatusNotReady:
+			item.requireSlotReady = true
+			item.setSlotsUnready(0)
+		default:
+			if oldEndPort > 0 && int(itemStatus.EndPort) > oldEndPort {
+				item.setSlotsUnready(oldEndPort)
+			}
+		}
+	}
+	return nil
 }
 
 // AllocatePortBinding allocate port from pool for protocol
@@ -162,4 +196,15 @@ func (c *Cache) SetPortBindingUsed(item *networkextensionv1.PortBindingItem, res
 // GetPortPoolMap return portPool map
 func (c *Cache) GetPortPoolMap() map[string]*CachePool {
 	return c.portPoolMap
+}
+
+// SetSlotReady stores the combined ready state on one existing slot.
+// The caller holds the cache lock. A missing pool is ignored.
+func (c *Cache) SetSlotReady(poolKey, itemName, protocol string, startPort, endPort int, ready bool) {
+	pool, ok := c.portPoolMap[poolKey]
+	if !ok {
+		blog.V(4).Infof("port pool %s not found when setting slot ready for item %s", poolKey, itemName)
+		return
+	}
+	pool.SetSlotReady(itemName, protocol, startPort, endPort, ready)
 }

@@ -50,6 +50,7 @@ import (
 	ingressctrl "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/ingresscontroller"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/check"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/aliyun"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/aws"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/azure"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/gcp"
@@ -106,8 +107,7 @@ func main() {
 	go StartSignalHandler(cancel, 3)
 
 	// init port pool cache
-	portPoolCache := portpoolcache.NewCache(opts.Cloud)
-	go portPoolCache.Start()
+	portPoolCache := initPortPoolCache(opts)
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                  scheme,
@@ -196,7 +196,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err = setupListenerControllers(ctx, opts, mgr, lbClient, lbIDCache); err != nil {
+	if err = setupListenerControllers(ctx, opts, mgr, lbClient, lbIDCache, lbNameCache); err != nil {
 		blog.Errorf("%v", err)
 		os.Exit(1)
 	}
@@ -248,9 +248,7 @@ func main() {
 	mgr.Add(webhookServer) // nolint
 
 	// init cloud loadbalance backend status collector
-	collector := cloudcollector.NewCloudCollector(lbClient, mgr.GetClient(), opts.HealthCheckIntervalSecs)
-	go collector.Start()
-	metrics.Registry.MustRegister(collector)
+	initCloudCollector(opts, lbClient, mgr.GetClient())
 
 	blog.Infof("starting manager")
 
@@ -267,8 +265,8 @@ func main() {
 		Register(check.NewPortBindChecker(mgr.GetClient(), mgr.GetEventRecorderFor("bcs-ingress-controller")),
 			check.CheckPerMin).
 		Register(check.NewListenerChecker(mgr.GetClient(), listenerHelper), check.CheckPerMin).
-		Register(check.NewIngressChecker(mgr.GetClient(), lbClient, lbIDCache, lbNameCache, opts.LBCacheExpiration),
-			check.CheckPerMin).
+		Register(check.NewIngressChecker(mgr.GetClient(), lbClient, lbIDCache, lbNameCache,
+			opts.LBCacheExpiration, validater), check.CheckPerMin).
 		Register(check.NewPortLeakChecker(mgr.GetClient(), portPoolCache, opts.PortLeakThresholdSecs), check.CheckPerMin).
 		Register(check.NewHostNetSegmentChecker(mgr.GetClient(), hostnetCache), check.CheckPerMin)
 
@@ -295,6 +293,29 @@ func main() {
 		blog.Errorf("problem running manager, err %s", err.Error())
 		os.Exit(1)
 	}
+}
+
+// initPortPoolCache initializes and starts the PortPool cache for the configured cloud provider.
+func initPortPoolCache(opts *option.ControllerOption) *portpoolcache.Cache {
+	portPoolCache := portpoolcache.NewCache(opts.Cloud)
+	// Enabled only for Aliyun; other cloud providers keep their existing behavior.
+	// Aliyun NLB listener creation and backend removal are asynchronous, so PortPool slots
+	// must wait for explicit cloud readiness before allocation.
+	if opts.Cloud == constant.CloudAliyun {
+		portPoolCache.RequireExplicitSlotReady()
+	}
+	go portPoolCache.Start()
+	return portPoolCache
+}
+
+// initCloudCollector starts and registers the cloud backend health collector when supported.
+func initCloudCollector(opts *option.ControllerOption, lbClient cloud.LoadBalance, cli client.Client) {
+	if opts.Cloud == constant.CloudAliyun {
+		return
+	}
+	collector := cloudcollector.NewCloudCollector(lbClient, cli, opts.HealthCheckIntervalSecs)
+	go collector.Start()
+	metrics.Registry.MustRegister(collector)
 }
 
 // initInClusterClient return client from clsuter config
@@ -403,6 +424,8 @@ func initClient(ctx context.Context, opts *option.ControllerOption, cli client.C
 		return initAzureClient(ctx, opts, cli, eventWatcher, exemptNsMap)
 	case constant.CloudIBM:
 		return initIBMClient(ctx, opts, cli, eventWatcher, exemptNsMap)
+	case constant.CloudAliyun:
+		return initAliyunClient(ctx, opts, cli, eventWatcher, exemptNsMap)
 	default:
 		blog.Errorf("unknown cloud type '%s'", opts.Cloud)
 		os.Exit(1)
@@ -534,6 +557,26 @@ func initIBMClient(ctx context.Context, opts *option.ControllerOption, cli clien
 	return ibm.NewValidaterWithRegion(opts.Region), lbClient, native.NewNativeNodeClient()
 }
 
+func initAliyunClient(ctx context.Context, opts *option.ControllerOption, cli client.Client,
+	eventWatcher eventer.WatchEventInterface, exemptNsMap map[string]struct{}) (
+	cloud.Validater, cloud.LoadBalance, cloudnode.NodeClient) {
+	var lbClient cloud.LoadBalance
+	if !opts.IsNamespaceScope {
+		var err error
+		lbClient, err = aliyun.NewAliyun(cli)
+		if err != nil {
+			blog.Errorf("init cloud failed, err %s", err.Error())
+			os.Exit(1)
+		}
+	} else {
+		lbClient = newNamespacedLBWithExempt(ctx, cli, eventWatcher,
+			aliyun.NewAliyunWithSecret,
+			func() (cloud.LoadBalance, error) { return aliyun.NewAliyun(cli) },
+			exemptNsMap, "aliyun")
+	}
+	return aliyun.NewAliyunValidater(opts.IsTCPUDPPortReuse), lbClient, native.NewNativeNodeClient()
+}
+
 func initAzureClient(ctx context.Context, opts *option.ControllerOption, cli client.Client,
 	eventWatcher eventer.WatchEventInterface, exemptNsMap map[string]struct{}) (
 	cloud.Validater, cloud.LoadBalance, cloudnode.NodeClient) {
@@ -584,7 +627,7 @@ func globalLoggingFilter(req *restful.Request, resp *restful.Response, chain *re
 }
 
 func setupListenerControllers(ctx context.Context, opts *option.ControllerOption,
-	mgr manager.Manager, lbClient cloud.LoadBalance, lbIDCache *gocache.Cache) error {
+	mgr manager.Manager, lbClient cloud.LoadBalance, lbIDCache, lbNameCache *gocache.Cache) error {
 
 	listenerReconciler := listenerctrl.NewListenerReconciler()
 	listenerReconciler.Ctx = ctx
@@ -592,6 +635,9 @@ func setupListenerControllers(ctx context.Context, opts *option.ControllerOption
 	listenerReconciler.CloudLb = lbClient
 	listenerReconciler.Option = opts
 	listenerReconciler.ListenerEventer = mgr.GetEventRecorderFor("bcs-ingress-controller")
+	if opts.Cloud == constant.CloudAliyun {
+		listenerReconciler.DeleteWithProvider = aliyun.ListenerDeleter(lbClient, lbIDCache, lbNameCache)
+	}
 	if err := listenerReconciler.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("unable to create listener reconciler, err %w", err)
 	}
@@ -620,6 +666,9 @@ func setupPortControllers(ctx context.Context, opts *option.ControllerOption,
 		return nil, fmt.Errorf("unable to create port binding reconciler, err %w", err)
 	}
 
+	if opts.Cloud == constant.CloudAliyun {
+		return nodeBindCache, nil
+	}
 	portBindingBypassReconciler := portbindingctrl.NewPortBindingByPassReconciler(
 		ctx, mgr.GetClient(), mgr.GetEventRecorderFor("bcs-ingress-controller"), opts)
 	if err := portBindingBypassReconciler.SetupWithManager(mgr); err != nil {

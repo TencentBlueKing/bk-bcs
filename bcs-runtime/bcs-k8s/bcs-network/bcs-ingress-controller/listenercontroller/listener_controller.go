@@ -76,7 +76,8 @@ type ListenerReconciler struct {
 
 	ListenerEventer record.EventRecorder
 
-	CloudLb cloud.LoadBalance
+	CloudLb            cloud.LoadBalance
+	DeleteWithProvider func(namespace, region, lbID string, remove func() error) error
 
 	WorkerMap map[string]*worker.EventHandler
 }
@@ -105,6 +106,7 @@ func (lc *ListenerReconciler) getListenerEventHandler(listener *networkextension
 			Region:               region,
 			LbID:                 listener.Spec.LoadbalancerID,
 			LbClient:             lc.CloudLb,
+			DeleteWithProvider:   lc.DeleteWithProvider,
 			K8sCli:               lc.Client,
 			ListenerEventer:      lc.ListenerEventer,
 			IsBulkMode:           lc.Option.IsBulkMode,

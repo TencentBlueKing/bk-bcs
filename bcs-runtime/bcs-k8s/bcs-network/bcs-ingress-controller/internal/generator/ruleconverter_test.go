@@ -45,6 +45,7 @@ func TestGenerateBackendsIPPortDedup(t *testing.T) {
 	portName := "http"
 	targetPort := int32(8080)
 	hostPort := int32(30080)
+	collisionPortA, collisionPortB := int32(23456), int32(3456)
 	svcPort := &k8scorev1.ServicePort{
 		Name:       portName,
 		Protocol:   k8scorev1.ProtocolTCP,
@@ -55,10 +56,33 @@ func TestGenerateBackendsIPPortDedup(t *testing.T) {
 
 	tests := []struct {
 		name       string
+		namedPort  bool
 		matchedEps []federationv1.MultiClusterEndpointSlice
 		svcRoute   *networkextensionv1.ServiceRoute
 		want       []networkextensionv1.ListenerBackend
 	}{
+		{
+			name:      "distinct IP and port tuples with identical concatenations",
+			namedPort: true,
+			matchedEps: []federationv1.MultiClusterEndpointSlice{{
+				Spec: federationv1.MultiClusterEndpointSliceSpec{
+					Endpoints: []federationv1.MultiClusterEndpointSliceEd{
+						{Addresses: []string{"192.0.2.1"}, Ports: []federationv1.EndpointPort{
+							{Name: &portName, Protocol: protocolPtr(k8scorev1.ProtocolTCP), Port: &collisionPortA},
+						}},
+						{Addresses: []string{"192.0.2.12"}, Ports: []federationv1.EndpointPort{
+							{Name: &portName, Protocol: protocolPtr(k8scorev1.ProtocolTCP), Port: &collisionPortB},
+							{Name: &portName, Protocol: protocolPtr(k8scorev1.ProtocolTCP), Port: &collisionPortB},
+						}},
+					},
+				},
+			}},
+			svcRoute: &networkextensionv1.ServiceRoute{},
+			want: []networkextensionv1.ListenerBackend{
+				{IP: "192.0.2.1", Port: 23456, Weight: 10},
+				{IP: "192.0.2.12", Port: 3456, Weight: 10},
+			},
+		},
 		{
 			name: "dedup same IP+Port across sub-clusters",
 			matchedEps: []federationv1.MultiClusterEndpointSlice{
@@ -160,7 +184,11 @@ func TestGenerateBackendsIPPortDedup(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := rc.generateBackends(tt.matchedEps, svcPort, tt.svcRoute)
+			port := *svcPort
+			if tt.namedPort {
+				port.TargetPort = intstr.FromString(portName)
+			}
+			got := rc.generateBackends(tt.matchedEps, &port, tt.svcRoute)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("generateBackends() = %+v, want %+v", got, tt.want)
 			}
@@ -564,5 +592,42 @@ func TestHTTPSDefaultAndBackendProto(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestNodePortBackendTuples(t *testing.T) {
+	service := func(name string, port int32) *k8scorev1.Service {
+		return &k8scorev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: name},
+			Spec: k8scorev1.ServiceSpec{
+				Type: k8scorev1.ServiceTypeNodePort, Selector: map[string]string{"app": name},
+				Ports: []k8scorev1.ServicePort{{Port: 80, NodePort: port, Protocol: k8scorev1.ProtocolTCP}},
+			},
+		}
+	}
+	pod := func(name, app, hostIP string) *k8scorev1.Pod {
+		return &k8scorev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: name, Labels: map[string]string{"app": app}},
+			Status:     k8scorev1.PodStatus{HostIP: hostIP},
+		}
+	}
+	rc := &RuleConverter{ingressNamespace: "test", cli: fake.NewFakeClient(
+		service("a", 23456), service("b", 3456), pod("a-1", "a", "192.0.2.1"),
+		pod("a-2", "a", "192.0.2.1"), pod("b-1", "b", "192.0.2.12"),
+	)}
+	got, err := rc.generateTargetGroup("TCP", []networkextensionv1.ServiceRoute{
+		{ServiceName: "a", ServicePort: 80, Weight: &networkextensionv1.IngressWeight{Value: 10}},
+		{ServiceName: "b", ServicePort: 80, Weight: &networkextensionv1.IngressWeight{Value: 20}},
+		{ServiceName: "b", ServicePort: 80, Weight: &networkextensionv1.IngressWeight{Value: 30}},
+	})
+	want := &networkextensionv1.ListenerTargetGroup{TargetGroupProtocol: "TCP", Backends: []networkextensionv1.ListenerBackend{
+		{IP: "192.0.2.1", Port: 23456, Weight: 10},
+		{IP: "192.0.2.12", Port: 3456, Weight: 20},
+	}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("target group = %+v, err=%v, want %+v", got, err, want)
+	}
+	if got := mergeBackendList(nil, append(want.Backends, want.Backends[0])); !reflect.DeepEqual(got, want.Backends) {
+		t.Errorf("dedup in one batch = %+v, want %+v", got, want.Backends)
 	}
 }

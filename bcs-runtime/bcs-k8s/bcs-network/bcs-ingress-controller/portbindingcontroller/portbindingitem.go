@@ -181,7 +181,7 @@ func (pbih *portBindingItemHandler) deleteItem(
 			return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusDeleting)
 		}
 		blog.Infof("update listener %s/%s successfully", listenerName, item.PoolNamespace)
-		if cloudName == constant.CloudIBM {
+		if cloudName == constant.CloudIBM || cloudName == constant.CloudAliyun {
 			return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusDeleting)
 		}
 	}

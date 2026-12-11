@@ -31,7 +31,8 @@ type CachePoolItem struct {
 	// ItemStatus is port pool item in original PortPool applied by user
 	ItemStatus *networkextensionv1.PortPoolItemStatus
 	// key: protocol, value: port list
-	PortListMap map[string]*CachePortList
+	PortListMap      map[string]*CachePortList
+	requireSlotReady bool
 }
 
 // GetAllocatablePortNum return allocatable port num for protocol, if protocol is "", return all protocol's port
@@ -39,22 +40,31 @@ func (cpi *CachePoolItem) GetAllocatablePortNum(protocol string) int {
 	if cpi.allocationBlocked() {
 		return 0
 	}
+	protocols := cpi.ProtocolList
 	if protocol != "" {
 		list, ok := cpi.PortListMap[protocol]
 		if !ok {
 			return 0
 		}
-		return list.AvailablePortNum - list.AllocatedPortNum
+		if !cpi.requireSlotReady {
+			return list.AvailablePortNum - list.AllocatedPortNum
+		}
+		protocols = []string{protocol}
 	}
 
 	availablePortNum := 0
 	// protocol == "", 需要选取所有协议
-	protocol = cpi.ProtocolList[0]
-	list := cpi.PortListMap[protocol]
+	list, ok := cpi.PortListMap[protocols[0]]
+	if !ok {
+		return 0
+	}
 	for _, port := range list.Ports {
+		if cpi.requireSlotReady && !port.IsAllocatable() {
+			continue
+		}
 		allFree := true
-		for index := 1; index < len(cpi.ProtocolList); index++ {
-			tmpProtocol := cpi.ProtocolList[index]
+		for index := 1; index < len(protocols); index++ {
+			tmpProtocol := protocols[index]
 			if !cpi.PortListMap[tmpProtocol].IsPortFree(port.StartPort, port.EndPort) {
 				allFree = false
 				break
@@ -140,7 +150,7 @@ func (cpi *CachePoolItem) AllocateAllProtocolPort() map[string]*CachePort {
 	protocol := cpi.ProtocolList[0]
 	list := cpi.PortListMap[protocol]
 	for _, port := range list.Ports {
-		if port.IsUsed() {
+		if !port.IsAllocatable() {
 			continue
 		}
 		allFree := true
@@ -193,6 +203,25 @@ func (cpi *CachePoolItem) SetPortUsed(protocol string, startPort, endPort int, r
 		return
 	}
 	list.SetPortUsed(startPort, endPort, refType, refNs, refName)
+}
+
+// SetSlotReady stores the combined ready state on one existing slot.
+func (cpi *CachePoolItem) SetSlotReady(protocol string, startPort, endPort int, ready bool) {
+	list, ok := cpi.PortListMap[protocol]
+	if !ok {
+		return
+	}
+	list.SetSlotReady(startPort, endPort, ready)
+}
+
+func (cpi *CachePoolItem) setSlotsUnready(fromStartPort int) {
+	for _, list := range cpi.PortListMap {
+		for _, port := range list.Ports {
+			if port.StartPort >= fromStartPort {
+				port.Ready = false
+			}
+		}
+	}
 }
 
 type poolItemStat struct {

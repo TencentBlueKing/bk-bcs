@@ -251,7 +251,7 @@ func (g *IngressConverter) getLoadBalancerByName(ns, regionNamePair, protocolLay
 }
 
 func (g *IngressConverter) targetLookupError(target string, err error) error {
-	if g.cloud == constant.CloudIBM {
+	if _, ok := g.ingressValidater.(cloud.MissingLBUpdatePolicy); ok || g.cloud == constant.CloudIBM {
 		return fmt.Errorf("found lb %s failed: %w", target, err)
 	}
 	return fmt.Errorf("found lb %s failed: %s", target, err.Error())
@@ -307,6 +307,9 @@ func (g *IngressConverter) getIngressTargets(ingress *networkextensionv1.Ingress
 		declaration, targetType = ids, "lbid"
 		read = g.getLoadBalancerByID
 		match = func(target string) bool { return MatchLbStrWithID(g.cloud, target) }
+		if matcher, ok := g.ingressValidater.(cloud.LoadBalancerIDMatcher); ok {
+			match = matcher.MatchLBID
+		}
 	}
 	targets := strings.Split(declaration, ",")
 	for i, target := range targets {
@@ -321,6 +324,9 @@ func (g *IngressConverter) getIngressTargets(ingress *networkextensionv1.Ingress
 	}
 
 	layer := common.GetIngressProtocolLayer(ingress)
+	if selector, ok := g.ingressValidater.(cloud.IngressLayerSelector); ok {
+		layer = selector.IngressProtocolLayer(ingress)
+	}
 	return readIngressTargets(targets, cleanup, func(target string) (*cloud.LoadBalanceObject, error) {
 		return read(ingress.Namespace, target, layer, cleanup)
 	})

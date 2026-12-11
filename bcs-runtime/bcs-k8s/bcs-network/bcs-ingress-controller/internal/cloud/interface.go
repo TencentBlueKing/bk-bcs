@@ -98,6 +98,8 @@ type LoadBalanceObject struct {
 	Region string   `json:"region"`
 	Name   string   `json:"name"`
 	IPs    []string `json:"ips"`
+	// VPCID is the VPC identifier for the load balancer.
+	VPCID string `json:"vpcID,omitempty"`
 	// LoadBalancerType OPEN or INTERNAL https://cloud.tencent.com/document/api/214/30694#LoadBalancer
 	Type string `json:"type,omitempty"`
 	// dns for lb
@@ -253,4 +255,29 @@ type PodPortValidater interface {
 
 	// ValidatePodHostPortRange validates that Pod exposes a contiguous positive hostPort range.
 	ValidatePodHostPortRange(pod *k8scorev1.Pod, startPort, segmentLen int, protocol string) error
+}
+
+// PortPoolItemValidater validates provider-specific port pool items.
+type PortPoolItemValidater interface {
+	IsPortPoolItemValid(pool *networkextensionv1.PortPool, item *networkextensionv1.PortPoolItem, lbID string) (bool, string)
+}
+
+// PodPortRangeValidater validates a backend declaration against the allocated port range.
+type PodPortRangeValidater interface {
+	ValidatePodPort(pod *k8scorev1.Pod, port int, hostPort bool, start, end int) error
+}
+
+// LoadBalancerIDMatcher validates a provider-specific load balancer ID.
+type LoadBalancerIDMatcher interface {
+	MatchLBID(lbID string) bool
+}
+
+// IngressLayerSelector selects the load balancer protocol layer for an Ingress.
+type IngressLayerSelector interface {
+	IngressProtocolLayer(ingress *networkextensionv1.Ingress) string
+}
+
+// MissingLBUpdatePolicy uses the lookup error cause to decide whether an Ingress update can proceed.
+type MissingLBUpdatePolicy interface {
+	AllowUpdateWithMissingLB(oldIngress, newIngress *networkextensionv1.Ingress, lookupErr error) bool
 }

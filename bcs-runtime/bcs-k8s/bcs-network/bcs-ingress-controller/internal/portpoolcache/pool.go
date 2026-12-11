@@ -105,6 +105,15 @@ func (cp *CachePool) SetItemStatus(itemStatus *networkextensionv1.PortPoolItemSt
 	return fmt.Errorf("item %s in pool %s not found", poolItemKey, cp.PoolKey)
 }
 
+func (cp *CachePool) getItem(poolItemKey string) *CachePoolItem {
+	for _, item := range cp.ItemList {
+		if item.GetKey() == poolItemKey {
+			return item
+		}
+	}
+	return nil
+}
+
 // AllocatePortBinding allocate port by protocol
 func (cp *CachePool) AllocatePortBinding(protocol, itemName string) (
 	*networkextensionv1.PortPoolItemStatus, AllocatedPortItem, error) {
@@ -231,4 +240,16 @@ func (cp *CachePool) SetPortBindingUsed(poolItemKey, protocol string, startPort,
 			item.SetPortUsed(protocol, startPort, endPort, refType, refNs, refName)
 		}
 	}
+}
+
+// SetSlotReady stores the combined ready state on one existing item slot.
+// A missing item is logged and ignored. The caller holds the cache lock.
+func (cp *CachePool) SetSlotReady(itemName, protocol string, startPort, endPort int, ready bool) {
+	for _, item := range cp.ItemList {
+		if item.GetKey() == itemName {
+			item.SetSlotReady(protocol, startPort, endPort, ready)
+			return
+		}
+	}
+	blog.V(4).Infof("port pool item %s not found in pool %s", itemName, cp.PoolKey)
 }

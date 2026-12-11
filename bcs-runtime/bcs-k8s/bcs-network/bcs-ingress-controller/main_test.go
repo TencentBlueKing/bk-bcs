@@ -15,6 +15,8 @@ package main
 import (
 	"reflect"
 	"testing"
+
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/option"
 )
 
 // TestParseExemptNamespaces checks that comma-separated input is parsed into a set,
@@ -73,9 +75,9 @@ func TestParseExemptNamespaces(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := parseExemptNamespaces(c.raw)
+			got := option.ParseExemptNamespaces(c.raw)
 			if !reflect.DeepEqual(got, c.want) {
-				t.Errorf("parseExemptNamespaces(%q) = %v, want %v", c.raw, got, c.want)
+				t.Errorf("option.ParseExemptNamespaces(%q) = %v, want %v", c.raw, got, c.want)
 			}
 		})
 	}
