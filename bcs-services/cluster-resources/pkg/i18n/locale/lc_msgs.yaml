@@ -378,6 +378,8 @@
   en: HTTP Headers
 - msgID: 睡眠时间
   en: Sleep Seconds
+- msgID: "tcpSocket（K8s 已废弃，钩子不会生效）"
+  en: "tcpSocket (deprecated in K8s, hook will not take effect)"
 - msgID: 值不能小于零
   en: "must not be less than zero"
 - msgID: 就绪探针

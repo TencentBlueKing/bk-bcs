@@ -218,7 +218,7 @@ httpGet:
   {{- end }}
   port: {{ .port }}
   {{- if .host }}
-  host: {{ .host }}
+  host: {{ .host | quote }}
   {{- end }}
   {{- if .scheme }}
   scheme: {{ .scheme }}
@@ -233,11 +233,11 @@ exec:
     {{- toYaml (default list .command) | nindent 4 }}
 {{- else if eq .type "sleep" }}
 sleep:
-  seconds: {{ .seconds }}
+  seconds: {{ .seconds | default 0 }}
 {{- else if eq .type "tcpSocket" }}
 tcpSocket:
   {{- if .host }}
-  host: {{ .host }}
+  host: {{ .host | quote }}
   {{- end }}
   port: {{ .port }}
 {{- end }}

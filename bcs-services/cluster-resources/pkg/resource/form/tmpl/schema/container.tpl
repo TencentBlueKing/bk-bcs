@@ -620,7 +620,7 @@ properties:
         datasource:
           - label: httpGet
             value: httpGet
-          - label: "tcpSocket（K8s 已废弃，钩子不会生效）"
+          - label: {{ i18n "tcpSocket（K8s 已废弃，钩子不会生效）" .lang }}
             value: tcpSocket
           - label: exec
             value: exec
@@ -747,6 +747,7 @@ properties:
     type: integer
     default: 5
     ui:component:
+      name: bfInput
       props:
         min: 0
         max: 3600

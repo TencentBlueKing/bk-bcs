@@ -304,6 +304,15 @@ func TestManifestRenderLifeCycleHandler(t *testing.T) {
 								},
 							},
 						},
+						map[string]interface{}{
+							"name":  "sleep-zero",
+							"image": "busybox:latest",
+							"lifecycle": map[string]interface{}{
+								"postStart": map[string]interface{}{
+									"sleep": map[string]interface{}{"seconds": int64(0)},
+								},
+							},
+						},
 					},
 				},
 			},
@@ -320,7 +329,7 @@ func TestManifestRenderLifeCycleHandler(t *testing.T) {
 		).Render()
 		assert.Nil(t, err, "render failed, isTemplateFile=%v", isTemplateFile)
 
-		for _, name := range []string{"http-exec", "http-default-scheme", "sleep-tcp"} {
+		for _, name := range []string{"http-exec", "http-default-scheme", "sleep-tcp", "sleep-zero"} {
 			expected, err := yaml.Marshal(lifeCycleOfContainer(t, origin, name))
 			assert.Nil(t, err)
 			actual, err := yaml.Marshal(lifeCycleOfContainer(t, rendered, name))
