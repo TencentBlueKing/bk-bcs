@@ -157,6 +157,8 @@ func parseContainerHealthz(raw map[string]interface{}, healthz *model.ContainerH
 }
 
 func parseProbe(raw map[string]interface{}, probe *model.Probe) {
+	// 端口预设默认值，避免exec探针无端口时空串触发校验误报
+	probe.Port = "80"
 	probe.PeriodSecs = mapx.GetInt64(raw, "periodSeconds")
 	probe.InitialDelaySecs = mapx.GetInt64(raw, "initialDelaySeconds")
 	probe.TimeoutSecs = mapx.GetInt64(raw, "timeoutSeconds")
@@ -191,6 +193,8 @@ func setDefaultProbe(probe *model.Probe) {
 	probe.TimeoutSecs = 1
 	probe.SuccessThreshold = 1
 	probe.FailureThreshold = 3
+	// 端口预设默认值，避免探针未启用时端口为空串触发校验误报
+	probe.Port = "80"
 }
 
 // parseContainerLifeCycle 解析容器生命周期钩子（postStart / preStop）
