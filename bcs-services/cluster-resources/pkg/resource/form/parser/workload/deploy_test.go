@@ -36,6 +36,15 @@ var lightDeployManifest = map[string]interface{}{
 			"type": "RollingUpdate",
 		},
 		"template": map[string]interface{}{
+			"metadata": map[string]interface{}{
+				"labels": map[string]interface{}{
+					"app": "busybox",
+				},
+				"annotations": map[string]interface{}{
+					"prometheus.io/scrape": "true",
+					"demo.bcs/keep-me":     "1",
+				},
+			},
 			"spec": map[string]interface{}{
 				"initContainers": containerConf4Test,
 				"containers":     containerConf4Test,
@@ -49,6 +58,20 @@ func TestParseDeploy(t *testing.T) {
 	formData := ParseDeploy(lightDeployManifest)
 	assert.Equal(t, structs.Map(exceptedContainerGroup), formData["containerGroup"])
 	assert.Equal(t, structs.Map(exceptedVolume), formData["volume"])
+}
+
+var exceptedDeployLabels = model.Labels{
+	TemplateLabels: []model.Label{{Key: "app", Value: "busybox"}},
+	TemplateAnnotations: []model.Annotation{
+		{Key: "demo.bcs/keep-me", Value: "1"},
+		{Key: "prometheus.io/scrape", Value: "true"},
+	},
+}
+
+func TestParseDeploySpecLabels(t *testing.T) {
+	spec := model.DeploySpec{}
+	ParseDeploySpec(lightDeployManifest, &spec)
+	assert.Equal(t, exceptedDeployLabels, spec.Labels)
 }
 
 var exceptedDeployReplicas = model.DeployReplicas{

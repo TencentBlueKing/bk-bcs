@@ -34,6 +34,7 @@ func ParseJob(manifest map[string]interface{}) map[string]interface{} {
 func ParseJobSpec(manifest map[string]interface{}, spec *model.JobSpec) {
 	templateLables, _ := mapx.GetItems(manifest, "spec.template.metadata.labels")
 	common.ParseLabels(templateLables, &spec.Labels.TemplateLabels)
+	common.ParseAnnotationsByPath(manifest, "spec.template.metadata.annotations", &spec.Labels.TemplateAnnotations)
 	ParseJobManage(manifest, &spec.JobManage)
 	tmplSpec, _ := mapx.GetItems(manifest, "spec.template.spec")
 	if podSpec, ok := tmplSpec.(map[string]interface{}); ok {

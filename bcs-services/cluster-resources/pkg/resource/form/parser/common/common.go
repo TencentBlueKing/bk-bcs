@@ -14,6 +14,7 @@
 package common
 
 import (
+	"fmt"
 	"sort"
 
 	"github.com/Tencent/bk-bcs/bcs-services/cluster-resources/pkg/resource/form/model"
@@ -48,11 +49,18 @@ func ParseLabels(manifest interface{}, labels *[]model.Label) {
 	})
 }
 
-// ParseAnnotations xxx
+// ParseAnnotations 解析 metadata.annotations 注解
 func ParseAnnotations(manifest map[string]interface{}, annotations *[]model.Annotation) {
-	if as, _ := mapx.GetItems(manifest, "metadata.annotations"); as != nil {
-		for k, v := range as.(map[string]interface{}) {
-			*annotations = append(*annotations, model.Annotation{Key: k, Value: v.(string)})
+	ParseAnnotationsByPath(manifest, "metadata.annotations", annotations)
+}
+
+// ParseAnnotationsByPath 解析指定路径下的注解，如 spec.template.metadata.annotations
+func ParseAnnotationsByPath(manifest map[string]interface{}, path string, annotations *[]model.Annotation) {
+	if as, _ := mapx.GetItems(manifest, path); as != nil {
+		if annoMap, ok := as.(map[string]interface{}); ok {
+			for k, v := range annoMap {
+				*annotations = append(*annotations, model.Annotation{Key: k, Value: annoValue2Str(v)})
+			}
 		}
 	}
 	if annotations == nil || len(*annotations) == 0 {
@@ -61,4 +69,16 @@ func ParseAnnotations(manifest map[string]interface{}, annotations *[]model.Anno
 	sort.Slice(*annotations, func(i, j int) bool {
 		return (*annotations)[i].Key < (*annotations)[j].Key
 	})
+}
+
+// annoValue2Str 注解值有可能是非字符串类型（如bool/int），统一转换为字符串
+func annoValue2Str(v interface{}) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case nil:
+		return ""
+	default:
+		return fmt.Sprintf("%v", t)
+	}
 }

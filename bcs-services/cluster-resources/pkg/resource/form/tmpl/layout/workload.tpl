@@ -21,7 +21,9 @@
 - - group:
       - [ "labels" ]
       - [ "templateLabels" ]
+      - [ "templateAnnotations" ]
       - [ "jobTemplatelabels" ]
+      - [ "jobTemplateAnnotations" ]
     prop: labels
 {{- end }}
 
