@@ -1,4 +1,6 @@
-FROM hub.bktencent.com/blueking/apigw-manager:4.2.4
+# 5.0.4 起 sync_apigw_resources 支持 --allow-route-change（按同名 operationId 原地迁移资源路由），
+# 且全部调用切到网关 v2 同步接口，目标网关需支持 v2。
+FROM hub.bktencent.com/blueking/apigw-manager:5.0.4
 
 # 基础镜像在资源版本发布成功后同步 MCP Server。
 ENV ENABLE_SYNC_MCP_SERVERS=true

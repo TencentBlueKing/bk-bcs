@@ -219,9 +219,19 @@ class BKBCSGatewayTests(unittest.TestCase):
                 servers = render_definition(environ=environ)["stages"][0]["mcp_servers"]
                 self.assertEqual({server["is_public"] for server in servers}, {is_public})
 
+    def test_route_change_preconditions(self):
+        """开启 --allow-route-change 时按同名 operationId 找到已有资源原地迁移，资源名必须唯一且合法。"""
+        self.assertEqual(len(self.operations), len(self.by_name))
+        for name, operation in self.by_name.items():
+            with self.subTest(operation=name):
+                self.assertRegex(name, r"^[a-z0-9_]+$")
+                backend = self.config(name)["backend"]
+                self.assertTrue(backend.get("path"))
+                self.assertTrue(backend.get("method"))
+
     def test_image_defaults_to_bk_bcs(self):
         dockerfile = (ROOT / "Dockerfile").read_text()
-        self.assertIn("FROM hub.bktencent.com/blueking/apigw-manager:4.2.4", dockerfile)
+        self.assertIn("FROM hub.bktencent.com/blueking/apigw-manager:5.0.4", dockerfile)
         self.assertIn("ENV ENABLE_SYNC_MCP_SERVERS=true", dockerfile)
         for line in (
             "BK_APIGW_NAME=bk-bcs",

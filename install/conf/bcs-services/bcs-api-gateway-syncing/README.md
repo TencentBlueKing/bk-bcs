@@ -22,7 +22,7 @@
 | definition_file               | 网关定义文件，镜像默认 `/data/bk-bcs/definition.yaml` | /data/bcs-api-gateway/definition.yaml |
 | resources_file                | 网关资源文件，镜像默认 `/data/bk-bcs/resources.yaml` | /data/bcs-api-gateway/resources.yaml |
 | BK_APIGW_RESOURCE_DOCS_BASE_DIR | 资源文档目录，镜像默认 `/data/bk-bcs/docs` | /data/bcs-api-gateway/docs |
-| SYNC_APIGW_RESOURCES_ARGS     | 同步资源的参数，为空时默认 `--delete`（删除镜像内没有的资源）；保留存量资源时设为不含 `--delete` 的非空值 | -v 1 |
+| SYNC_APIGW_RESOURCES_ARGS     | 同步资源的参数，为空时默认 `--delete`（删除镜像内没有的资源）；保留存量资源时设为不含 `--delete` 的非空值；需要原地迁移资源路由时追加 `--allow-route-change` | -v 1 / --delete --allow-route-change |
 | BKAPI_DESCRIPTION             | 网关描述                        |                                         |
 | BK_API_URL_TMPL               | 网关 API 地址模板               | http://bkapi.example.com/api/{api_name} |
 | BK_APP_CODE                   | 应用                            | bcs                                     |
@@ -31,10 +31,11 @@
 | BKAPI_RELEASE_COMMENT         | 网关版本说明                    |                                         |
 | BKAPI_STAGE_NAME              | 网关环境（stage）名称，仅 `bk-bcs` 网关支持，为空时默认 `prod` | uat |
 | BKAPI_STAGE_HOST              | 网关环境的后端地址，网关把请求转发到该地址 | http://bcs-app.svc                      |
-| CREATE_VERSION_AND_RELEASE_APIGW_ARGS | 发布版本的参数，为空时默认 `--generate-sdks`（发布到网关下全部环境）；多环境共用网关时需加 `-s <环境名>` | --generate-sdks -s uat |
+| CREATE_VERSION_AND_RELEASE_APIGW_ARGS | 发布版本的参数，为空时不带 `--generate-sdks` 并发布到网关下全部环境（5.0.4 起不再有 `--generate-sdks` 默认值）；多环境共用网关时需加 `--generate-sdks -s <环境名>` | --generate-sdks -s uat |
 | BK_API_GRANT_PERMISSIONS_APPS | 资源和 MCP 主动授权应用，多个以逗号分隔；按网关维度授权，包括 `system_` 应用态资源 | bk_apigateway,bcs-agent |
 | BK_APP_TENANT_ID              | 【多租户】租户ID                 | system or ""                           |
 | ENABLE_SYNC_MCP_SERVERS       | 是否同步 MCP，镜像默认 `true`；设为 `false` 仅跳过同步，不关闭已存在的 MCP | true |
+| BK_APIGW_MANAGER_ENABLE_SSL_VERIFY | 是否校验网关 HTTPS 证书（基础镜像 5.0.4 起），默认开启；显式设为 `false` 时关闭 | false |
 | BKAPI_MCP_SERVER_IS_PUBLIC    | MCP Server 是否公开，仅 `bk-bcs` 网关支持；为空时公开，非 `true` 时不公开 | false |
 
 ## Helm chart 集成
@@ -49,6 +50,18 @@
 升级镜像时必须同时升级 chart：旧 chart 的 Job 只设置了 `BK_APIGW_NAME=bcs-api-gateway`，会把新网关的资源同步到旧网关，同步默认带 `--delete`，会删除旧网关上的其他资源。
 同步资源默认带 `--delete`，以镜像内资源为准，删除网关上镜像内没有的资源。网关资源由部署侧维护、比仓库多的环境，需将 `SYNC_APIGW_RESOURCES_ARGS` 设为不含 `--delete` 的非空值（如 `-v 1`；为空时基础脚本仍默认带 `--delete`），保留存量资源，只新增或更新镜像内的资源。`bcs-api-gateway` chart 通过 `migration.<网关名>.overrideResources: false` 设置。
 **运行成功后，会在 /data/apigateway.pub 中生成网关公钥，可以验证网关请求。**
+
+### 资源路由迁移（--allow-route-change）
+
+基础镜像 5.0.4 起，`sync_apigw_resources` 新增默认关闭的 `--allow-route-change`：允许按同名 `operationId` 原地修改资源的请求方法或路径，并保留资源 ID 与已有授权。镜像通过 `SYNC_APIGW_RESOURCES_ARGS` 透传该参数，`bcs-api-gateway` chart 对应 `migration.<网关名>.allowRouteChange`。
+
+- 开启顺序不能反：先在目标环境部署支持 `allow_route_change` 请求字段与 `data.route_changes` 响应的服务端，再开启开关。服务端不支持时，SDK 会先标记待发版再以错误退出，Job 直接失败。
+- 保留 `--delete` 时需显式写出：`SYNC_APIGW_RESOURCES_ARGS="--delete --allow-route-change"`（`overrideResources: true` 时 chart 会自动带上 `--delete`）；只迁移不删除时可设为 `--allow-route-change`。
+- 只有 `operationId` 相同才被识别为同一资源，同名仅用于查找候选；资源名由 `operationId` 中的连字符转下划线得到。迁移前确认新旧操作的业务含义与授权范围一致——资源级授权按资源 ID 查询，复用 ID 会让已有授权延续到新操作。
+- 新 `method + path` 已被其他资源占用、或同批另一条记录已精确匹配同一旧资源时，服务端在写入前拒绝整批请求（HTTP 400），即使同时带 `--delete`。
+- 导入只更新编辑态资源，发版到目标环境后才生效。资源都显式配置了 `backend.method` / `backend.path`，后端调用不受前端路由变更影响；但调用方需改用新的请求方法和路径。
+- 同步日志会输出 `API gateway resource route changed: {name}: {old_method} {old_path} -> {new_method} {new_path}`，据此核对实际迁移的资源。
+- 旧网关 `bcs-api-gateway` 资源冻结（只减不增），默认不开启该开关。
 
 ### 多环境共用 bk-bcs 网关
 
@@ -97,7 +110,7 @@
 
 1. 目标 API 网关需支持 MCP Server 同步及 `streamable_http` 协议。
 2. **更新 `BKAPI_RELEASE_VERSION`**，使新增的请求 Schema 发布到目标环境的生效版本。不要使用 `--no-pub` 跳过发布后仍开启 MCP 同步。
-3. 基础镜像固定为 `apigw-manager:4.2.4`，其默认脚本在 `create_version_and_release_apigw` 成功后执行 `sync_apigw_stage_mcp_servers`，无需自定义同步脚本。MCP 同步失败会使 Job 失败。
+3. 基础镜像为 `apigw-manager:5.0.4`（5.0 起全部同步接口切到网关 v2，目标网关需支持 v2），其默认脚本在 `create_version_and_release_apigw` 成功后执行 `sync_apigw_stage_mcp_servers`，无需自定义同步脚本。MCP 同步失败会使 Job 失败。
 4. 同步后在网关管理端确认项目查询、集群管理、部署服务的工具数量分别为 3、26、26，授权应用列表正确，再使用已授权调用方进行联调。同步配置本身不保证目标部署中的每个后端接口可用。
 5. 同步只创建或更新 `definition.yaml` 中声明的服务，旧的 `{BK_APIGW_NAME}-prod-mcp`、`{BK_APIGW_NAME}-prod-mcp-readonly` 如已存在，需在网关管理端手动停用或删除，并通知调用方切换。
 
