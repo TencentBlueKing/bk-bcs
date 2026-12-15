@@ -228,7 +228,6 @@ require (
 
 require (
 	github.com/Tencent/bk-bcs/bcs-scenarios/kourse v0.0.0-20231011121510-d30829b961ad
-	github.com/agiledragon/gomonkey/v2 v2.3.1
 	github.com/evanphx/json-patch v5.7.0+incompatible
 	github.com/feiin/go-xss v1.3.0
 	github.com/go-redis/redis/extra/redisotel/v8 v8.11.5

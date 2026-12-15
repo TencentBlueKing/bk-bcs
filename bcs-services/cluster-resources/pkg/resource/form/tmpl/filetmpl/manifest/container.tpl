@@ -17,6 +17,9 @@ containers:
     livenessProbe:
       {{- include "container.probe" .healthz.livenessProbe | indent 6 }}
     {{- end }}
+    {{- if and .lifecycle (or .lifecycle.postStart.enabled .lifecycle.preStop.enabled) }}
+    {{- include "container.lifecycle" .lifecycle | nindent 4 }}
+    {{- end }}
     {{- if .resource }}
     {{- include "container.resource" .resource | nindent 4 }}
     {{- end }}
@@ -190,6 +193,53 @@ tcpSocket:
 exec:
   command:
     {{- toYaml (default list .command) | nindent 4 }}
+{{- end }}
+{{- end }}
+
+{{- define "container.lifecycle" -}}
+{{- if or .postStart.enabled .preStop.enabled }}
+lifecycle:
+  {{- if and .postStart .postStart.enabled }}
+  postStart:
+    {{- include "container.lifeCycleHandler" .postStart | indent 4 }}
+  {{- end }}
+  {{- if and .preStop .preStop.enabled }}
+  preStop:
+    {{- include "container.lifeCycleHandler" .preStop | indent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "container.lifeCycleHandler" -}}
+{{- if eq .type "httpGet" }}
+httpGet:
+  {{- if .path }}
+  path: {{ .path | quote }}
+  {{- end }}
+  port: {{ .port }}
+  {{- if .host }}
+  host: {{ .host | quote }}
+  {{- end }}
+  {{- if .scheme }}
+  scheme: {{ .scheme }}
+  {{- end }}
+  {{- if .httpHeaders }}
+  httpHeaders:
+    {{- toYaml .httpHeaders | nindent 4 }}
+  {{- end }}
+{{- else if eq .type "exec" }}
+exec:
+  command:
+    {{- toYaml (default list .command) | nindent 4 }}
+{{- else if eq .type "sleep" }}
+sleep:
+  seconds: {{ .seconds | default 0 }}
+{{- else if eq .type "tcpSocket" }}
+tcpSocket:
+  {{- if .host }}
+  host: {{ .host | quote }}
+  {{- end }}
+  port: {{ .port }}
 {{- end }}
 {{- end }}
 

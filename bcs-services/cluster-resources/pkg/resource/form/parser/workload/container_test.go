@@ -272,6 +272,14 @@ var exceptedContainers = []model.Container{
 				Command:          []string{"echo hello"},
 			},
 		},
+		LifeCycle: model.ContainerLifeCycle{
+			PostStart: model.LifeCycleHandler{
+				Enabled: false, Type: resCsts.HookTypeHTTPGet, Port: "80", Scheme: "HTTP", Seconds: 5,
+			},
+			PreStop: model.LifeCycleHandler{
+				Enabled: false, Type: resCsts.HookTypeHTTPGet, Port: "80", Scheme: "HTTP", Seconds: 5,
+			},
+		},
 		Resource: model.ContainerRes{
 			Requests: model.ResRequirement{
 				CPU:    100,
@@ -339,4 +347,88 @@ func TestParseContainerGroup(t *testing.T) {
 	actualContainerGroup := model.ContainerGroup{}
 	ParseContainerGroup(lightManifest4ContainerGroupTest, &actualContainerGroup)
 	assert.Equal(t, exceptedContainerGroup, actualContainerGroup)
+}
+
+func TestParseContainerLifeCycle(t *testing.T) {
+	raw := map[string]interface{}{
+		"lifecycle": map[string]interface{}{
+			"postStart": map[string]interface{}{
+				"exec": map[string]interface{}{
+					"command": []interface{}{"/bin/sh", "-c", "echo hello"},
+				},
+			},
+			"preStop": map[string]interface{}{
+				"httpGet": map[string]interface{}{
+					"path":   "/healthz",
+					"port":   int64(8080),
+					"host":   "127.0.0.1",
+					"scheme": "HTTPS",
+					"httpHeaders": []interface{}{
+						map[string]interface{}{"name": "X-Test", "value": "test"},
+					},
+				},
+			},
+		},
+	}
+	lifeCycle := model.ContainerLifeCycle{}
+	parseContainerLifeCycle(raw, &lifeCycle)
+	assert.True(t, lifeCycle.PostStart.Enabled)
+	assert.Equal(t, resCsts.HookTypeExec, lifeCycle.PostStart.Type)
+	assert.Equal(t, []string{"/bin/sh", "-c", "echo hello"}, lifeCycle.PostStart.Command)
+	assert.True(t, lifeCycle.PreStop.Enabled)
+	assert.Equal(t, resCsts.HookTypeHTTPGet, lifeCycle.PreStop.Type)
+	assert.Equal(t, "/healthz", lifeCycle.PreStop.Path)
+	assert.Equal(t, "8080", lifeCycle.PreStop.Port)
+	assert.Equal(t, "127.0.0.1", lifeCycle.PreStop.Host)
+	assert.Equal(t, "HTTPS", lifeCycle.PreStop.Scheme)
+	assert.Equal(t, []model.HTTPHeader{{Name: "X-Test", Value: "test"}}, lifeCycle.PreStop.HTTPHeaders)
+
+	// sleep 与 tcpSocket handler
+	sleepAndTCP := map[string]interface{}{
+		"lifecycle": map[string]interface{}{
+			"postStart": map[string]interface{}{
+				"sleep": map[string]interface{}{"seconds": int64(10)},
+			},
+			"preStop": map[string]interface{}{
+				"tcpSocket": map[string]interface{}{
+					"port": int64(8080),
+					"host": "127.0.0.1",
+				},
+			},
+		},
+	}
+	sleepAndTCPLifeCycle := model.ContainerLifeCycle{}
+	parseContainerLifeCycle(sleepAndTCP, &sleepAndTCPLifeCycle)
+	assert.True(t, sleepAndTCPLifeCycle.PostStart.Enabled)
+	assert.Equal(t, resCsts.HookTypeSleep, sleepAndTCPLifeCycle.PostStart.Type)
+	assert.Equal(t, int64(10), sleepAndTCPLifeCycle.PostStart.Seconds)
+	assert.True(t, sleepAndTCPLifeCycle.PreStop.Enabled)
+	assert.Equal(t, resCsts.HookTypeTCPSocket, sleepAndTCPLifeCycle.PreStop.Type)
+	assert.Equal(t, "8080", sleepAndTCPLifeCycle.PreStop.Port)
+	assert.Equal(t, "127.0.0.1", sleepAndTCPLifeCycle.PreStop.Host)
+
+	// 未知 handler 类型不应被静默改写为 httpGet
+	unknown := map[string]interface{}{
+		"lifecycle": map[string]interface{}{
+			"preStop": map[string]interface{}{
+				"grpc": map[string]interface{}{"port": int64(8080)},
+			},
+		},
+	}
+	unknownLifeCycle := model.ContainerLifeCycle{}
+	parseContainerLifeCycle(unknown, &unknownLifeCycle)
+	assert.False(t, unknownLifeCycle.PreStop.Enabled)
+	assert.Equal(t, resCsts.HookTypeHTTPGet, unknownLifeCycle.PreStop.Type)
+	assert.Equal(t, "80", unknownLifeCycle.PreStop.Port)
+
+	// 无 lifecycle 配置时，使用默认值且不启用
+	empty := model.ContainerLifeCycle{}
+	parseContainerLifeCycle(map[string]interface{}{}, &empty)
+	assert.False(t, empty.PostStart.Enabled)
+	assert.Equal(t, resCsts.HookTypeHTTPGet, empty.PostStart.Type)
+	assert.Equal(t, "80", empty.PostStart.Port)
+	assert.Equal(t, "HTTP", empty.PostStart.Scheme)
+	assert.Equal(t, int64(5), empty.PostStart.Seconds)
+	assert.False(t, empty.PreStop.Enabled)
+	assert.Equal(t, resCsts.HookTypeHTTPGet, empty.PreStop.Type)
 }

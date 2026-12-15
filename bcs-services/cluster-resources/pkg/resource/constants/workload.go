@@ -75,6 +75,17 @@ const (
 )
 
 const (
+	// HookTypeExec 命令执行钩子
+	HookTypeExec = "exec"
+	// HookTypeHTTPGet HTTP 请求钩子
+	HookTypeHTTPGet = "httpGet"
+	// HookTypeSleep 睡眠钩子
+	HookTypeSleep = "sleep"
+	// HookTypeTCPSocket TCP端口钩子（K8s 已不支持其作为钩子生效，仅做解析与原样回写，避免配置丢失）
+	HookTypeTCPSocket = "tcpSocket"
+)
+
+const (
 	// Containers 日志Containers 类型
 	Containers = "Containers"
 	// InitContainers 日志Containers 类型

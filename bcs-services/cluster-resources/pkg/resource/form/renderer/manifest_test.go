@@ -235,3 +235,124 @@ func diffRetCanIgnored(ret mapx.DiffRet) bool {
 	}
 	return false
 }
+
+// TestManifestRenderLifeCycleHandler 校验生命周期钩子 YAML -> 表单 -> YAML
+// httpGet（scheme / host / httpHeaders）、exec、sleep、tcpSocket 四种 handler。
+func TestManifestRenderLifeCycleHandler(t *testing.T) {
+	origin := map[string]interface{}{
+		"apiVersion": "apps/v1",
+		"kind":       "Deployment",
+		"metadata": map[string]interface{}{
+			"name":      "deployment-lifecycle-test",
+			"namespace": envs.TestNamespace,
+			"labels":    map[string]interface{}{"app": "busybox"},
+		},
+		"spec": map[string]interface{}{
+			"replicas": int64(1),
+			"selector": map[string]interface{}{"matchLabels": map[string]interface{}{"app": "busybox"}},
+			"template": map[string]interface{}{
+				"metadata": map[string]interface{}{"labels": map[string]interface{}{"app": "busybox"}},
+				"spec": map[string]interface{}{
+					"containers": []interface{}{
+						map[string]interface{}{
+							"name":  "http-exec",
+							"image": "busybox:latest",
+							"lifecycle": map[string]interface{}{
+								"postStart": map[string]interface{}{
+									"httpGet": map[string]interface{}{
+										"path":   "/healthz?check=1",
+										"port":   int64(8080),
+										"host":   "127.0.0.1",
+										"scheme": "HTTPS",
+										"httpHeaders": []interface{}{
+											map[string]interface{}{"name": "X-Test", "value": "test"},
+										},
+									},
+								},
+								"preStop": map[string]interface{}{
+									"exec": map[string]interface{}{
+										"command": []interface{}{"/bin/sh", "-c", "sleep 1"},
+									},
+								},
+							},
+						},
+						map[string]interface{}{
+							"name":  "http-default-scheme",
+							"image": "busybox:latest",
+							"lifecycle": map[string]interface{}{
+								"postStart": map[string]interface{}{
+									"httpGet": map[string]interface{}{
+										"path":   "/readyz",
+										"port":   int64(8080),
+										"scheme": "HTTP",
+									},
+								},
+							},
+						},
+						map[string]interface{}{
+							"name":  "sleep-tcp",
+							"image": "busybox:latest",
+							"lifecycle": map[string]interface{}{
+								"postStart": map[string]interface{}{
+									"sleep": map[string]interface{}{"seconds": int64(5)},
+								},
+								"preStop": map[string]interface{}{
+									"tcpSocket": map[string]interface{}{
+										"host": "127.0.0.1",
+										"port": int64(8080),
+									},
+								},
+							},
+						},
+						map[string]interface{}{
+							"name":  "sleep-zero",
+							"image": "busybox:latest",
+							"lifecycle": map[string]interface{}{
+								"postStart": map[string]interface{}{
+									"sleep": map[string]interface{}{"seconds": int64(0)},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	formData := workload.ParseDeploy(origin)
+	ctx := context.WithValue(context.TODO(), ctxkey.UsernameKey, envs.AnonymousUsername)
+
+	// 同时覆盖资源视图与模板文件两条渲染链路（模板文件保存走 FormToYAML，isTemplateFile=true）
+	for _, isTemplateFile := range []bool{false, true} {
+		rendered, err := NewManifestRenderer(
+			ctx, formData, envs.TestClusterID, "", resCsts.Deploy, resCsts.UpdateAction, isTemplateFile,
+		).Render()
+		assert.Nil(t, err, "render failed, isTemplateFile=%v", isTemplateFile)
+
+		for _, name := range []string{"http-exec", "http-default-scheme", "sleep-tcp", "sleep-zero"} {
+			expected, err := yaml.Marshal(lifeCycleOfContainer(t, origin, name))
+			assert.Nil(t, err)
+			actual, err := yaml.Marshal(lifeCycleOfContainer(t, rendered, name))
+			assert.Nil(t, err)
+			assert.YAMLEq(
+				t, string(expected), string(actual),
+				"container %s lifecycle changed after round trip, isTemplateFile=%v", name, isTemplateFile,
+			)
+		}
+	}
+}
+
+// lifeCycleOfContainer 取出 manifest 中指定容器的 lifecycle 配置
+func lifeCycleOfContainer(t *testing.T, manifest map[string]interface{}, name string) interface{} {
+	containers, ok := mapx.Get(manifest, "spec.template.spec.containers", []interface{}{}).([]interface{})
+	assert.True(t, ok, "containers not found")
+	for _, c := range containers {
+		container, ok := c.(map[string]interface{})
+		if !ok || mapx.GetStr(container, "name") != name {
+			continue
+		}
+		return container["lifecycle"]
+	}
+	t.Fatalf("container %s not found", name)
+	return nil
+}
