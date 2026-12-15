@@ -166,6 +166,7 @@ function getFeatureFlags(params: { projectCode: string }) {
       PLATFORMMANAGE: false, // 平台管理默认不开启
       DEPLOYMENTMANAGEPULL: false,
       ENABLEPOPUP: false, // ai小鲸划词弹窗默认不开启
+      BKMONITOR_EVENT: true, // 默认开启监控平台事件
     };
     featureFlagsLoader = featureFlagsUtils.createFeatureFlagsLoader({
       requestFlags: requestParams => featureFlagsApi(requestParams),

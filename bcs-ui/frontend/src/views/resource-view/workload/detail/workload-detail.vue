@@ -326,7 +326,11 @@
             </template>
           </bcs-table>
         </bcs-tab-panel>
-        <bcs-tab-panel name="event" :label="$t('generic.label.event')" render-directive="if">
+        <bcs-tab-panel
+          v-if="flagsMap.BKMONITOR_EVENT || !!clusterMap[clusterId]?.is_shared"
+          name="event"
+          :label="$t('generic.label.event')"
+          render-directive="if">
           <EventTable
             :kinds="kind === 'Deployment' ? [kind,'ReplicaSet', 'Pod'] : [kind, 'Pod']"
             :cluster-id="clusterId"
@@ -452,7 +456,7 @@ import BcsLog from '@/components/bcs-log/log-dialog.vue';
 import Metric from '@/components/metric.vue';
 import CodeEditor from '@/components/monaco-editor/new-editor.vue';
 import StatusIcon from '@/components/status-icon';
-import { useCluster, useProject } from '@/composables/use-app';
+import { useAppData, useCluster, useProject } from '@/composables/use-app';
 import useInterval from '@/composables/use-interval';
 import usePage from '@/composables/use-page';
 import useSearch from '@/composables/use-search';
@@ -534,6 +538,7 @@ export default defineComponent({
     const { clusterId } = toRefs(props);
     const { clusterNameMap, clusterMap } = useCluster();
     const { curProject } = useProject();
+    const { flagsMap } = useAppData();
     const updateStrategyMap = ref({
       RollingUpdate: $i18n.t('k8s.updateStrategy.rollingUpdate'),
       InplaceUpdate: $i18n.t('k8s.updateStrategy.inplaceUpdate'),
@@ -1016,6 +1021,7 @@ export default defineComponent({
       handleChangeCpuMetric,
       isMonitorInstalled,
       handleGetPluginManageUrl,
+      flagsMap,
     };
   },
 });
