@@ -111,6 +111,7 @@ feature_flags:
 | k8s    | 是否开启原生k8s集群创建 |
 | VCLUSTER | 是否开始VCLUSTER集群创建 |
 | BKAI | 是否开启AI |
+| BKMONITOR_EVENT | 是否开启依赖监控平台的事件 Tab（默认开启，关闭后隐藏 Workload/Pod 详情页监控事件 Tab） |
 
 备注：`feature_flags`下的数据是通过`接口`读取的
 

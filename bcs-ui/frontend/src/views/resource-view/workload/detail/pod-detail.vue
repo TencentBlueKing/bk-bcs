@@ -229,7 +229,11 @@
             </bk-table-column>
           </bk-table>
         </bcs-tab-panel>
-        <bcs-tab-panel name="event" :label="$t('generic.label.event')" render-directive="if">
+        <bcs-tab-panel
+          v-if="flagsMap.BKMONITOR_EVENT || !!clusterMap[clusterId]?.is_shared"
+          name="event"
+          :label="$t('generic.label.event')"
+          render-directive="if">
           <EventTable
             :kinds="['Pod']"
             :cluster-id="clusterId"
@@ -515,7 +519,7 @@ export default defineComponent({
     }));
 
     // 容器
-    const { _INTERNAL_ } = useAppData();
+    const { _INTERNAL_, flagsMap } = useAppData();
     const container = ref<any[]>([]);
     const containerLoading = ref(false);
     const logLinks = ref({});
@@ -698,6 +702,7 @@ export default defineComponent({
       handleChangeCpuMetric,
       isMonitorInstalled,
       handleGetPluginManageUrl,
+      flagsMap,
     };
   },
 });
