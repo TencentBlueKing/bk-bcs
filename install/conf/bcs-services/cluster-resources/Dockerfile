@@ -4,6 +4,7 @@ FROM tencentos/tencentos4-minimal
 
 LABEL maintainer="Tencent BlueKing"
 
+ENV GODEBUG=rsa1024min=0
 WORKDIR /data/workspace
 
 COPY bcs-cluster-resources /usr/bin/bcs-cluster-resources

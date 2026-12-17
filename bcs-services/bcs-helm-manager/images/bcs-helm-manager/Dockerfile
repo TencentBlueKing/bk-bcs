@@ -11,5 +11,6 @@ ADD swagger/swagger-ui /data/bcs/swagger
 ADD lc_msgs.yaml /data/bcs/bcs-helm-manager/lc_msgs.yaml
 RUN chmod +x /data/bcs/bcs-helm-manager/container-start.sh
 
+ENV GODEBUG=rsa1024min=0
 WORKDIR /data/bcs/bcs-helm-manager/
 CMD ["/data/bcs/bcs-helm-manager/container-start.sh"]
