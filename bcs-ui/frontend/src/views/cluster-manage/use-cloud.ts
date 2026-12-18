@@ -70,6 +70,10 @@ export default function () {
 
   // 云服务器type列表
   const providerNameMap = {
+    alicloud: {
+      label: $i18n.t('provider.alicloud'),
+      className: '#bcs-icon-color-aliyun',
+    },
     bluekingCloud: {
       label: $i18n.t('provider.blueKingyun'),
       className: '#bcs-icon-color-k8s',

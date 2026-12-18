@@ -98,6 +98,7 @@ type AddClusterType = '_tke'
 | 'createClusternet'
 | 'importPublicCloud'
 | 'importTencentCloud'
+| 'importAlicloud'
 | 'importAmazonCloud'
 | 'importGoogleCloud'
 | 'importAzureCloud'
@@ -229,6 +230,13 @@ export default defineComponent({
             disabled: _INTERNAL_.value,
           },
           {
+            icon: 'bcs-icon-color-aliyun',
+            title: $i18n.t('publicCloud.alicloud.title'),
+            desc: $i18n.t('publicCloud.alicloud.desc'),
+            type: 'importAlicloud',
+            disabled: _INTERNAL_.value,
+          },
+          {
             icon: amazonLogo,
             title: $i18n.t('publicCloud.amazon.title'),
             desc: $i18n.t('publicCloud.amazon.desc'),
@@ -339,6 +347,12 @@ export default defineComponent({
           $router.push({
             name: 'importCluster',
             params: { importType: 'provider' },
+          });
+          break;
+        case 'importAlicloud':
+          $router.push({
+            name: 'importCluster',
+            params: { importType: 'alicloud' },
           });
           break;
         default:

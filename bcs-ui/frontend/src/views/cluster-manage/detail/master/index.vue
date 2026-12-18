@@ -4,6 +4,7 @@
 <script lang="ts">
 import { Component, computed, defineComponent } from 'vue';
 
+import AlicloudMaster from './master-alicloud.vue';
 import AwsMaster from './master-aws.vue';
 import AzureMaster from './master-azure.vue';
 import BluekingMaster from './master-blueking.vue';
@@ -16,6 +17,7 @@ import { useCluster } from '@/composables/use-app';
 export default defineComponent({
   name: 'ClusterMaster',
   components: {
+    AlicloudMaster,
     TkeMaster,
     GcpMaster,
     BluekingMaster,
@@ -36,6 +38,7 @@ export default defineComponent({
     const provider = computed(() => curCluster.value?.provider);
 
     const masterProviderMap: Record<CloudID, Component> = {
+      alicloud: AlicloudMaster,
       tencentCloud: TkeMaster,
       tencentPublicCloud: TkeMaster,
       gcpCloud: GcpMaster,
