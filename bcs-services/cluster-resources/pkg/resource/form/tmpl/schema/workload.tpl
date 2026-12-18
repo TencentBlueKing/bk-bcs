@@ -721,8 +721,7 @@ labels:
             type: string
             ui:rules:
               - required
-              - maxLength128
-              - labelKeyRegex
+              - annoKeyRegex
           value:
             title: {{ i18n "值" .lang }}
             type: string
@@ -763,8 +762,7 @@ labels:
             type: string
             ui:rules:
               - required
-              - maxLength128
-              - labelKeyRegex
+              - annoKeyRegex
           value:
             title: {{ i18n "值" .lang }}
             type: string
@@ -776,8 +774,10 @@ labels:
     - labels
     - templateLabels
     - templateAnnotations
+    {{- if eq .kind "CronJob" }}
     - jobTemplatelabels
     - jobTemplateAnnotations
+    {{- end }}
 {{- end }}
 
 {{- define "workload.affinity" }}

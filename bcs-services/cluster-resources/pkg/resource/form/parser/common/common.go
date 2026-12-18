@@ -71,14 +71,19 @@ func ParseAnnotationsByPath(manifest map[string]interface{}, path string, annota
 	})
 }
 
-// annoValue2Str 注解值有可能是非字符串类型（如bool/int），统一转换为字符串
+// annoValue2Str 标量转字符串；其它类型返回空串（已在 YAMLToForm 阶段拦截）
 func annoValue2Str(v interface{}) string {
 	switch t := v.(type) {
 	case string:
 		return t
 	case nil:
 		return ""
-	default:
+	case bool,
+		int, int8, int16, int32, int64,
+		uint, uint8, uint16, uint32, uint64,
+		float32, float64:
 		return fmt.Sprintf("%v", t)
+	default:
+		return ""
 	}
 }

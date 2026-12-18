@@ -203,6 +203,15 @@ func genSchemaRules(ctx context.Context) map[string]interface{} {
 			"validator": "/^([a-z0-9A-Z]([-_a-z0-9A-Z]*[a-z0-9A-Z])?((\\.|\\/)[a-z0-9A-Z]([-_a-z0-9A-Z]*[a-z0-9A-Z])?)*|{{.*}})$/",
 			"message":   i18n.GetMsg(ctx, "仅支持字母，数字，'-'，'_'，'.' 及 '/' 且需以字母数字开头和结尾"),
 		},
+		// 可选DNS前缀（≤253）+ 名称（≤63），最多一个 "/"，遵循K8s isQualifiedName
+		"annoKeyRegex": map[string]interface{}{
+			"validator": "/^((?=.{1,253}\\/)[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\\/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/",
+			"message":   i18n.GetMsg(ctx, "DNS 前缀最长 253，名称最长 63，且需以字母数字开头和结尾"),
+		},
+		"annoKeyRegexWithVar": map[string]interface{}{
+			"validator": "/^({{.*}}|((?=.{1,253}\\/)[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\\/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)$/",
+			"message":   i18n.GetMsg(ctx, "DNS 前缀最长 253，名称最长 63，且需以字母数字开头和结尾"),
+		},
 		// NOTE 标签值允许为空
 		"labelValRegex": map[string]interface{}{
 			"validator": "/^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$/",
