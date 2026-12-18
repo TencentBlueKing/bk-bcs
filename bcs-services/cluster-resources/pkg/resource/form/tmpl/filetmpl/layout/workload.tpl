@@ -21,7 +21,11 @@
 - - group:
       - [ "labels" ]
       - [ "templateLabels" ]
+      - [ "templateAnnotations" ]
+      {{- if eq .kind "CronJob" }}
       - [ "jobTemplatelabels" ]
+      - [ "jobTemplateAnnotations" ]
+      {{- end }}
     prop: labels
 {{- end }}
 

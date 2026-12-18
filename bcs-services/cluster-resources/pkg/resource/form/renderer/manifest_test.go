@@ -324,9 +324,7 @@ func TestManifestRenderLifeCycleHandler(t *testing.T) {
 
 	// 同时覆盖资源视图与模板文件两条渲染链路（模板文件保存走 FormToYAML，isTemplateFile=true）
 	for _, isTemplateFile := range []bool{false, true} {
-		rendered, err := NewManifestRenderer(
-			ctx, formData, envs.TestClusterID, "", resCsts.Deploy, resCsts.UpdateAction, isTemplateFile,
-		).Render()
+		rendered, err := renderManifestForTest(ctx, formData, resCsts.Deploy, isTemplateFile)
 		assert.Nil(t, err, "render failed, isTemplateFile=%v", isTemplateFile)
 
 		for _, name := range []string{"http-exec", "http-default-scheme", "sleep-tcp", "sleep-zero"} {
@@ -342,6 +340,25 @@ func TestManifestRenderLifeCycleHandler(t *testing.T) {
 	}
 }
 
+// renderManifestForTest 按渲染链路选择接口：模板文件走 RenderString()，资源视图走 Render()
+func renderManifestForTest(
+	ctx context.Context, formData map[string]interface{}, kind string, isTemplateFile bool,
+) (map[string]interface{}, error) {
+	r := NewManifestRenderer(ctx, formData, envs.TestClusterID, "", kind, resCsts.UpdateAction, isTemplateFile)
+	if !isTemplateFile {
+		return r.Render()
+	}
+	manifestStr, err := r.RenderString()
+	if err != nil {
+		return nil, err
+	}
+	manifest := map[string]interface{}{}
+	if err = yaml.Unmarshal([]byte(manifestStr), &manifest); err != nil {
+		return nil, err
+	}
+	return manifest, nil
+}
+
 // lifeCycleOfContainer 取出 manifest 中指定容器的 lifecycle 配置
 func lifeCycleOfContainer(t *testing.T, manifest map[string]interface{}, name string) interface{} {
 	containers, ok := mapx.Get(manifest, "spec.template.spec.containers", []interface{}{}).([]interface{})
@@ -355,4 +372,63 @@ func lifeCycleOfContainer(t *testing.T, manifest map[string]interface{}, name st
 	}
 	t.Fatalf("container %s not found", name)
 	return nil
+}
+
+// TestManifestRenderPodAnnotations 校验 Pod 模板注解在 YAML -> 表单 -> YAML 往返后不丢失，
+// 覆盖资源视图与模板文件两条渲染链路。
+func TestManifestRenderPodAnnotations(t *testing.T) {
+	origin := map[string]interface{}{
+		"apiVersion": "apps/v1",
+		"kind":       "Deployment",
+		"metadata": map[string]interface{}{
+			"name":      "deployment-annotation-test",
+			"namespace": envs.TestNamespace,
+			"labels":    map[string]interface{}{"app": "busybox"},
+		},
+		"spec": map[string]interface{}{
+			"replicas": int64(1),
+			"selector": map[string]interface{}{"matchLabels": map[string]interface{}{"app": "busybox"}},
+			"template": map[string]interface{}{
+				"metadata": map[string]interface{}{
+					"labels": map[string]interface{}{"app": "busybox"},
+					"annotations": map[string]interface{}{
+						"prometheus.io/scrape": "true",
+						"demo.bcs/keep-me":     "1",
+						"demo.bcs/bool-value":  true,
+					},
+				},
+				"spec": map[string]interface{}{
+					"containers": []interface{}{
+						map[string]interface{}{
+							"name":  "busybox",
+							"image": "busybox:latest",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	formData := workload.ParseDeploy(origin)
+	ctx := context.WithValue(context.TODO(), ctxkey.UsernameKey, envs.AnonymousUsername)
+
+	for _, isTemplateFile := range []bool{false, true} {
+		rendered, err := renderManifestForTest(ctx, formData, resCsts.Deploy, isTemplateFile)
+		assert.Nil(t, err, "render failed, isTemplateFile=%v", isTemplateFile)
+
+		// 注解值统一按字符串回写（K8s annotations value 必须是 string），原 bool 值 true 往返后为 "true"
+		expected := map[string]interface{}{
+			"prometheus.io/scrape": "true",
+			"demo.bcs/keep-me":     "1",
+			"demo.bcs/bool-value":  "true",
+		}
+		expectedYAML, err := yaml.Marshal(expected)
+		assert.Nil(t, err)
+		actualYAML, err := yaml.Marshal(mapx.Get(rendered, "spec.template.metadata.annotations", nil))
+		assert.Nil(t, err)
+		assert.YAMLEq(
+			t, string(expectedYAML), string(actualYAML),
+			"pod annotations changed after round trip, isTemplateFile=%v", isTemplateFile,
+		)
+	}
 }

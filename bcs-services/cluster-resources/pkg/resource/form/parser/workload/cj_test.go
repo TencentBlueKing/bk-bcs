@@ -32,12 +32,25 @@ var lightCJManifest = map[string]interface{}{
 		"failedJobsHistoryLimit":     int64(3),
 		"startingDeadlineSeconds":    int64(600),
 		"jobTemplate": map[string]interface{}{
+			"metadata": map[string]interface{}{
+				"labels": map[string]interface{}{
+					"job-key": "job-val",
+				},
+				"annotations": map[string]interface{}{
+					"demo.bcs/job-anno": "job",
+				},
+			},
 			"spec": map[string]interface{}{
 				"completions":           int64(3),
 				"parallelism":           int64(1),
 				"backoffLimit":          int64(5),
 				"activeDeadlineSeconds": int64(720),
 				"template": map[string]interface{}{
+					"metadata": map[string]interface{}{
+						"annotations": map[string]interface{}{
+							"demo.bcs/pod-anno": "pod",
+						},
+					},
 					"spec": map[string]interface{}{
 						"initContainers": containerConf4Test,
 						"containers":     containerConf4Test,
@@ -53,6 +66,18 @@ func TestParseCJ(t *testing.T) {
 	formData := ParseCJ(lightCJManifest)
 	assert.Equal(t, structs.Map(exceptedContainerGroup), formData["containerGroup"])
 	assert.Equal(t, structs.Map(exceptedVolume), formData["volume"])
+}
+
+var exceptedCJLabels = model.Labels{
+	JobTemplatelabels:      []model.Label{{Key: "job-key", Value: "job-val"}},
+	TemplateAnnotations:    []model.Annotation{{Key: "demo.bcs/pod-anno", Value: "pod"}},
+	JobTemplateAnnotations: []model.Annotation{{Key: "demo.bcs/job-anno", Value: "job"}},
+}
+
+func TestParseCJSpecLabels(t *testing.T) {
+	spec := model.CJSpec{}
+	ParseCJSpec(lightCJManifest, &spec)
+	assert.Equal(t, exceptedCJLabels, spec.Labels)
 }
 
 var exceptedCJJobManage = model.CJJobManage{

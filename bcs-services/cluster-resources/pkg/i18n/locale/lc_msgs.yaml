@@ -774,3 +774,11 @@
   en: "reschedule pod %s/%s is not allowed because ownerRef exists Job"
 - msgID: "版本字段不能为空"
   en: "version field required"
+- msgID: 该注解将添加到 Pod 注解中。
+  en: "This annotation will be added to Pod annotations."
+- msgID: 该注解将添加到 Job 注解中。
+  en: "This annotation will be added to Job annotations."
+- msgID: "字段 %s 类型不匹配，无法转换为表单"
+  en: "field %s has an unmatched type and cannot be converted to form"
+- msgID: DNS 前缀最长 253，名称最长 63，且需以字母数字开头和结尾
+  en: "DNS prefix up to 253 and name up to 63 chars, both starting and ending with alphanumeric"

@@ -39,6 +39,7 @@ func ParseGSTSSpec(manifest map[string]interface{}, spec *model.GSTSSpec) {
 	common.ParseLabels(selectorLables, &spec.Labels.SelectorLabels)
 	templateLables, _ := mapx.GetItems(manifest, "spec.template.metadata.labels")
 	common.ParseLabels(templateLables, &spec.Labels.TemplateLabels)
+	common.ParseAnnotationsByPath(manifest, "spec.template.metadata.annotations", &spec.Labels.TemplateAnnotations)
 	ParseGSTSReplicas(manifest, &spec.Replicas)
 	ParseGWorkloadGracefulManage(manifest, &spec.GracefulManage)
 	ParseGWorkloadDeletionProtect(manifest, &spec.DeletionProtect)

@@ -17,11 +17,16 @@ spec:
   startingDeadlineSeconds: {{ .spec.jobManage.startingDDLSecs }}
   {{- end }}
   jobTemplate:
-    jobTemplate:
-    {{- if .spec.labels.jobTemplatelabels }}
+    {{- if or .spec.labels.jobTemplatelabels .spec.labels.jobTemplateAnnotations }}
     metadata:
+      {{- if .spec.labels.jobTemplatelabels }}
       labels:
         {{- include "common.labelSlice2Map" .spec.labels.jobTemplatelabels | indent 8 }}
+      {{- end }}
+      {{- if .spec.labels.jobTemplateAnnotations }}
+      annotations:
+        {{- include "common.kvSlice2Map" .spec.labels.jobTemplateAnnotations | indent 8 }}
+      {{- end }}
     {{- end }}
     spec:
       # Job 无需手动配置 Selector https://stackoverflow.com/questions/64223630/job-invalid-selector-not-auto-generated

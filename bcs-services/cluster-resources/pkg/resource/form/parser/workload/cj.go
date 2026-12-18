@@ -35,8 +35,12 @@ func ParseCJ(manifest map[string]interface{}) map[string]interface{} {
 func ParseCJSpec(manifest map[string]interface{}, spec *model.CJSpec) {
 	jobTemplatelabels, _ := mapx.GetItems(manifest, "spec.jobTemplate.metadata.labels")
 	common.ParseLabels(jobTemplatelabels, &spec.Labels.JobTemplatelabels)
+	common.ParseAnnotationsByPath(
+		manifest, "spec.jobTemplate.metadata.annotations", &spec.Labels.JobTemplateAnnotations)
 	templateLables, _ := mapx.GetItems(manifest, "spec.jobTemplate.spec.template.metadata.labels")
 	common.ParseLabels(templateLables, &spec.Labels.TemplateLabels)
+	common.ParseAnnotationsByPath(
+		manifest, "spec.jobTemplate.spec.template.metadata.annotations", &spec.Labels.TemplateAnnotations)
 	ParseCJJobManage(manifest, &spec.JobManage)
 	tmplSpec, _ := mapx.GetItems(manifest, "spec.jobTemplate.spec.template.spec")
 	if podSpec, ok := tmplSpec.(map[string]interface{}); ok {
