@@ -31,20 +31,24 @@ import (
 
 // MonitorHelper helper func for monitor client
 type MonitorHelper struct {
-	apiCli       IMonitorApiClient
-	lbIDCache    *gocache.Cache
-	bcsClusterID string
+	apiCli        IMonitorApiClient
+	lbIDCache     *gocache.Cache
+	lbClient      cloud.LoadBalance
+	bcsClusterID  string
+	cloudProvider string
 
 	IndependentDataID bool
 	Disabled          bool
 }
 
 // NewMonitorHelper return new monitor helper
-func NewMonitorHelper(lbIDCache *gocache.Cache, disabled bool) *MonitorHelper {
+func NewMonitorHelper(lbIDCache *gocache.Cache, lbClient cloud.LoadBalance, disabled bool, cloudProvider string) *MonitorHelper {
 	return &MonitorHelper{
-		apiCli:       NewBkmApiClient(),
-		lbIDCache:    lbIDCache,
-		bcsClusterID: os.Getenv(constant.EnvNameBkBCSClusterID),
+		apiCli:        NewBkmApiClient(),
+		lbIDCache:     lbIDCache,
+		lbClient:      lbClient,
+		bcsClusterID:  os.Getenv(constant.EnvNameBkBCSClusterID),
+		cloudProvider: cloudProvider,
 
 		IndependentDataID: true,
 		Disabled:          disabled,
@@ -70,57 +74,44 @@ func (m *MonitorHelper) EnsureUptimeCheck(ctx context.Context, listener *network
 		return 0, err
 	}
 
-	// 1. 有task， 但目前targetGroup为空 -> 需要删除对应拨测任务
-	// 2. 有task， targetGroup有值 -> 对应更新拨测任务（判断是否要更新）
-	// 3. 没task， targetGroup没值 -> 无事发生
-	// 4. 没task， targetGroup有值 -> 创建拨测任务
-	if cloudTask != nil {
-		if listener.IsEmptyTargetGroup() {
+	// Remove the probe when the listener loses its backends so it stops reporting failures.
+	if listener.IsEmptyTargetGroup() {
+		if cloudTask != nil {
 			blog.Info("listener '%s/%s' empty targetGroup, delete uptime check task[%d]... ", listener.GetNamespace(),
 				listener.GetName(), cloudTask.ID)
 			if err := m.apiCli.DeleteUptimeCheckTask(ctx, cloudTask.ID); err != nil {
-				return 0, fmt.Errorf("delete uptime check task'%d' faield ,err: %v", cloudTask.ID, err)
+				return 0, fmt.Errorf("delete uptime check task %d failed: %w", cloudTask.ID, err)
 			}
-			return 0, nil
 		}
-
-		createTaskReq, err1 := m.transUptimeCheckTask(ctx, listener)
-		if err1 != nil {
-			return 0, err1
-		}
-		if m.compareUptimeCheckTask(cloudTask, createTaskReq) {
-			if err2 := m.apiCli.DeleteUptimeCheckTask(ctx, cloudTask.ID); err2 != nil {
-				return 0, fmt.Errorf("delete uptime check task failed, err: %v", err2)
-			}
-			resp, err2 := m.apiCli.CreateUptimeCheckTask(ctx, createTaskReq)
-			if err2 != nil {
-				return 0, fmt.Errorf("create uptime check task failed, err: %v", err2)
-			}
-			if err2 = m.apiCli.DeployUptimeCheckTask(ctx, resp.Data.ID); err1 != nil {
-				return 0, fmt.Errorf("deploy uptime check task failed, err: %v", err2)
-			}
-			return resp.Data.ID, nil
-		}
-
-		return cloudTask.ID, nil
-	}
-
-	if listener.IsEmptyTargetGroup() {
-		blog.Info("listener '%s/%s' empty targetGroup, skip uptime check task... ", listener.GetNamespace(),
-			listener.GetName())
 		return 0, nil
 	}
 
-	createTaskReq, err := m.transUptimeCheckTask(ctx, listener)
+	req, err := m.transUptimeCheckTask(ctx, listener)
 	if err != nil {
 		return 0, err
 	}
+	return m.ensureProbeTask(ctx, cloudTask, req)
+}
 
-	resp, err1 := m.apiCli.CreateUptimeCheckTask(ctx, createTaskReq)
-	if err1 != nil {
-		return 0, fmt.Errorf("create uptime check task failed, err: %v", err1)
+// ensureProbeTask keeps matching running tasks to preserve their monitoring history.
+func (m *MonitorHelper) ensureProbeTask(ctx context.Context, cloudTask *UptimeCheckTask,
+	req *CreateOrUpdateUptimeCheckTaskRequest) (int64, error) {
+	if cloudTask != nil {
+		if !m.compareUptimeCheckTask(cloudTask, req) {
+			return cloudTask.ID, nil
+		}
+		if err := m.apiCli.DeleteUptimeCheckTask(ctx, cloudTask.ID); err != nil {
+			return 0, fmt.Errorf("delete uptime check task failed, err: %v", err)
+		}
 	}
-	if err = m.apiCli.DeployUptimeCheckTask(ctx, resp.Data.ID); err != nil {
+	resp, err := m.apiCli.CreateUptimeCheckTask(ctx, req)
+	if err != nil {
+		return 0, fmt.Errorf("create uptime check task failed, err: %v", err)
+	}
+	// Legacy fixed probes only report deployment failures on initial creation.
+	// Aliyun also reports replacement deployment failures so reconciliation can retry them.
+	if err := m.apiCli.DeployUptimeCheckTask(ctx, resp.Data.ID); err != nil &&
+		(cloudTask == nil || m.cloudProvider == constant.CloudAliyun) {
 		return 0, fmt.Errorf("deploy uptime check task failed, err: %v", err)
 	}
 	return resp.Data.ID, nil
@@ -182,40 +173,59 @@ func (m *MonitorHelper) transUptimeCheckTask(ctx context.Context, listener *netw
 		}
 	}
 
-	if len(uptimeCheckConfig.URLList) != 0 {
-		req.Config.URLList = uptimeCheckConfig.URLList
+	// Resolve the probe protocol before choosing its target format.
+	m.fillCreateOrUpdateReqDefault(req, listener)
+	if err := m.setUptimeCheckTarget(req, listener); err != nil {
+		return nil, err
+	}
+	return req, nil
+}
+
+// setUptimeCheckTarget gives configured URLs precedence over discovered load balancer endpoints.
+func (m *MonitorHelper) setUptimeCheckTarget(req *CreateOrUpdateUptimeCheckTaskRequest,
+	listener *networkextensionv1.Listener) error {
+	if urls := listener.Spec.ListenerAttribute.UptimeCheck.URLList; len(urls) != 0 {
+		req.Config.URLList = urls
 		req.Config.DNSCheckMode = dnsCheckModeAll
 		req.Config.TargetIPType = 4
-	} else {
-		// get target info from listener's lbID
-		var lbObj *cloud.LoadBalanceObject
-		obj, ok := m.lbIDCache.Get(listener.GetRegion() + ":" + listener.Spec.LoadbalancerID)
-		if ok {
-			if lbObj, ok = obj.(*cloud.LoadBalanceObject); !ok {
-				return nil, fmt.Errorf("get obj from lb id cache is not LoadBalanceObject")
-			}
-		} else {
-			// LB信息通常会被缓存。 当Controller重启时，可能出现缓存更新不及时，导致找不到LB信息
-			return nil, fmt.Errorf("wait for listener's lb[%s/%s] be cached", listener.GetRegion(), listener.Spec.LoadbalancerID)
-		}
-
-		// DNS / rules.domain
-		if lbObj.DNSName != "" {
-			if listener.Spec.Protocol == constant.ProtocolHTTPS {
-				req.Config.URLList = []string{fmt.Sprintf("https://%s", lbObj.DNSName)}
-			} else {
-				req.Config.URLList = []string{fmt.Sprintf("http://%s", lbObj.DNSName)}
-			}
-			req.Config.DNSCheckMode = dnsCheckModeAll
-			req.Config.TargetIPType = 4
-		} else if len(lbObj.IPs) != 0 {
-			req.Config.IPList = lbObj.IPs
-		}
+		return nil
 	}
+	var lbObj *cloud.LoadBalanceObject
+	// Use the same namespace scope as the load balancer lookup that populated the cache.
+	key := cloud.LBCacheKey(m.cloudProvider, m.lbClient, listener.Namespace, listener.GetRegion(), listener.Spec.LoadbalancerID)
+	obj, ok := m.lbIDCache.Get(key)
+	if !ok {
+		// The cache may still be warming up after a controller restart.
+		return fmt.Errorf("wait for listener's lb[%s/%s] be cached", listener.GetRegion(), listener.Spec.LoadbalancerID)
+	}
+	lbObj, ok = obj.(*cloud.LoadBalanceObject)
+	if !ok {
+		return fmt.Errorf("get obj from lb id cache is not LoadBalanceObject")
+	}
+	return m.setProbeTargetFromLB(req, listener, lbObj)
+}
 
-	m.fillCreateOrUpdateReqDefault(req, listener)
-
-	return req, nil
+func (m *MonitorHelper) setProbeTargetFromLB(req *CreateOrUpdateUptimeCheckTaskRequest,
+	listener *networkextensionv1.Listener, lbObj *cloud.LoadBalanceObject) error {
+	// NLB advertises both DNS and zone IPs. TCP and UDP probes require IP targets.
+	requiresIP := m.cloudProvider == constant.CloudAliyun &&
+		(strings.EqualFold(req.Protocol, constant.ProtocolTCP) || strings.EqualFold(req.Protocol, constant.ProtocolUDP))
+	if requiresIP || lbObj.DNSName == "" {
+		if len(lbObj.IPs) == 0 {
+			return fmt.Errorf("no IP available for listener's lb[%s/%s]", listener.GetRegion(), listener.Spec.LoadbalancerID)
+		}
+		req.Config.IPList = lbObj.IPs
+		return nil
+	}
+	// HTTPS listeners use the URL scheme to select TLS when the probe protocol defaults to HTTP.
+	protocol := "http"
+	if strings.EqualFold(listener.Spec.Protocol, constant.ProtocolHTTPS) {
+		protocol = "https"
+	}
+	req.Config.URLList = []string{protocol + "://" + lbObj.DNSName}
+	req.Config.DNSCheckMode = dnsCheckModeAll
+	req.Config.TargetIPType = 4
+	return nil
 }
 
 func (m *MonitorHelper) fillCreateOrUpdateReqDefault(req *CreateOrUpdateUptimeCheckTaskRequest,

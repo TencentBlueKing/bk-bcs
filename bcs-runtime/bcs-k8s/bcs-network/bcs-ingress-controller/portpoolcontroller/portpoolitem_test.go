@@ -2,18 +2,24 @@ package portpoolcontroller
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/mock"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/portpoolcache"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/utils"
 	netextv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
+	"github.com/golang/mock/gomock"
 	gocache "github.com/patrickmn/go-cache"
 	"github.com/stretchr/testify/require"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func TestItemListenerReadiness(t *testing.T) {
@@ -21,6 +27,7 @@ func TestItemListenerReadiness(t *testing.T) {
 		{"default TCP", constant.ProtocolTCP, ""},
 		{"AWS TCP", constant.ProtocolTCP, constant.CloudAWS},
 		{"Tencent TCP", constant.ProtocolTCP, constant.CloudTencent},
+		{"Aliyun TCP", constant.ProtocolTCP, constant.CloudAliyun},
 		{"IBM default", "", constant.CloudIBM},
 	} {
 		for _, tc := range []struct {
@@ -185,5 +192,85 @@ func TestItemBindingReadFailure(t *testing.T) {
 				require.NoError(t, err)
 			}
 		})
+	}
+}
+
+// TestAliyunPoolDetachLB covers single-port and segment cleanup before replacing the old status.
+func TestAliyunPoolDetachLB(t *testing.T) {
+	for _, end := range []uint32{101, 103} {
+		t.Run(fmt.Sprintf("%d ports", end-100), func(t *testing.T) {
+			testAliyunPoolDetach(t, end)
+		})
+	}
+}
+
+func testAliyunPoolDetach(t *testing.T, end uint32) {
+	t.Helper()
+	ctx := context.Background()
+	lb := mock.NewMockLoadBalance(gomock.NewController(t))
+	lb.EXPECT().IsNamespaced().Return(false).AnyTimes()
+	for _, target := range []struct{ region, id string }{{"region", "nlb-a"}, {"other", "nlb-b"}} {
+		lb.EXPECT().DescribeLoadBalancer(target.region, target.id, "", constant.ProtocolLayerTransport).
+			Return(&cloud.LoadBalanceObject{LbID: target.id, Region: target.region, Name: target.id}, nil).Times(1)
+	}
+	h := slotHandler(lb, newPoolFake(t))
+	item := slotItemSpec([]string{"region:nlb-a", "other:nlb-b"}, end)
+	item.SegmentLength = end - item.StartPort
+	lastPort := uint32(0)
+	if end > 101 {
+		lastPort = end - 1
+	}
+	keep := h.generateListener("region", "nlb-a", constant.ProtocolTCP, slotItem, 100, lastPort, nil)
+	keep.Status.Status, keep.Status.ListenerID = netextv1.ListenerStatusSynced, "listener-a"
+	keep.Spec.TargetGroup = &netextv1.ListenerTargetGroup{Backends: []netextv1.ListenerBackend{{IP: "192.0.2.3", Port: 8000}}}
+	otherItem := h.generateListener("other", "nlb-b", constant.ProtocolTCP, "other-item", 200, 0, nil)
+	for _, l := range []*netextv1.Listener{keep, otherItem} {
+		if err := h.K8sClient.Create(ctx, l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := &netextv1.PortPoolItemStatus{
+		ItemName: slotItem, StartPort: item.StartPort, EndPort: item.EndPort, SegmentLength: item.SegmentLength,
+		Protocol: []string{constant.ProtocolTCP}, LoadBalancerIDs: []string{"nlb-a"},
+		PoolItemLoadBalancers: []*netextv1.IngressLoadBalancer{{Region: "region", LoadbalancerID: "nlb-a"}},
+	}
+	added, retry := h.ensurePortPoolItem(item, before)
+	if !retry || len(added.PoolItemLoadBalancers) != 2 {
+		t.Fatalf("pool expansion = %+v, retry = %t", added, retry)
+	}
+	detach := h.generateListener("other", "nlb-b", constant.ProtocolTCP, slotItem, 100, lastPort, nil)
+	testAliyunPoolShrink(t, h, item, added, keep, detach, otherItem)
+}
+
+func testAliyunPoolShrink(t *testing.T, h *PortPoolItemHandler, item *netextv1.PortPoolItem,
+	added *netextv1.PortPoolItemStatus, keep, detach, otherItem *netextv1.Listener) {
+	t.Helper()
+	item.LoadBalancerIDs = []string{"region:nlb-a"}
+	waiting, retry := h.ensurePortPoolItem(item, added)
+	if !retry || waiting.Status != constant.PortPoolItemStatusNotReady ||
+		len(waiting.PoolItemLoadBalancers) != 2 || len(waiting.LoadBalancerIDs) != 2 {
+		t.Fatalf("cleanup retry lost the previous targets: %+v, retry %t", waiting, retry)
+	}
+	after, retry := h.ensurePortPoolItem(item, waiting)
+	if retry || len(after.PoolItemLoadBalancers) != 1 || after.PoolItemLoadBalancers[0].LoadbalancerID != "nlb-a" {
+		t.Fatalf("status after cleanup %+v, retry %t", after, retry)
+	}
+	assertAliyunPoolDetach(t, h, keep, detach, otherItem)
+}
+
+func assertAliyunPoolDetach(t *testing.T, h *PortPoolItemHandler, keep, detach, otherItem *netextv1.Listener) {
+	t.Helper()
+	for _, l := range []*netextv1.Listener{keep, otherItem} {
+		actual := &netextv1.Listener{}
+		if err := h.K8sClient.Get(context.Background(), client.ObjectKey{Name: l.Name, Namespace: l.Namespace}, actual); err != nil {
+			t.Fatalf("listener %s should be retained: %v", l.Name, err)
+		}
+		if !reflect.DeepEqual(l.Spec.TargetGroup, actual.Spec.TargetGroup) {
+			t.Errorf("listener %s backend changed: %v", l.Name, actual.Spec.TargetGroup)
+		}
+	}
+	if err := h.K8sClient.Get(context.Background(), client.ObjectKey{Name: detach.Name, Namespace: detach.Namespace},
+		&netextv1.Listener{}); !k8serrors.IsNotFound(err) {
+		t.Fatalf("removed listener lookup error = %v, want not found", err)
 	}
 }

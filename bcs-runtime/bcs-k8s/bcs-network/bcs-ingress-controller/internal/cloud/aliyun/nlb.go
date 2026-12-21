@@ -10,11 +10,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	nlbsdk "github.com/alibabacloud-go/nlb-20220430/v4/client"
 	"github.com/alibabacloud-go/tea/dara"
 	"github.com/google/uuid"
@@ -33,10 +32,6 @@ const (
 	nlbCodeLoadBalancerNotFound = "ResourceNotFound.loadBalancer"
 	nlbCodeServerGroupNotFound  = "ResourceNotFound.serverGroup"
 	nlbCodePortConflict         = "Conflict.Port"
-	nlbListenerRunning          = "Running"
-	nlbListenerDeleting         = "Deleting"
-	nlbGroupAvailable           = "Available"
-	nlbServerAvailable          = "Available"
 )
 
 // nlbListener holds the subset of cloud listener fields used during NLB reconciliation.
@@ -56,21 +51,7 @@ type nlbServerGroup struct {
 // Every NLB write logs begin/end with the owning listener, action, target, and returned JobId.
 func (a *aliyun) nlbWrite(region, owner, action, target string,
 	call func(*nlbsdk.Client) (string, error)) error {
-	// Resolve regional NLB SDK client before acquiring a rate-limit token.
-	c, err := a.nlbClient(region)
-	if err != nil {
-		return err
-	}
-	a.acceptRequest(action)
-	blog.Infof("aliyun nlb write begin: action=%s listener=%s target=%s", action, owner, target)
-	start := time.Now()
-	jobID, err := call(c)
-	reportRequest("NLB."+action, start, err)
-	blog.Infof("aliyun nlb write end: action=%s listener=%s target=%s jobID=%s err=%v", action, owner, target, jobID, err)
-	if err != nil {
-		return fmt.Errorf("NLB %s: %w", action, err)
-	}
-	return nil
+	return sdkWrite(a, region, "NLB", owner, action, target, a.nlbClient, call)
 }
 
 // createNLBServerGroup provisions an IP-type NLB server group tagged with the owning UID.
@@ -178,7 +159,7 @@ func (a *aliyun) deleteNLBListener(region, owner, id string) error {
 
 // deleteNLBServerGroup deletes a cloud NLB server group by ID.
 func (a *aliyun) deleteNLBServerGroup(region, owner, id string) error {
-	return a.nlbWrite(region, owner, nlbActionDeleteServerGroup, id, func(c *nlbsdk.Client) (string, error) {
+	err := a.nlbWrite(region, owner, nlbActionDeleteServerGroup, id, func(c *nlbsdk.Client) (string, error) {
 		response, err := c.DeleteServerGroup(&nlbsdk.DeleteServerGroupRequest{
 			ClientToken:   dara.String(uuid.NewString()),
 			RegionId:      dara.String(region),
@@ -189,6 +170,10 @@ func (a *aliyun) deleteNLBServerGroup(region, owner, id string) error {
 		}
 		return value(response.Body.JobId), nil
 	})
+	if strings.EqualFold(nlbErrorCode(err), "Conflict.Lock") {
+		return &pendingError{message: err.Error(), cause: err}
+	}
+	return err
 }
 
 // nlbListenersRequest builds a paginated ListListeners request optionally filtered by UID tag.
@@ -447,7 +432,10 @@ func (a *aliyun) ensureNLB(region string, l *networkextensionv1.Listener, want n
 		// Scope group names by LB ID so Ingress segments on different NLB instances stay isolated.
 		scope = l.Spec.LoadbalancerID + "|"
 		// Remove listeners and server groups belonging to shrunk or protocol-switched segments first.
-		retired := retiredNLBGroupNames(l, ingress, want.ListenerProtocol)
+		retired, err := a.retiredNLBGroupNames(region, l, ingress, want.ListenerProtocol)
+		if err != nil {
+			return "", err
+		}
 		if err := a.removeNLBListeners(region, owner, uid, retiredNLBListeners(listeners, uid, scope, retired), 0, 0, ""); err != nil {
 			return "", err
 		}
@@ -570,7 +558,7 @@ func (a *aliyun) ensureNLBPort(region, lbID, uid, owner, name string, port int, 
 // ensureNLBGroup reconciles server group availability, scheduler, and backend members.
 // Waits until the group is Available before mutating its scheduler or backend list.
 func (a *aliyun) ensureNLBGroup(region, owner string, want nlbEnsureWant, found *nlbServerGroup) (string, error) {
-	if found.ID == "" || found.Status != nlbGroupAvailable {
+	if found.ID == "" || found.Status != aliyunAvailable {
 		return "", pendingErr("EnsureServerGroup", found.ID, found.Status)
 	}
 	if !strings.EqualFold(want.Scheduler, found.Scheduler) {
@@ -579,12 +567,12 @@ func (a *aliyun) ensureNLBGroup(region, owner string, want nlbEnsureWant, found 
 		}
 		return "", pendingErr(nlbActionUpdateGroup, found.ID, "updating")
 	}
-	if err := syncMemberChunks(owner, found.ID, nlbServerAvailable, want.Backends,
+	if err := syncMemberChunks(owner, found.ID, want.Backends,
 		func(id string) ([]*nlbServer, error) { return a.listNLBServers(region, id) },
 		func(action, id string, batch []nlbServer) error {
 			return a.writeNLBServers(region, owner, action, id, batch)
 		},
-		nlbMemberBatch,
+		nlbMemberBatch, nil,
 	); err != nil {
 		return "", err
 	}
@@ -615,7 +603,7 @@ func (a *aliyun) ensureNLBListener(region, lbID, uid, owner, sgID string, port i
 		return "", pendingErr(nlbActionCreateListener, id, "creating")
 	}
 	// Keep stopped or provisioning listeners as pending rather than auto-starting them.
-	if cur.ID == "" || cur.Status != nlbListenerRunning {
+	if cur.ID == "" || cur.Status != aliyunRunning {
 		return "", pendingErr("EnsureListener", cur.ID, cur.Status)
 	}
 	if cur.ServerGroupID != sgID {
@@ -638,7 +626,7 @@ func (a *aliyun) removeNLBListeners(region, owner, uid string, listeners []*nlbL
 			continue
 		}
 		// Skip issuing DeleteListener again if the listener is already in Deleting state.
-		if cur.Status != nlbListenerDeleting {
+		if cur.Status != aliyunDeleting {
 			err := a.deleteNLBListener(region, owner, cur.ID)
 			if isNotFoundError(err, nlbCodeListenerNotFound) || isNotFoundError(err, nlbCodeLoadBalancerNotFound) {
 				continue
@@ -647,7 +635,7 @@ func (a *aliyun) removeNLBListeners(region, owner, uid string, listeners []*nlbL
 				return wrapTransientErr(err)
 			}
 		}
-		pending = pendingErr(nlbActionDeleteListener, cur.ID, nlbListenerDeleting)
+		pending = pendingErr(nlbActionDeleteListener, cur.ID, aliyunDeleting)
 	}
 	return pending
 }
@@ -662,16 +650,20 @@ func (a *aliyun) removeNLBGroups(region, owner string, groups []*nlbServerGroup,
 			continue
 		}
 		// Only issue a delete request when the server group is not already Deleting.
-		if group.Status != nlbListenerDeleting {
-			err := a.deleteNLBServerGroup(region, owner, group.ID)
+		if group.Status != aliyunDeleting {
+			err := wrapTransientErr(a.deleteNLBServerGroup(region, owner, group.ID))
 			if isNotFoundError(err, nlbCodeServerGroupNotFound) {
 				continue
 			}
 			if err != nil {
-				return wrapTransientErr(err)
+				if !isPending(err) {
+					return err
+				}
+				pending = err
+				continue
 			}
 		}
-		pending = pendingErr(nlbActionDeleteServerGroup, group.ID, nlbListenerDeleting)
+		pending = pendingErr(nlbActionDeleteServerGroup, group.ID, aliyunDeleting)
 	}
 	return pending
 }
@@ -681,7 +673,7 @@ func (a *aliyun) removeNLBGroups(region, owner string, groups []*nlbServerGroup,
 func (a *aliyun) deleteNLB(region string, l *networkextensionv1.Listener) error {
 	ingress, uid, err := a.getNLBSegmentIngress(l)
 	if err != nil {
-		if k8serrors.IsNotFound(err) || k8serrors.IsNotFound(errors.Unwrap(err)) {
+		if k8serrors.IsNotFound(errors.Unwrap(err)) {
 			return a.deleteOrphanNLBSegment(region, l)
 		}
 		return err
@@ -695,7 +687,10 @@ func (a *aliyun) deleteNLB(region string, l *networkextensionv1.Listener) error 
 	var retired map[string]bool
 	if ingress != nil {
 		// Restrict deletion to retired ports so other active segments on the same Ingress remain intact.
-		retired = retiredNLBGroupNames(l, ingress, "")
+		retired, err = a.retiredNLBGroupNames(region, l, ingress, "")
+		if err != nil {
+			return err
+		}
 		listeners = retiredNLBListeners(listeners, uid, l.Spec.LoadbalancerID+"|", retired)
 	}
 	// Delete listeners first so server groups become unreferenced before group deletion.
@@ -745,15 +740,20 @@ func (a *aliyun) deleteOrphanNLBSegment(region string, l *networkextensionv1.Lis
 
 // retiredNLBGroupNames computes server group names in [Port, EndPort] no longer claimed by ingress.
 // Preserves groups still referenced by active segment PortMappings when ingress is not deleting.
-func retiredNLBGroupNames(l *networkextensionv1.Listener, ingress *networkextensionv1.Ingress,
-	keepProtocol string) map[string]bool {
+func (a *aliyun) retiredNLBGroupNames(region string, l *networkextensionv1.Listener, ingress *networkextensionv1.Ingress,
+	keepProtocol string) (map[string]bool, error) {
 	uid, scope := string(ingress.UID), l.Spec.LoadbalancerID+"|"
 	retired := make(map[string]bool)
 	var mappings []networkextensionv1.IngressPortMapping
 	// When the Ingress is not deleting and still targets this LB, inspect active PortMappings.
-	lbID, _ := stripRegionPrefix(ingress.Annotations[networkextensionv1.AnnotationKeyForLoadbalanceIDs])
-	if ingress.DeletionTimestamp == nil && lbID == l.Spec.LoadbalancerID {
-		mappings = ingress.Spec.PortMappings
+	if ingress.DeletionTimestamp == nil {
+		active, err := a.ingressTargetsNLB(region, l.Spec.LoadbalancerID, ingress)
+		if err != nil {
+			return nil, err
+		}
+		if active {
+			mappings = ingress.Spec.PortMappings
+		}
 	}
 	// Check both TCP and UDP so protocol switches on the same port range also retire old groups.
 	for _, protocol := range []string{constant.ProtocolTCP, constant.ProtocolUDP} {
@@ -766,7 +766,39 @@ func retiredNLBGroupNames(l *networkextensionv1.Listener, ingress *networkextens
 			}
 		}
 	}
-	return retired
+	return retired, nil
+}
+
+func (a *aliyun) ingressTargetsNLB(region, lbID string, ingress *networkextensionv1.Ingress) (bool, error) {
+	targets, byID := ingress.Annotations[networkextensionv1.AnnotationKeyForLoadbalanceIDs]
+	if !byID {
+		targets = ingress.Annotations[networkextensionv1.AnnotationKeyForLoadbalanceNames]
+	}
+	var candidates []string
+	for _, target := range strings.Split(targets, ",") {
+		targetRegion, name, qualified := strings.Cut(target, constant.DelimiterForLbID)
+		if !qualified {
+			targetRegion, name = a.defaultRegion, target
+		}
+		if targetRegion == region {
+			candidates = append(candidates, name)
+		}
+	}
+	if byID {
+		return slices.Contains(candidates, lbID), nil
+	}
+	if len(candidates) == 0 {
+		return false, nil
+	}
+	// Read the current LB name under the same identity and region used for its listeners.
+	lb, err := a.getNLB(region, lbID)
+	if errors.Is(err, cloud.ErrLoadbalancerNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, wrapTransientErr(err)
+	}
+	return slices.Contains(candidates, lb.Name), nil
 }
 
 // nlbSegmentUsesPort reports whether any active segment PortMapping on the Ingress still claims (protocol, port).
@@ -794,65 +826,65 @@ func retiredNLBListeners(listeners []*nlbListener, uid, scope string, retired ma
 	return result
 }
 
-// ListenerDeleter wraps UID-based NLB deletion with cached load balancer metadata lookup.
+// ListenerDeleter wraps UID-based deletion with cached load balancer metadata lookup.
 // After a cache hit, a deletion error before the polling budget is exhausted triggers a cloud lookup.
-// If the NLB is gone, it evicts the stale cache entry and retries removal to clean up orphaned server groups.
+// If the load balancer is gone, it evicts the stale cache entry and retries removal to clean up orphaned server groups.
 func ListenerDeleter(lbClient cloud.LoadBalance, lbIDCache, lbNameCache *gocache.Cache) func(string, string, string, func() error) error {
-	namespaced := lbClient.IsNamespaced()
-	describe := func(namespace, region, lbID string) (*cloud.LoadBalanceObject, error) {
-		if namespaced {
-			return lbClient.DescribeLoadBalancerWithNs(namespace, region, lbID, "", constant.ProtocolLayerTransport)
-		}
-		return lbClient.DescribeLoadBalancer(region, lbID, "", constant.ProtocolLayerTransport)
-	}
 	return func(namespace, region, lbID string, remove func() error) error {
-		key := region + ":" + lbID
-		lookup := func() (*cloud.LoadBalanceObject, error) {
-			return describe(namespace, region, lbID)
-		}
+		key := cloud.LBCacheKey(constant.CloudAliyun, lbClient, namespace, region, lbID)
 		if lbIDCache != nil {
 			if obj, ok := lbIDCache.Get(key); ok {
 				cached, ok := obj.(*cloud.LoadBalanceObject)
 				if !ok {
 					return fmt.Errorf("cached object for %s is not LoadBalanceObject", key)
 				}
-				return retryCachedNLBDelete(lbIDCache, lbNameCache, region, lbID, key, cached, lookup, remove)
+				return retryLBTargetDeletion(lbClient, lbIDCache, lbNameCache, namespace, region, lbID, key, cached, remove)
 			}
 		}
-		// Verify LB presence (or NotFound) and populate cache before removal.
-		lb, err := lookup()
+		lb, err := describeDeleteTarget(lbClient, namespace, region, lbID)
 		if err != nil && !errors.Is(err, cloud.ErrLoadbalancerNotFound) {
 			return fmt.Errorf("cloud lb client DescribeLoadBalancer failed, err %w", err)
 		}
 		if lb != nil {
-			cacheNLBDeleteTarget(lbIDCache, lb.LbID, lb)
-			cacheNLBDeleteTarget(lbNameCache, lb.Name, lb)
+			cacheDeleteTarget(lbIDCache, lbClient, namespace, lb.LbID, lb)
+			cacheDeleteTarget(lbNameCache, lbClient, namespace, lb.Name, lb)
 		}
 		return remove()
 	}
 }
 
-func cacheNLBDeleteTarget(cache *gocache.Cache, target string, lb *cloud.LoadBalanceObject) {
+func cacheDeleteTarget(cache *gocache.Cache, lbClient cloud.LoadBalance, namespace, target string, lb *cloud.LoadBalanceObject) {
 	if cache != nil && target != "" {
-		cache.SetDefault(lb.Region+":"+target, lb)
+		cache.SetDefault(cloud.LBCacheKey(constant.CloudAliyun, lbClient, namespace, lb.Region, target), lb)
 	}
 }
 
-func retryCachedNLBDelete(lbIDCache, lbNameCache *gocache.Cache, region, lbID, key string,
-	cached *cloud.LoadBalanceObject, lookup func() (*cloud.LoadBalanceObject, error), remove func() error) error {
+func describeDeleteTarget(lbClient cloud.LoadBalance, namespace, region, lbID string) (*cloud.LoadBalanceObject, error) {
+	layer := constant.ProtocolLayerTransport
+	if isALBID(lbID) {
+		layer = constant.ProtocolLayerApplication
+	}
+	if lbClient.IsNamespaced() {
+		return lbClient.DescribeLoadBalancerWithNs(namespace, region, lbID, "", layer)
+	}
+	return lbClient.DescribeLoadBalancer(region, lbID, "", layer)
+}
+
+func retryLBTargetDeletion(lbClient cloud.LoadBalance, lbIDCache, lbNameCache *gocache.Cache,
+	namespace, region, lbID, key string, cached *cloud.LoadBalanceObject, remove func() error) error {
 	err := remove()
 	if err == nil || errors.Is(err, errWaitTimeout) {
 		return err
 	}
-	if _, lookupErr := lookup(); !errors.Is(lookupErr, cloud.ErrLoadbalancerNotFound) {
+	if _, lookupErr := describeDeleteTarget(lbClient, namespace, region, lbID); !errors.Is(lookupErr, cloud.ErrLoadbalancerNotFound) {
 		return err
 	}
-	if lbIDCache != nil && lbID != "" {
+	if lbID != "" {
 		lbIDCache.Delete(key)
 	}
 	if lbNameCache != nil && cached.Name != "" {
-		lbNameCache.Delete(region + ":" + cached.Name)
+		lbNameCache.Delete(cloud.LBCacheKey(constant.CloudAliyun, lbClient, namespace, region, cached.Name))
 	}
-	// Server groups can outlive their NLB, so retry cleanup once cache is invalidated.
+	// Server groups can outlive their load balancer, so retry cleanup once the cache is invalidated.
 	return remove()
 }

@@ -37,7 +37,7 @@ func (s *Server) portAllocate(portEntryList []*portEntry) ([]*networkextensionv1
 			var cachePortItemMap map[string]portpoolcache.AllocatedPortItem
 			portPoolItemStatus, cachePortItemMap, err = s.poolCache.AllocateAllProtocolPortBinding(poolKey, portEntry.ItemName)
 			if err != nil {
-				s.cleanAllocatedResource(portItemListArr)
+				s.cleanAllocatedLocked(portItemListArr)
 				return nil, nil, errors.Errorf("allocate protocol %s port from pool %s failed, err %s",
 					portEntry.Protocol, poolKey, err.Error())
 			}
@@ -53,7 +53,7 @@ func (s *Server) portAllocate(portEntryList []*portEntry) ([]*networkextensionv1
 			portPoolItemStatus, cachePortItem, err = s.poolCache.AllocatePortBinding(poolKey, portEntry.Protocol,
 				portEntry.ItemName)
 			if err != nil {
-				s.cleanAllocatedResource(portItemListArr)
+				s.cleanAllocatedLocked(portItemListArr)
 				return nil, nil, errors.Errorf("allocate protocol %s port from pool %s failed, err %s",
 					portEntry.Protocol, poolKey, err.Error())
 			}

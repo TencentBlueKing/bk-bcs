@@ -34,10 +34,7 @@ import (
 
 func (s *Server) mutateIngress(ingress, oldIngress *networkextensionv1.Ingress, operation v1.Operation) (
 	[]PatchOperation, error) {
-	if operation == v1.Update && oldIngress != nil && finalizerRemoval(oldIngress, ingress) &&
-		equality.Semantic.DeepEqual(oldIngress.Spec, ingress.Spec) &&
-		equality.Semantic.DeepEqual(oldIngress.Status, ingress.Status) &&
-		s.ingressConverter.GetCloud() == constant.CloudIBM {
+	if s.isIBMIngressFinalizerCleanup(ingress, oldIngress, operation) {
 		_, err := s.ingressConverter.GetIngressCleanupTargets(ingress)
 		return nil, err
 	}
@@ -55,17 +52,25 @@ func (s *Server) mutateIngress(ingress, oldIngress *networkextensionv1.Ingress, 
 			return nil, errors.New(msg)
 		}
 	}
-	// 对于必须修改ingress配置的错误，返回errResponse
-	isValid, msg := s.ingressValidater.IsIngressValid(ingress)
-	if !isValid {
+	if ok, msg := s.ingressValidater.IsIngressValid(ingress); !ok {
 		return nil, errors.New(msg)
 	}
-	isValid, msg = s.ingressValidater.CheckNoConflictsInIngress(ingress)
-	if !isValid {
+	if ok, msg := s.ingressValidater.CheckNoConflictsInIngress(ingress); !ok {
 		return nil, errors.New(msg)
 	}
 
-	return nil, s.checkIngressTargets(ingress, oldIngress, operation)
+	if err := s.checkIngressTargets(ingress, oldIngress, operation); err != nil {
+		return nil, err
+	}
+	return s.ingressDefaults(ingress), nil
+}
+
+func (s *Server) isIBMIngressFinalizerCleanup(ingress, oldIngress *networkextensionv1.Ingress,
+	operation v1.Operation) bool {
+	return operation == v1.Update && oldIngress != nil && finalizerRemoval(oldIngress, ingress) &&
+		equality.Semantic.DeepEqual(oldIngress.Spec, ingress.Spec) &&
+		equality.Semantic.DeepEqual(oldIngress.Status, ingress.Status) &&
+		s.ingressConverter.GetCloud() == constant.CloudIBM
 }
 
 func (s *Server) checkIngressTargets(ingress, oldIngress *networkextensionv1.Ingress, operation v1.Operation) error {
@@ -85,6 +90,14 @@ func (s *Server) checkIngressTargets(ingress, oldIngress *networkextensionv1.Ing
 		}
 		return err
 	}
+	if validator, ok := s.ingressValidater.(interface {
+		ValidateIngressLoadBalancers(*networkextensionv1.Ingress, []*cloud.LoadBalanceObject) error
+	}); ok {
+		if err := validator.ValidateIngressLoadBalancers(ingress, targets); err != nil {
+			return err
+		}
+		return s.conflictHandler.IsIngressConflictWithTargets(ingress, targets)
+	}
 	if !strict {
 		return s.conflictHandler.IsIngressConflict(ingress)
 	}
@@ -98,6 +111,19 @@ func finalizerRemoval(old, current metav1.Object) bool {
 		maps.Equal(old.GetLabels(), current.GetLabels()) &&
 		maps.Equal(old.GetAnnotations(), current.GetAnnotations()) &&
 		reflect.DeepEqual(old.GetOwnerReferences(), current.GetOwnerReferences())
+}
+
+// ingressDefaults translates provider defaults into the admission server's JSON patches.
+func (s *Server) ingressDefaults(ingress *networkextensionv1.Ingress) []PatchOperation {
+	var patches []PatchOperation
+	if defaults, ok := s.ingressValidater.(interface {
+		DefaultIngress(*networkextensionv1.Ingress, func(string, interface{}))
+	}); ok {
+		defaults.DefaultIngress(ingress, func(path string, value interface{}) {
+			patches = append(patches, PatchOperation{Op: "add", Path: path, Value: value})
+		})
+	}
+	return patches
 }
 
 // checkIngressNameLength rejects Ingress names longer than the k8s label key limit.

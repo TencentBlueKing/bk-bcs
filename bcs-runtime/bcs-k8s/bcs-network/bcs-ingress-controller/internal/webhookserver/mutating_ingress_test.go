@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	aliyuncloud "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/aliyun"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/aws"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/azure"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/gcp"
@@ -653,4 +654,73 @@ func TestIBMIngressTargetAndCleanup(t *testing.T) {
 		require.False(t, resp.Allowed)
 		require.Contains(t, resp.Result.Message, "ibm auth failed")
 	})
+}
+
+// TestAliyunHTTPSDefaults verifies patches on admission, including a previously defaulted object.
+func TestAliyunHTTPSDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name, lbID, forward string
+		op                  v1.Operation
+		wantPatch, wantErr  bool
+	}{
+		{name: "create", lbID: "alb-test", op: v1.Create, wantPatch: true},
+		{name: "update", lbID: "alb-test", op: v1.Update, wantPatch: true},
+		{name: "already defaulted", lbID: "alb-test", op: v1.Create, forward: constant.ProtocolHTTP},
+		{name: "name resolved to NLB", lbID: "nlb-test", op: v1.Create, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lb := cloudmock.NewMockLoadBalance(gomock.NewController(t))
+			lb.EXPECT().IsNamespaced().Return(false).AnyTimes()
+			lb.EXPECT().DescribeLoadBalancer(webhookLBRegion, "", "shared-name", constant.ProtocolLayerApplication).
+				Return(&cloud.LoadBalanceObject{LbID: tc.lbID, Region: webhookLBRegion, Name: "shared-name"}, nil).Times(1)
+			s := newWebhookLBServer(t, lb, true)
+			ingress := webhookLBIngress("example", webhookLBNamespace)
+			ingress.Annotations = map[string]string{networkextensionv1.AnnotationKeyForLoadbalanceNames: "shared-name"}
+			ingress.Spec.Rules[0] = networkextensionv1.IngressRule{
+				Port: 443, Protocol: constant.ProtocolHTTPS,
+				Certificate: &networkextensionv1.IngressListenerCertificate{Mode: "UNIDIRECTIONAL", CertID: "cert-test"},
+				Routes:      []networkextensionv1.Layer7Route{{Domain: "web.example.invalid", ForwardType: tc.forward}},
+			}
+			for n := 0; n < 2; n++ {
+				patches, err := s.mutateIngress(ingress, ingress.DeepCopy(), tc.op)
+				assertAliyunHTTPSPatch(t, patches, err, tc.wantPatch, tc.wantErr)
+			}
+		})
+	}
+}
+
+func assertAliyunHTTPSPatch(t *testing.T, patches []PatchOperation, err error, wantPatch, wantErr bool) {
+	t.Helper()
+	if (err != nil) != wantErr || (len(patches) == 1) != wantPatch {
+		t.Fatalf("patches = %v, err = %v", patches, err)
+	}
+	if wantPatch && (patches[0].Path != "/spec/rules/0/layer7Routes/0/forwardType" ||
+		patches[0].Value != constant.ProtocolHTTP || patches[0].Op != "add") {
+		t.Fatalf("unexpected patch %+v", patches[0])
+	}
+}
+
+// TestAliyunMappedHTTPSDefault verifies patch paths and preservation of existing route attributes.
+func TestAliyunMappedHTTPSDefault(t *testing.T) {
+	ingress := &networkextensionv1.Ingress{Spec: networkextensionv1.IngressSpec{
+		PortMappings: []networkextensionv1.IngressPortMapping{{Protocol: constant.ProtocolHTTPS, Routes: []networkextensionv1.IngressPortMappingLayer7Route{
+			{Domain: "a.example.invalid"},
+			{Domain: "b.example.invalid", ListenerAttribute: &networkextensionv1.IngressListenerAttribute{KeepAliveEnable: 1}},
+			{Domain: "c.example.invalid", ListenerAttribute: &networkextensionv1.IngressListenerAttribute{BackendInsecure: true}},
+		}}},
+	}}
+	s := &Server{ingressValidater: aliyuncloud.NewAliyunValidater(false)}
+	patches := s.ingressDefaults(ingress)
+	if len(patches) != 2 || patches[0].Path != "/spec/portMappings/0/routes/0/listenerAttribute" ||
+		patches[1].Path != "/spec/portMappings/0/routes/1/listenerAttribute/backendInsecure" ||
+		patches[1].Value != true {
+		t.Fatalf("unexpected defaults %+v", patches)
+	}
+	if !patches[0].Value.(*networkextensionv1.IngressListenerAttribute).BackendInsecure {
+		t.Fatal("new route attributes must opt into HTTP upstream")
+	}
+	s.ingressValidater = tencentcloud.NewClbValidater()
+	if got := s.ingressDefaults(ingress); len(got) != 0 {
+		t.Fatalf("Tencent Cloud produced Aliyun defaults %+v", got)
+	}
 }

@@ -31,26 +31,41 @@ import (
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
 
+// TestCheckerRefreshesCache verifies that a rename refreshes both scoped cache indexes.
 func TestCheckerRefreshesCache(t *testing.T) {
 	refreshed := &cloud.LoadBalanceObject{LbID: "nlb-123", Name: "refreshed-nlb", Region: "region"}
-	checker, idCache, _, _ := newCheckerCacheFixture(t, refreshed, nil)
+	checker, idCache, nameCache, _ := newCheckerCacheFixture(t, refreshed, nil)
 	checker.Run()
-	if got, ok := idCache.Get("region:nlb-123"); !ok || got != refreshed {
+	if got, ok := idCache.Get("test/region:nlb-123"); !ok || got != refreshed {
 		t.Fatalf("ID cache = %v, found %v; want refreshed result", got, ok)
 	}
-	_, exp, ok := idCache.GetWithExpiration("region:nlb-123")
+	_, exp, ok := idCache.GetWithExpiration("test/region:nlb-123")
 	if !ok || time.Until(exp) < 59*time.Minute || time.Until(exp) > time.Hour {
 		t.Fatalf("cache expiry = %v (found=%v), want configured one-hour TTL", exp, ok)
 	}
+	if got, ok := nameCache.Get("test/region:refreshed-nlb"); !ok || got != refreshed {
+		t.Fatalf("name cache = %v, found %v; want the current cloud name", got, ok)
+	}
+	if _, ok := nameCache.Get("test/region:example-nlb"); ok {
+		t.Error("previous name remains cached after rename")
+	}
 }
 
+// TestCheckerEvictsWrappedNotFound verifies scoped eviction when a load balancer is gone.
 func TestCheckerEvictsWrappedNotFound(t *testing.T) {
 	wrapped := fmt.Errorf("describe failed: %w", cloud.ErrLoadbalancerNotFound)
-	checker, idCache, _, _ := newCheckerCacheFixture(t, nil, wrapped)
+	checker, idCache, nameCache, oldLB := newCheckerCacheFixture(t, nil, wrapped)
+	nameCache.SetDefault("peer/region:example-nlb", oldLB)
 	checker.Run()
 
-	if _, ok := idCache.Get("region:nlb-123"); ok {
+	if _, ok := idCache.Get("test/region:nlb-123"); ok {
 		t.Error("ID cache entry remains after NotFound")
+	}
+	if _, ok := nameCache.Get("test/region:example-nlb"); ok {
+		t.Error("name cache entry remains after NotFound")
+	}
+	if got, ok := nameCache.Get("peer/region:example-nlb"); !ok || got != oldLB {
+		t.Error("refresh modified another namespace's name cache")
 	}
 }
 
@@ -76,8 +91,8 @@ func newCheckerCacheFixture(t *testing.T, result *cloud.LoadBalanceObject, descr
 	idCache := gocache.New(time.Hour, time.Hour)
 	nameCache := gocache.New(time.Hour, time.Hour)
 	oldLB := &cloud.LoadBalanceObject{LbID: "nlb-123", Name: "example-nlb", Region: "region"}
-	idCache.Set("region:nlb-123", oldLB, 10*time.Second)
-	nameCache.Set("region:example-nlb", oldLB, 10*time.Second)
+	idCache.Set("test/region:nlb-123", oldLB, 10*time.Second)
+	nameCache.Set("test/region:example-nlb", oldLB, 10*time.Second)
 	lbClient := mock.NewMockLoadBalance(ctrl)
 	lbClient.EXPECT().IsNamespaced().Return(true).AnyTimes()
 	lbClient.EXPECT().DescribeLoadBalancerWithNs("test", "region", "nlb-123", "", constant.ProtocolLayerTransport).
@@ -87,6 +102,7 @@ func newCheckerCacheFixture(t *testing.T, result *cloud.LoadBalanceObject, descr
 	return checker, idCache, nameCache, oldLB
 }
 
+// TestTencentCheckerStillRefreshes verifies that Tencent retains the existing global cache layout.
 func TestTencentCheckerStillRefreshes(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()

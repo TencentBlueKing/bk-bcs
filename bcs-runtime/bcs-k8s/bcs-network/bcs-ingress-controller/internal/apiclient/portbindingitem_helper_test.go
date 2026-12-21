@@ -21,10 +21,12 @@ import (
 	"testing"
 
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
+	"github.com/stretchr/testify/require"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 )
 
+// TestIBMMonitorTargetSync checks dynamic probe target changes and replacement errors.
 func TestIBMMonitorTargetSync(t *testing.T) {
 	const first, second = "https://first.example.com", "https://second.example.com"
 	for _, tt := range []struct {
@@ -64,6 +66,9 @@ func TestIBMMonitorTargetSync(t *testing.T) {
 	t.Run("IBM replacement returns deployment error", func(t *testing.T) {
 		testMonitorReplacementDeployError(t, constant.CloudIBM, true)
 	})
+	t.Run("Aliyun replacement returns deployment error", func(t *testing.T) {
+		testMonitorReplacementDeployError(t, constant.CloudAliyun, true)
+	})
 	t.Run("IP replacement preserves deployment result", func(t *testing.T) {
 		testMonitorReplacementDeployError(t, constant.CloudAWS, false)
 	})
@@ -98,12 +103,82 @@ func testMonitorReplacementDeployError(t *testing.T, cloud string, wantErr bool)
 		t.Errorf("monitor writes = %v, want %v", monitor.writes, want)
 	}
 	if wantErr {
-		if id != 0 || err == nil || !strings.Contains(err.Error(), monitor.deployErr.Error()) {
-			t.Errorf("ensureItemUptimeCheck() = (%d, %v), want (0, deployment error)", id, err)
+		if id != 2 || err == nil || !strings.Contains(err.Error(), monitor.deployErr.Error()) {
+			t.Errorf("ensureItemUptimeCheck() = (%d, %v), want (2, deployment error)", id, err)
 		}
 	} else if id != 2 || err != nil {
 		t.Errorf("ensureItemUptimeCheck() = (%d, %v), want (2, nil)", id, err)
 	}
+}
+
+// TestPortBindingProbeDeployRetry covers reconciliation after a probe deployment error.
+func TestPortBindingProbeDeployRetry(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		cloud       string
+		replacement bool
+		running     bool
+	}{
+		{name: "initial deployment", cloud: constant.CloudAWS},
+		{name: "Aliyun replacement", cloud: constant.CloudAliyun, replacement: true},
+		{name: "IBM replacement already running", cloud: constant.CloudIBM, replacement: true, running: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			monitor := &probeMonitor{deployErr: errors.New("monitor deployment failed")}
+			helper, binding := poolProbe(monitor)
+			helper.cloud = tt.cloud
+			item := binding.Spec.PortBindingList[0]
+			item.UptimeCheck.URLList = []string{"https://probe.example.invalid"}
+			status := binding.Status.PortBindingStatusList[0]
+			var wantDeleted []int64
+			if tt.replacement {
+				const oldID int64 = 1
+				monitor.task = &UptimeCheckTask{ID: oldID, Name: helper.genUptimeCheckTaskName(item, helper.bcsClusterID)}
+				status.UptimeCheckStatus = &networkextensionv1.UptimeCheckTaskStatus{
+					ID: oldID, Status: networkextensionv1.ListenerStatusSynced,
+				}
+				wantDeleted = []int64{oldID}
+			}
+
+			require.True(t, helper.EnsureUptimeCheck(ctx, binding))
+			require.Equal(t, &networkextensionv1.UptimeCheckTaskStatus{
+				ID: probeID, Status: networkextensionv1.ListenerStatusNotSynced,
+				Msg: "deploy uptime check task failed, err: " + monitor.deployErr.Error(),
+			}, status.UptimeCheckStatus)
+
+			wantDeployed := []int64{probeID}
+			if tt.running {
+				monitor.task.Status = "running"
+			} else {
+				wantDeployed = append(wantDeployed, probeID)
+			}
+			monitor.deployErr = nil
+			require.False(t, helper.EnsureUptimeCheck(ctx, binding))
+			require.Equal(t, &networkextensionv1.UptimeCheckTaskStatus{
+				ID: probeID, Status: networkextensionv1.ListenerStatusSynced,
+			}, status.UptimeCheckStatus)
+			require.Len(t, monitor.created, 1)
+			require.Equal(t, wantDeleted, monitor.deleted)
+			require.Equal(t, wantDeployed, monitor.deployed)
+		})
+	}
+}
+
+// TestPortBindingProbeErrorKeepsID checks that configuration errors preserve the task ID.
+func TestPortBindingProbeErrorKeepsID(t *testing.T) {
+	monitor := &probeMonitor{}
+	helper, binding := poolProbe(monitor)
+	item := binding.Spec.PortBindingList[0]
+	item.UptimeCheck.Nodes = []string{"missing-node"}
+	status := binding.Status.PortBindingStatusList[0]
+	status.UptimeCheckStatus = &networkextensionv1.UptimeCheckTaskStatus{
+		ID: probeID, Status: networkextensionv1.ListenerStatusSynced,
+	}
+
+	require.True(t, helper.EnsureUptimeCheck(context.Background(), binding))
+	require.Equal(t, probeID, status.UptimeCheckStatus.ID)
+	require.Equal(t, networkextensionv1.ListenerStatusNotSynced, status.UptimeCheckStatus.Status)
 }
 
 type replacementMonitor struct {

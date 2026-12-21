@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/apiclient"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/metrics"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/option"
@@ -50,11 +51,11 @@ type ListenerBypassReconciler struct {
 
 // NewListenerBypassReconciler create ListenerBypassReconciler
 func NewListenerBypassReconciler(ctx context.Context, client client.Client, lbIDCache *gocache.Cache,
-	options *option.ControllerOption) *ListenerBypassReconciler {
+	lbClient cloud.LoadBalance, options *option.ControllerOption) *ListenerBypassReconciler {
 	return &ListenerBypassReconciler{
 		Ctx:           ctx,
 		Client:        client,
-		monitorHelper: apiclient.NewMonitorHelper(lbIDCache, options.UptimeCheckDisabled),
+		monitorHelper: apiclient.NewMonitorHelper(lbIDCache, lbClient, options.UptimeCheckDisabled, options.Cloud),
 		Option:        options,
 	}
 }

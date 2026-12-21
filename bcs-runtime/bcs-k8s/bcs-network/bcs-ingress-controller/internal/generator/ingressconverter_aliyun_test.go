@@ -165,3 +165,100 @@ func newAliyunMappingTestClient(t *testing.T, ingress *networkextensionv1.Ingres
 	}
 	return k8sfake.NewFakeClientWithScheme(scheme, ingress.DeepCopy(), workload, pod)
 }
+
+// TestAliyunNamedTargets checks regional L7 selection for mapping-only Ingresses.
+func TestAliyunNamedTargets(t *testing.T) {
+	lbClient := mock.NewMockLoadBalance(gomock.NewController(t))
+	lbClient.EXPECT().IsNamespaced().Return(true).AnyTimes()
+	for _, target := range []struct{ region, name, id string }{
+		{"cn-local", "web", "alb-local"}, {"cn-other", "other-web", "alb-other"},
+	} {
+		lbClient.EXPECT().DescribeLoadBalancerWithNs("test", target.region, "", target.name,
+			constant.ProtocolLayerApplication).
+			Return(&cloud.LoadBalanceObject{LbID: target.id, Name: target.name, Region: target.region}, nil)
+	}
+	v := aliyun.NewAliyunValidater(false)
+	converter, err := NewIngressConverter(&IngressConverterOpt{DefaultRegion: "cn-local", Cloud: constant.CloudAliyun},
+		nil, v, lbClient, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingress := &networkextensionv1.Ingress{
+		ObjectMeta: k8smetav1.ObjectMeta{Namespace: "test", Annotations: map[string]string{
+			networkextensionv1.AnnotationKeyForLoadbalanceNames: "web,cn-other:other-web",
+		}},
+		Spec: networkextensionv1.IngressSpec{PortMappings: []networkextensionv1.IngressPortMapping{{
+			Protocol: constant.ProtocolHTTPS,
+		}}},
+	}
+	got, err := converter.GetIngressLoadBalancers(ingress)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("GetIngressLoadBalancers = %v, %v", got, err)
+	}
+}
+
+// TestAliyunWebMappings checks that each pod ordinal has an independent listener.
+func TestAliyunWebMappings(t *testing.T) {
+	for _, protocol := range []string{constant.ProtocolHTTP, constant.ProtocolHTTPS} {
+		t.Run(protocol, func(t *testing.T) {
+			mapping := networkextensionv1.IngressPortMapping{
+				WorkloadKind: "StatefulSet", WorkloadName: "backend", WorkloadNamespace: "test",
+				StartPort: 7000, RsStartPort: 8000, EndIndex: 2, Protocol: protocol,
+				Routes: []networkextensionv1.IngressPortMappingLayer7Route{{Domain: "web.example.invalid"}},
+			}
+			if protocol == constant.ProtocolHTTPS {
+				mapping.Routes[0].ListenerAttribute = &networkextensionv1.IngressListenerAttribute{BackendInsecure: true}
+				mapping.Certificate = &networkextensionv1.IngressListenerCertificate{Mode: "UNIDIRECTIONAL", CertID: "cert-test"}
+			}
+			testAliyunWebMapping(t, mapping)
+		})
+	}
+}
+
+func testAliyunWebMapping(t *testing.T, mapping networkextensionv1.IngressPortMapping) {
+	t.Helper()
+	ingress := &networkextensionv1.Ingress{
+		ObjectMeta: k8smetav1.ObjectMeta{Name: "ingress1", Namespace: "test", Annotations: map[string]string{
+			networkextensionv1.AnnotationKeyForLoadbalanceIDs: "alb-1",
+		}},
+		Spec: networkextensionv1.IngressSpec{PortMappings: []networkextensionv1.IngressPortMapping{mapping}},
+	}
+	cli := newAliyunMappingTestClient(t, ingress, mapping.WorkloadKind)
+	pod := &k8scorev1.Pod{
+		ObjectMeta: k8smetav1.ObjectMeta{Name: "backend-1", Namespace: "test", Labels: map[string]string{"app": "backend"},
+			OwnerReferences: []k8smetav1.OwnerReference{{Kind: mapping.WorkloadKind, Name: "backend"}}},
+		Status: k8scorev1.PodStatus{PodIP: "192.0.2.21"},
+	}
+	if err := cli.Create(context.Background(), pod); err != nil {
+		t.Fatal(err)
+	}
+	lbClient := mock.NewMockLoadBalance(gomock.NewController(t))
+	lbClient.EXPECT().IsNamespaced().Return(false).AnyTimes()
+	lbClient.EXPECT().DescribeLoadBalancer("region", "alb-1", "", constant.ProtocolLayerApplication).
+		Return(&cloud.LoadBalanceObject{LbID: "alb-1", Region: "region"}, nil)
+	converter, err := NewIngressConverter(&IngressConverterOpt{DefaultRegion: "region", Cloud: constant.CloudAliyun},
+		cli, aliyun.NewAliyunValidater(false), lbClient, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := converter.ProcessUpdateIngress(ingress); err != nil {
+		t.Fatal(err)
+	}
+	singles, segments, err := converter.liConverter.GetExistedListeners(ingress.Name, ingress.Namespace)
+	if err != nil || len(singles) != 2 || len(segments) != 0 {
+		t.Fatalf("listeners = %v, %v, %v", singles, segments, err)
+	}
+	assertAliyunMappedPorts(t, singles)
+}
+
+func assertAliyunMappedPorts(t *testing.T, singles []networkextensionv1.Listener) {
+	t.Helper()
+	for _, listener := range singles {
+		ordinal := listener.Spec.Port - 7000
+		backends := listener.Spec.Rules[0].TargetGroup.Backends
+		if ordinal < 0 || ordinal > 1 || len(backends) != 1 || backends[0].Port != 8000+ordinal ||
+			backends[0].IP != []string{"192.0.2.20", "192.0.2.21"}[ordinal] {
+			t.Errorf("port %d backends %+v", listener.Spec.Port, backends)
+		}
+	}
+}

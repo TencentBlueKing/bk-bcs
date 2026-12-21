@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 	nlbsdk "github.com/alibabacloud-go/nlb-20220430/v4/client"
 	"github.com/alibabacloud-go/tea/dara"
@@ -29,7 +30,10 @@ const (
 	nlbServerGroupTypeIP = "Ip"
 	nlbPageSize          = int32(100)
 	// NLB member APIs accept at most 200 backend entries per request.
-	nlbMemberBatch = 200
+	nlbMemberBatch  = 200
+	aliyunRunning   = "Running"
+	aliyunDeleting  = "Deleting"
+	aliyunAvailable = "Available"
 
 	nlbActionCreateServerGroup = "CreateServerGroup"
 	nlbActionUpdateGroup       = "UpdateServerGroupAttribute"
@@ -42,12 +46,13 @@ const (
 	nlbActionDeleteListener    = "DeleteListener"
 )
 
-// nlbServer represents one IP backend member returned by ListServerGroupServers.
+// nlbServer represents a backend read from ListServerGroupServers. Only ALB sets Remote.
 type nlbServer struct {
 	IP     string
 	Port   int
 	Weight int
 	Status string
+	Remote bool
 }
 
 // memberKey uniquely identifies an IP backend endpoint by (IP, Port).
@@ -96,37 +101,54 @@ func diffMembers(want []networkextensionv1.ListenerBackend, have []*nlbServer) (
 
 // syncMemberChunks reconciles server group backends in bounded batches.
 // It returns nil only when all existing members are available and match want with zero pending writes.
-func syncMemberChunks(owner, sgID, availableStatus string, want []networkextensionv1.ListenerBackend,
+func syncMemberChunks(owner, sgID string, want []networkextensionv1.ListenerBackend,
 	listFn func(string) ([]*nlbServer, error),
 	writeFn func(action, sgID string, batch []nlbServer) error,
-	updateLimit int) error {
+	updateLimit int, remote map[memberKey]bool) error {
 	servers, err := listFn(sgID)
 	if err != nil {
 		return wrapTransientErr(err)
 	}
 	// Wait for in-flight Add/Remove/Update jobs before issuing further member changes.
-	if err := checkServersAvailable(servers, availableStatus, owner+"/"+sgID); err != nil {
-		return err
+	target := owner + "/" + sgID
+	for _, server := range servers {
+		if server.Status != aliyunAvailable {
+			return pendingErr("SyncMembers", target, server.Status)
+		}
+	}
+	if replaced := albChangedRemote(servers, remote); len(replaced) != 0 {
+		// ALB can change RemoteIpEnabled only on Add. Wait for removal readback first.
+		if err := writeMemberSteps(sgID, nil, nil, replaced, updateLimit, writeFn); err != nil {
+			return wrapTransientErr(err)
+		}
+		return pendingErr("SyncMembers", target, "removing members with changed remote IP state")
 	}
 	add, update, remove := diffMembers(want, servers)
-	if len(add) == 0 && len(update) == 0 && len(remove) == 0 {
+	if len(add)+len(update)+len(remove) == 0 {
 		return nil
+	}
+	for i := range add {
+		add[i].Remote = remote[memberKey{add[i].IP, add[i].Port}]
 	}
 	if err := writeMemberSteps(sgID, add, update, remove, updateLimit, writeFn); err != nil {
 		return wrapTransientErr(err)
 	}
-	// Poll the member list again to confirm that asynchronous writes took effect.
-	return pendingErr("SyncMembers", owner+"/"+sgID, "updating")
+	return pendingErr("SyncMembers", target, "updating")
 }
 
-// checkServersAvailable returns a pending error if any existing member is not yet Available.
-func checkServersAvailable(servers []*nlbServer, availableStatus, target string) error {
-	for _, s := range servers {
-		if s.Status != availableStatus {
-			return pendingErr("SyncMembers", target, s.Status)
+// albChangedRemote identifies retained ALB members whose remote flag requires replacement.
+// A missing desired entry leaves removal to the ordinary membership diff.
+func albChangedRemote(actual []*nlbServer, wanted map[memberKey]bool) []nlbServer {
+	if len(wanted) == 0 {
+		return nil
+	}
+	var replaced []nlbServer
+	for _, server := range actual {
+		if remote, remains := wanted[memberKey{server.IP, server.Port}]; remains && remote != server.Remote {
+			replaced = append(replaced, *server)
 		}
 	}
-	return nil
+	return replaced
 }
 
 // writeMemberSteps applies Add, Update, and Remove operations in API-bounded chunks.
@@ -186,7 +208,17 @@ func execMemberWrite[Resp any](call func() (Resp, error), getJob func(Resp) *str
 // pageNLB iterates through NextToken-paginated NLB read APIs with rate limiting and metric reporting.
 func pageNLB[Resp any](a *aliyun, region, action, errCtx string,
 	call func(*nlbsdk.Client, string) (Resp, error), consume func(Resp) string) error {
-	c, err := a.nlbClient(region)
+	if err := pageSDK(a, region, "NLB", action, a.nlbClient, call, consume); err != nil {
+		return fmt.Errorf("%s: %w", errCtx, err)
+	}
+	return nil
+}
+
+// pageSDK reads all pages under the provider's existing API limiter.
+// Each page consumes one request permit and records its own outcome.
+func pageSDK[Client, Resp any](a *aliyun, region, product, action string, open func(string) (Client, error),
+	call func(Client, string) (Resp, error), consume func(Resp) string) error {
+	c, err := open(region)
 	if err != nil {
 		return err
 	}
@@ -194,15 +226,40 @@ func pageNLB[Resp any](a *aliyun, region, action, errCtx string,
 		a.acceptRequest(action)
 		start := time.Now()
 		response, err := call(c, nextToken)
-		reportRequest("NLB."+action, start, err)
+		reportRequest(product+"."+action, start, err)
 		if err != nil {
-			return fmt.Errorf("%s: %w", errCtx, err)
+			return fmt.Errorf("%s %s in %s: %w", product, action, region, err)
 		}
 		nextToken = consume(response)
 		if nextToken == "" {
 			return nil
 		}
 	}
+}
+
+// sdkWrite records one mutation submission, leaving readback decisions to its caller.
+func sdkWrite[Client any](a *aliyun, region, product, owner, action, target string, open func(string) (Client, error),
+	call func(Client) (string, error)) error {
+	c, err := open(region)
+	if err != nil {
+		return err
+	}
+	a.acceptRequest(action)
+	if product == "NLB" {
+		blog.Infof("aliyun nlb write begin: action=%s listener=%s target=%s", action, owner, target)
+	}
+	start := time.Now()
+	jobID, err := call(c)
+	reportRequest(product+"."+action, start, err)
+	if product == "NLB" {
+		blog.Infof("aliyun nlb write end: action=%s listener=%s target=%s jobID=%s err=%v", action, owner, target, jobID, err)
+	} else {
+		blog.Infof("aliyun alb write: action=%s listener=%s target=%s err=%v", action, owner, target, err)
+	}
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", product, action, err)
+	}
+	return nil
 }
 
 // collectTags converts SDK tag slices into a key-value map, ignoring entries with empty keys.

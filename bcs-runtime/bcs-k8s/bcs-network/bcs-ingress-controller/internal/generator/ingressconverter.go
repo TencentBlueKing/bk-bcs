@@ -155,44 +155,15 @@ func (g *IngressConverter) describeLB(ns, region, lbID, name, protocolLayer stri
 // regionIDPair "ap-xxxxx:lb-xxxxxx" "arn:aws:elasticloadbalancing:xxx:xxx:xxx"
 func (g *IngressConverter) getLoadBalancerByID(ns, regionIDPair, protocolLayer string,
 	cleanup bool) (*cloud.LoadBalanceObject, error) {
-	bypassCache := g.cloud == constant.CloudIBM
-	var lbObj *cloud.LoadBalanceObject
-	var err error
-	strs := g.splitRegionIDPair(regionIDPair)
-	// only has id
-	if len(strs) == 1 {
-		if !bypassCache && g.lbIDCache != nil {
-			if obj, ok := g.lbIDCache.Get(g.defaultRegion + ":" + strs[0]); ok {
-				if lbObj, ok = obj.(*cloud.LoadBalanceObject); !ok {
-					return nil, fmt.Errorf("get obj from lb id cache is not LoadBalanceObject")
-				}
-				return lbObj, nil
-			}
-		}
-		lbObj, err = g.describeLB(ns, g.defaultRegion, strs[0], "", protocolLayer, cleanup)
-	} else if len(strs) == 2 {
-		// region and id
-		if !bypassCache && g.lbIDCache != nil {
-			if obj, ok := g.lbIDCache.Get(strs[0] + ":" + strs[1]); ok {
-				if lbObj, ok = obj.(*cloud.LoadBalanceObject); !ok {
-					return nil, fmt.Errorf("get obj from lb id cache is not LoadBalanceObject")
-				}
-				return lbObj, nil
-			}
-		}
-		lbObj, err = g.describeLB(ns, strs[0], strs[1], "", protocolLayer, cleanup)
-	} else {
-		// invalid format
-		blog.Warnf("lbid %s invalid", regionIDPair)
+	parts := g.splitRegionIDPair(regionIDPair)
+	switch len(parts) {
+	case 1:
+		return g.readLoadBalancer(g.lbIDCache, ns, g.defaultRegion, parts[0], "", protocolLayer, regionIDPair, cleanup)
+	case 2:
+		return g.readLoadBalancer(g.lbIDCache, ns, parts[0], parts[1], "", protocolLayer, regionIDPair, cleanup)
+	default:
 		return nil, fmt.Errorf("lbid %s invalid", regionIDPair)
 	}
-	if err != nil {
-		return nil, g.targetLookupError(regionIDPair, err)
-	}
-	if !cleanup {
-		g.cacheLoadBalancer(lbObj)
-	}
-	return lbObj, nil
 }
 
 // split regionIDPair
@@ -210,44 +181,40 @@ func (g *IngressConverter) splitRegionIDPair(regionIDPair string) []string {
 // regionNamePair "ap-xxxxx:lbname"
 func (g *IngressConverter) getLoadBalancerByName(ns, regionNamePair, protocolLayer string,
 	cleanup bool) (*cloud.LoadBalanceObject, error) {
-	bypassCache := g.cloud == constant.CloudIBM
-	var lbObj *cloud.LoadBalanceObject
-	var err error
-	strs := strings.Split(regionNamePair, ":")
-	// only has name
-	if len(strs) == 1 {
-		if !bypassCache && g.lbNameCache != nil {
-			if obj, ok := g.lbNameCache.Get(g.defaultRegion + ":" + strs[0]); ok {
-				if lbObj, ok = obj.(*cloud.LoadBalanceObject); !ok {
-					return nil, fmt.Errorf("get obj from lb name cache is not LoadBalanceObject")
-				}
-				return lbObj, nil
-			}
-		}
-		lbObj, err = g.describeLB(ns, g.defaultRegion, "", strs[0], protocolLayer, cleanup)
-	} else if len(strs) == 2 {
-		// region and name
-		if !bypassCache && g.lbNameCache != nil {
-			if obj, ok := g.lbNameCache.Get(regionNamePair); ok {
-				if lbObj, ok = obj.(*cloud.LoadBalanceObject); !ok {
-					return nil, fmt.Errorf("get obj from lb id cache is not LoadBalanceObject")
-				}
-				return lbObj, nil
-			}
-		}
-		lbObj, err = g.describeLB(ns, strs[0], "", strs[1], protocolLayer, cleanup)
-	} else {
-		// invalid format
-		blog.Warnf("lbname %s invalid", regionNamePair)
+	parts := strings.Split(regionNamePair, ":")
+	switch len(parts) {
+	case 1:
+		return g.readLoadBalancer(g.lbNameCache, ns, g.defaultRegion, "", parts[0], protocolLayer, regionNamePair, cleanup)
+	case 2:
+		return g.readLoadBalancer(g.lbNameCache, ns, parts[0], "", parts[1], protocolLayer, regionNamePair, cleanup)
+	default:
 		return nil, fmt.Errorf("lbname %s invalid", regionNamePair)
 	}
+}
+
+func (g *IngressConverter) readLoadBalancer(cache *gocache.Cache, ns, region, id, name, protocolLayer, declaration string,
+	cleanup bool) (*cloud.LoadBalanceObject, error) {
+	if g.cloud != constant.CloudIBM && cache != nil {
+		target := id
+		if target == "" {
+			target = name
+		}
+		if cached, found := cache.Get(cloud.LBCacheKey(g.cloud, g.lbClient, ns, region, target)); found {
+			lb, ok := cached.(*cloud.LoadBalanceObject)
+			if !ok {
+				return nil, fmt.Errorf("get obj from lb cache is not LoadBalanceObject")
+			}
+			return lb, nil
+		}
+	}
+	lb, err := g.describeLB(ns, region, id, name, protocolLayer, cleanup)
 	if err != nil {
-		return nil, g.targetLookupError(regionNamePair, err)
+		return nil, g.targetLookupError(declaration, err)
 	}
 	if !cleanup {
-		g.cacheLoadBalancer(lbObj)
+		g.cacheLoadBalancer(ns, lb)
 	}
-	return lbObj, nil
+	return lb, nil
 }
 
 func (g *IngressConverter) targetLookupError(target string, err error) error {
@@ -257,12 +224,12 @@ func (g *IngressConverter) targetLookupError(target string, err error) error {
 	return fmt.Errorf("found lb %s failed: %s", target, err.Error())
 }
 
-func (g *IngressConverter) cacheLoadBalancer(lb *cloud.LoadBalanceObject) {
+func (g *IngressConverter) cacheLoadBalancer(ns string, lb *cloud.LoadBalanceObject) {
 	if g.lbIDCache != nil {
-		g.lbIDCache.SetDefault(lb.Region+":"+lb.LbID, lb)
+		g.lbIDCache.SetDefault(cloud.LBCacheKey(g.cloud, g.lbClient, ns, lb.Region, lb.LbID), lb)
 	}
 	if g.lbNameCache != nil {
-		g.lbNameCache.SetDefault(lb.Region+":"+lb.Name, lb)
+		g.lbNameCache.SetDefault(cloud.LBCacheKey(g.cloud, g.lbClient, ns, lb.Region, lb.Name), lb)
 	}
 }
 

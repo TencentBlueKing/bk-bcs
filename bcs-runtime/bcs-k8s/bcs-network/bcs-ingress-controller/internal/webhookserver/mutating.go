@@ -101,8 +101,15 @@ func getPortEntryListFromPod(pod *k8scorev1.Pod, annotationPorts []*annotationPo
 	return retPorts, nil
 }
 
-// remove allocated port item from port pool cache
+// cleanAllocatedResource rolls back reservations after allocation has released the cache lock.
 func (s *Server) cleanAllocatedResource(items [][]portpoolcache.AllocatedPortItem) {
+	s.poolCache.Lock()
+	defer s.poolCache.Unlock()
+	s.cleanAllocatedLocked(items)
+}
+
+// cleanAllocatedLocked rolls back reservations while the caller holds the cache lock.
+func (s *Server) cleanAllocatedLocked(items [][]portpoolcache.AllocatedPortItem) {
 	for _, list := range items {
 		for _, item := range list {
 			s.poolCache.ReleasePortBinding(item.PoolKey, item.PoolItemKey, item.Protocol, item.StartPort, item.EndPort)

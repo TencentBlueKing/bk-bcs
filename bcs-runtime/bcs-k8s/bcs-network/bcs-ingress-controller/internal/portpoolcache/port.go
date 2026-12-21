@@ -24,7 +24,6 @@ type CachePort struct {
 	StartPort int
 	EndPort   int
 	Used      bool
-	Ready     bool
 
 	// if used, set by portBinding
 	RefName      string
@@ -33,12 +32,11 @@ type CachePort struct {
 	RefStartTime time.Time
 }
 
-// NewCachePort creates a cache port entry that is ready by default.
+// NewCachePort create cache port
 func NewCachePort(startPort, endPort int) *CachePort {
 	return &CachePort{
 		StartPort: startPort,
 		EndPort:   endPort,
-		Ready:     true,
 	}
 }
 
@@ -50,11 +48,6 @@ func (cp *CachePort) GetKey() string {
 // IsUsed is port used
 func (cp *CachePort) IsUsed() bool {
 	return cp.Used
-}
-
-// IsAllocatable reports whether the slot is unused and ready.
-func (cp *CachePort) IsAllocatable() bool {
-	return !cp.Used && cp.Ready
 }
 
 // SetUsed set port in used status
@@ -153,7 +146,10 @@ func (cpl *CachePortList) GetAllocatedPortNum() int {
 func (cpl *CachePortList) IsPortFree(startPort, endPort int) bool {
 	for _, port := range cpl.Ports {
 		if port.IsMatched(startPort, endPort) {
-			return port.IsAllocatable()
+			if !port.IsUsed() {
+				return true
+			}
+			return false
 		}
 	}
 	return false
@@ -166,7 +162,7 @@ func (cpl *CachePortList) Allocate(startPort, endPort int) *CachePort {
 		return nil
 	}
 	for _, port := range cpl.Ports {
-		if port.IsMatched(startPort, endPort) && port.IsAllocatable() {
+		if port.IsMatched(startPort, endPort) && !port.IsUsed() {
 			port.SetUsed()
 			cpl.AllocatedPortNum++
 			return &CachePort{
@@ -186,7 +182,7 @@ func (cpl *CachePortList) AllocateOne() *CachePort {
 		return nil
 	}
 	for _, port := range cpl.Ports {
-		if port.IsAllocatable() {
+		if !port.IsUsed() {
 			port.SetUsed()
 			cpl.AllocatedPortNum++
 			return &CachePort{
@@ -225,16 +221,6 @@ func (cpl *CachePortList) SetPortUsed(startPort, endPort int, refType, refNamesp
 		}
 	}
 	blog.Warnf("port %d-%d not found for %s when set used", startPort, endPort, cpl.getName())
-}
-
-// SetSlotReady stores the combined ready state on one existing slot.
-func (cpl *CachePortList) SetSlotReady(startPort, endPort int, ready bool) {
-	for _, port := range cpl.Ports {
-		if port.IsMatched(startPort, endPort) {
-			port.Ready = ready
-			return
-		}
-	}
 }
 
 // IncreaseEndPort increase end port

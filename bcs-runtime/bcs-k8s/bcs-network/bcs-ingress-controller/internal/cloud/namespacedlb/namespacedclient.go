@@ -114,6 +114,14 @@ func (nc *NamespacedLB) isExempt(ns string) bool {
 	return ok
 }
 
+// LBCacheNamespace returns the namespace identity of the client serving the request.
+func (nc *NamespacedLB) LBCacheNamespace(ns string) string {
+	if nc.isExempt(ns) {
+		return ""
+	}
+	return ns
+}
+
 func (nc *NamespacedLB) reloadNsClient() {
 	nc.clientLock.Lock()
 	versions := maps.Clone(nc.ncClientResourceVersionMap)

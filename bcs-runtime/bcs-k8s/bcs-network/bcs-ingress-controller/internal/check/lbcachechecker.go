@@ -34,6 +34,7 @@ type IngressChecker struct {
 	cli              client.Client
 	lbClient         cloud.LoadBalance
 	ingressValidater cloud.Validater
+	provider         string
 
 	// cache for cloud loadbalance id
 	lbIDCache *gocache.Cache
@@ -46,10 +47,15 @@ type IngressChecker struct {
 // NewIngressChecker return new ingress checker
 func NewIngressChecker(cli client.Client, lbClient cloud.LoadBalance, lbIDCache, lbNameCache *gocache.Cache,
 	lbCacheExpiration int, validater cloud.Validater) *IngressChecker {
+	var provider string
+	if identified, ok := validater.(interface{ CloudName() string }); ok {
+		provider = identified.CloudName()
+	}
 	return &IngressChecker{
 		cli:               cli,
 		lbClient:          lbClient,
 		ingressValidater:  validater,
+		provider:          provider,
 		lbIDCache:         lbIDCache,
 		lbNameCache:       lbNameCache,
 		lbCacheExpiration: lbCacheExpiration,
@@ -72,33 +78,21 @@ func (ic *IngressChecker) Run() {
 	viewedLB := sets.NewString()
 	renewCnt := 0
 
+	queue := func(target networkextensionv1.IngressLoadBalancer, namespace, name, protocolLayer string) {
+		info := lbInfo{
+			LoadBalancerID:  target.LoadbalancerID,
+			Region:          target.Region,
+			EntityNamespace: namespace,
+			EntityName:      name,
+			ProtocolLayer:   protocolLayer,
+		}
+		renewCnt += ic.queueRefresh(lbHeap, viewedLB, info)
+	}
+
 	for _, ingress := range ingressList.Items {
 		protocolLayer := ic.ingressProtocolLayer(&ingress)
-		for _, lbStatus := range ingress.Status.Loadbalancers {
-			// 如果当前ingress的lb缓存消失或即将超时，从腾讯云重新拉信息并刷新缓存
-			_, expiration, exist := ic.lbIDCache.GetWithExpiration(lbStatus.BuildKeyID())
-			expireTime := 0
-			if exist {
-				expireTime = int(expiration.Sub(time.Now()).Minutes())
-			}
-			// 只排查缓存中有的LB， 避免频繁查询已被删除的LB
-			if exist && !viewedLB.Has(lbStatus.BuildKeyID()) {
-				viewedLB.Insert(lbStatus.BuildKeyID())
-				info := lbInfo{
-					LoadBalancerID:  lbStatus.LoadbalancerID,
-					Region:          lbStatus.Region,
-					EntityNamespace: ingress.Namespace,
-					ProtocolLayer:   protocolLayer,
-					ExpireTime:      expireTime,
-				}
-
-				if expireTime < 5 { // 过期时间少于5分钟强制刷新
-					renewCnt++
-					ic.renewCache(info)
-				} else if expireTime < 30 { // 从过期时间少于30分钟的缓存中选出部分过期时间最短的刷新
-					heap.Push(lbHeap, info)
-				}
-			}
+		for _, lb := range ingress.Status.Loadbalancers {
+			queue(lb, ingress.Namespace, ingress.Name, protocolLayer)
 		}
 	}
 
@@ -108,41 +102,41 @@ func (ic *IngressChecker) Run() {
 		return
 	}
 	for _, portpool := range portpoolList.Items {
-		for _, itemStatus := range portpool.Status.PoolItemStatuses {
-			for _, lbStatus := range itemStatus.PoolItemLoadBalancers {
-				// 如果当前ingress的lb缓存消失或即将超时，从腾讯云重新拉信息并刷新缓存
-				_, expiration, exist := ic.lbIDCache.GetWithExpiration(lbStatus.BuildKeyID())
-				expireTime := 0
-				if exist {
-					expireTime = int(expiration.Sub(time.Now()).Minutes())
-				}
-				// 只排查缓存中有的LB， 避免频繁查询已被删除的LB
-				if exist && !viewedLB.Has(lbStatus.BuildKeyID()) {
-					viewedLB.Insert(lbStatus.BuildKeyID())
-					info := lbInfo{
-						LoadBalancerID:  lbStatus.LoadbalancerID,
-						Region:          lbStatus.Region,
-						EntityNamespace: portpool.Namespace,
-						ProtocolLayer:   constant.ProtocolLayerTransport, // 端口池仅支持四层协议
-						ExpireTime:      expireTime,
-					}
-
-					if expireTime < 5 { // 过期时间少于5分钟强制刷新
-						renewCnt++
-						ic.renewCache(info)
-					} else if expireTime < 30 { // 从过期时间少于30分钟的缓存中选出部分过期时间最短的刷新
-						heap.Push(lbHeap, info)
-					}
-				}
+		for _, item := range portpool.Status.PoolItemStatuses {
+			for _, lb := range item.PoolItemLoadBalancers {
+				queue(*lb, portpool.Namespace, portpool.Name, constant.ProtocolLayerTransport)
 			}
 		}
 	}
 
-	for i := 0; i < 15-renewCnt && lbHeap.Len() != 0; i++ {
+	for remaining := min(15-renewCnt, lbHeap.Len()); remaining > 0; remaining-- {
 		ic.renewCache(heap.Pop(lbHeap).(lbInfo))
 	}
 
 	blog.Infof("ingress checker done")
+}
+
+// queueRefresh schedules a near-expiry target once and counts immediate refreshes.
+func (ic *IngressChecker) queueRefresh(queue *minHeap, seen sets.String, info lbInfo) int {
+	key := cloud.LBCacheKey(ic.provider, ic.lbClient, info.EntityNamespace, info.Region, info.LoadBalancerID)
+	cached, expiration, exist := ic.lbIDCache.GetWithExpiration(key)
+	if !exist || seen.Has(key) {
+		return 0
+	}
+	seen.Insert(key)
+	info.ExpireTime = int(time.Until(expiration).Minutes())
+	// Use the cached name to identify the old Aliyun name key even for ID-only references.
+	if lb, ok := cached.(*cloud.LoadBalanceObject); ok && ic.provider == constant.CloudAliyun {
+		info.LoadBalancerName = lb.Name
+	}
+	if info.ExpireTime < 5 {
+		ic.renewCache(info)
+		return 1
+	}
+	if info.ExpireTime < 30 {
+		heap.Push(queue, info)
+	}
+	return 0
 }
 
 // ingressProtocolLayer resolves the protocol layer for the given Ingress, using the cloud selector when supported.
@@ -165,12 +159,15 @@ func (ic *IngressChecker) renewCache(info lbInfo) {
 			info.ProtocolLayer)
 	}
 
+	idKey := cloud.LBCacheKey(ic.provider, ic.lbClient, info.EntityNamespace, info.Region, info.LoadBalancerID)
+	oldNameKey := cloud.LBCacheKey(ic.provider, ic.lbClient, info.EntityNamespace, info.Region, info.LoadBalancerName)
 	if err != nil {
 		if errors.Is(err, cloud.ErrLoadbalancerNotFound) {
-			// 删除对应缓存，避免后续重复尝试刷新
 			blog.Warnf("%s/%s lb '%s' not found", info.EntityNamespace, info.EntityName, info.LoadBalancerID)
-			ic.lbIDCache.Delete(info.Region + ":" + info.LoadBalancerID)
-			ic.lbNameCache.Delete(info.Region + ":" + info.LoadBalancerName)
+			ic.lbIDCache.Delete(idKey)
+			if ic.provider != constant.CloudAliyun || info.LoadBalancerName != "" {
+				ic.lbNameCache.Delete(oldNameKey)
+			}
 		} else {
 			blog.Errorf("describe loadbalancer '%s' from cloud failed, ingress: %s/%s, err: %s",
 				info.LoadBalancerID, info.EntityNamespace, info.EntityName, err.Error())
@@ -178,8 +175,19 @@ func (ic *IngressChecker) renewCache(info lbInfo) {
 		return
 	}
 
-	ic.lbIDCache.SetDefault(info.Region+":"+info.LoadBalancerID, lbObj)
-	ic.lbNameCache.SetDefault(info.Region+":"+info.LoadBalancerName, lbObj)
+	ic.lbIDCache.SetDefault(idKey, lbObj)
+	if ic.provider != constant.CloudAliyun {
+		ic.lbNameCache.SetDefault(oldNameKey, lbObj)
+		return
+	}
+	// Evict the previous name after a rename so it cannot resolve to the same load balancer.
+	if info.LoadBalancerName != lbObj.Name && info.LoadBalancerName != "" {
+		ic.lbNameCache.Delete(oldNameKey)
+	}
+	if lbObj.Name != "" {
+		nameKey := cloud.LBCacheKey(ic.provider, ic.lbClient, info.EntityNamespace, lbObj.Region, lbObj.Name)
+		ic.lbNameCache.SetDefault(nameKey, lbObj)
+	}
 }
 
 type lbInfo struct {

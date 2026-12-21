@@ -13,8 +13,23 @@
 package main
 
 import (
+	"context"
 	"reflect"
 	"testing"
+
+	"github.com/go-logr/logr"
+	"github.com/golang/mock/gomock"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/mock"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
+	listenerctrl "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/listenercontroller"
+	portbindingctrl "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/portbindingcontroller"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/option"
 )
@@ -81,4 +96,62 @@ func TestParseExemptNamespaces(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUptimeControllerRegistration covers both Aliyun registrations through the manager.
+func TestUptimeControllerRegistration(t *testing.T) {
+	for _, provider := range []string{constant.CloudAliyun, constant.CloudTencent} {
+		t.Run(provider, func(t *testing.T) {
+			mgr := &uptimeRegistrationManager{}
+			lb := mock.NewMockLoadBalance(gomock.NewController(t))
+			lb.EXPECT().IsNamespaced().Return(false).AnyTimes()
+			opts := &option.ControllerOption{Cloud: provider, UptimeCheckDisabled: true}
+			ctx := context.Background()
+			if err := setupListenerControllers(ctx, opts, mgr, lb, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := setupPortControllers(ctx, opts, mgr, lb, nil, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if !mgr.listenerBypass || !mgr.bindingBypass {
+				t.Fatalf("unexpected registration for %s: %+v", provider, mgr)
+			}
+		})
+	}
+}
+
+type uptimeRegistrationManager struct {
+	manager.Manager
+	listenerBypass, bindingBypass bool
+}
+
+// Add accepts controllers without starting watches or clients.
+func (*uptimeRegistrationManager) Add(manager.Runnable) error { return nil }
+
+// GetConfig provides the inert config required by the controller builder.
+func (*uptimeRegistrationManager) GetConfig() *rest.Config { return &rest.Config{} }
+
+// GetClient leaves the client unused during controller registration.
+func (*uptimeRegistrationManager) GetClient() client.Client { return nil }
+
+// GetLogger discards registration logs.
+func (*uptimeRegistrationManager) GetLogger() logr.Logger { return log.NullLogger{} }
+
+// GetScheme provides the existing controller object registrations.
+func (*uptimeRegistrationManager) GetScheme() *runtime.Scheme { return scheme }
+
+// GetEventRecorderFor provides an in-memory event recorder.
+func (*uptimeRegistrationManager) GetEventRecorderFor(string) record.EventRecorder {
+	return record.NewFakeRecorder(1)
+}
+
+// SetFields records the reconcilers passed to the controller builder.
+func (m *uptimeRegistrationManager) SetFields(target interface{}) error {
+	switch target.(type) {
+	case *listenerctrl.ListenerBypassReconciler:
+		m.listenerBypass = true
+	case *portbindingctrl.PortBindingByPassReconciler:
+		m.bindingBypass = true
+	}
+	return nil
 }

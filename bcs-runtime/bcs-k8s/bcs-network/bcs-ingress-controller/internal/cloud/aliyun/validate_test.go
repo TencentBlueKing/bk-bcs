@@ -66,6 +66,7 @@ func checkValidation(t *testing.T, ok bool, msg string, want []string) {
 	}
 }
 
+// TestAliyunNLBIngress checks the transport-only Ingress admission contract.
 func TestAliyunNLBIngress(t *testing.T) {
 	validTLS := &v1.IngressListenerCertificate{Mode: "UNIDIRECTIONAL", CertID: "cert-placeholder"}
 	weight := func(value int) *v1.IngressWeight { return &v1.IngressWeight{Value: value} }
@@ -85,7 +86,7 @@ func TestAliyunNLBIngress(t *testing.T) {
 		}, want: "unsupported by Aliyun NLB"},
 		{name: "NLB HTTP rejected", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
 			i.Spec.Rules[0].Protocol = constant.ProtocolHTTP
-		}, want: "unsupported by Aliyun NLB"},
+		}, want: "does not match the Ingress protocol layer"},
 		{name: "NLB certificate rejected", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
 			i.Spec.Rules[0].Certificate = validTLS
 		}, want: "certificate"},
@@ -108,7 +109,8 @@ func TestAliyunNLBIngress(t *testing.T) {
 		{name: "NLB custom health check rejected", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
 			i.Spec.Rules[0].ListenerAttribute = &v1.IngressListenerAttribute{HealthCheck: &v1.ListenerHealthCheck{Enabled: true}}
 		}, want: "custom health checks"},
-		{name: "multiple NLB IDs rejected", lbIDs: "nlb-test,nlb-other", want: "one Aliyun NLB ID"},
+		{name: "multiple regional NLB IDs", lbIDs: "cn-test:nlb-test,nlb-other", wantValid: true},
+		{name: "empty NLB list element", lbIDs: "nlb-test,", want: "invalid Aliyun load balancer ID"},
 		{name: "NLB port zero rejected", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
 			i.Spec.Rules[0].Port = 0
 		}, want: "port"},
@@ -118,6 +120,19 @@ func TestAliyunNLBIngress(t *testing.T) {
 		{name: "NLB normal session type accepted", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
 			i.Spec.Rules[0].ListenerAttribute = &v1.IngressListenerAttribute{SessionType: "NORMAL"}
 		}, wantValid: true},
+		{name: "NLB session time rejected", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
+			i.Spec.Rules[0].ListenerAttribute = &v1.IngressListenerAttribute{SessionTime: 10}
+		}, want: "custom listener sessions"},
+		{name: "NLB QUIC session rejected", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
+			i.Spec.Rules[0].ListenerAttribute = &v1.IngressListenerAttribute{SessionType: "QUIC_CID"}
+		}, want: "custom listener sessions"},
+		{name: "NLB keep alive rejected", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
+			i.Spec.Rules[0].ListenerAttribute = &v1.IngressListenerAttribute{KeepAliveEnable: 1}
+		}, want: "keepAliveEnable"},
+		{name: "ALB scheduler rejected", lbIDs: "alb-test", mutate: func(i *v1.Ingress) {
+			i.Spec.Rules[0].Protocol = constant.ProtocolHTTP
+			i.Spec.Rules[0].ListenerAttribute = &v1.IngressListenerAttribute{LbPolicy: "WRR"}
+		}, want: "lbPolicy"},
 		{name: "NLB service weight max accepted", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
 			i.Spec.Rules[0].Services = []v1.ServiceRoute{{Weight: weight(100)}}
 		}, wantValid: true},
@@ -133,27 +148,27 @@ func TestAliyunNLBIngress(t *testing.T) {
 		{name: "NLB L7 route rejected", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
 			i.Spec.Rules[0].Routes = []v1.Layer7Route{{Domain: "example.invalid"}}
 		}, want: "layer7Routes"},
-		{name: "NLB rule uptime check rejected", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
-			i.Spec.Rules[0].ListenerAttribute = &v1.IngressListenerAttribute{UptimeCheck: &v1.UptimeCheckConfig{Enabled: true}}
-		}, want: nlbUptimeCheckUnsupported},
-		{name: "NLB port mapping uptime check rejected", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
+		{name: "NLB rule uptime check allowed", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
+			i.Spec.Rules[0].ListenerAttribute = &v1.IngressListenerAttribute{UptimeCheck: &v1.UptimeCheckConfig{Enabled: true, Nodes: []string{"local-node"}}}
+		}, wantValid: true},
+		{name: "NLB port mapping uptime check allowed", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
 			i.Spec.Rules = nil
 			i.Spec.PortMappings = []v1.IngressPortMapping{{StartPort: 30000, EndIndex: 1, Protocol: constant.ProtocolUDP,
-				ListenerAttribute: &v1.IngressListenerAttribute{UptimeCheck: &v1.UptimeCheckConfig{Enabled: true}}}}
-		}, want: nlbUptimeCheckUnsupported},
+				ListenerAttribute: &v1.IngressListenerAttribute{UptimeCheck: &v1.UptimeCheckConfig{Enabled: true, Nodes: []string{"local-node"}}}}}
+		}, wantValid: true},
 		{name: "NLB port mapping HTTP rejected", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
 			i.Spec.PortMappings = []v1.IngressPortMapping{{StartPort: 30000, EndIndex: 1, Protocol: constant.ProtocolHTTP}}
-		}, want: "unsupported by Aliyun NLB"},
+		}, want: "does not match the Ingress protocol layer"},
 		{name: "NLB port mapping route rejected", lbIDs: "nlb-test", mutate: func(i *v1.Ingress) {
 			i.Spec.PortMappings = []v1.IngressPortMapping{{StartPort: 30000, EndIndex: 1, Protocol: constant.ProtocolTCP,
 				Routes: []v1.IngressPortMappingLayer7Route{{Domain: "a.example.com"}}}}
 		}, want: "layer7Routes"},
-		{name: "lookup by name rejected", lbNames: "region:some-name", mutate: func(i *v1.Ingress) {
-			i.Spec.Rules[0].Protocol = constant.ProtocolHTTP
-		}, want: "lookup by name is unsupported"},
-		{name: "ALB ID rejected", lbIDs: "alb-test", mutate: func(i *v1.Ingress) {
-			i.Spec.Rules[0].Protocol = constant.ProtocolHTTP
-		}, want: "one Aliyun NLB ID"},
+		{name: "lookup by name", lbNames: "region:some-name,other-name", wantValid: true},
+		{name: "empty regional name", lbNames: "region:", want: "invalid Aliyun"},
+		{name: "regional name rejects URL delimiters", lbNames: "invalid/path:some-name", want: "invalid Aliyun"},
+		{name: "empty name list element", lbNames: "some-name,", want: "invalid Aliyun"},
+		{name: "ID overrides invalid name list", lbIDs: "nlb-test", lbNames: "region:", wantValid: true},
+		{name: "ALB ID with TCP rejected", lbIDs: "alb-test", want: "does not match the Ingress protocol layer"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -226,17 +241,88 @@ func TestAliyunIngressConflicts(t *testing.T) {
 	}
 }
 
-func TestAliyunPoolRejectsUptimeCheck(t *testing.T) {
+// TestAliyunPoolAllowsUptimeCheck covers pool and item-level declarations.
+func TestAliyunPoolAllowsUptimeCheck(t *testing.T) {
 	validator := NewAliyunValidater(false)
-	attr := &v1.IngressListenerAttribute{UptimeCheck: &v1.UptimeCheckConfig{Enabled: true}}
+	attr := &v1.IngressListenerAttribute{UptimeCheck: &v1.UptimeCheckConfig{Enabled: true, Nodes: []string{"local-node"}}}
 	pool := &v1.PortPool{Spec: v1.PortPoolSpec{ListenerAttribute: attr}}
 	item := &v1.PortPoolItem{ItemName: "item-1", Protocol: constant.ProtocolTCP, StartPort: 30000, EndPort: 30001}
-	if ok, msg := validator.IsPortPoolItemValid(pool, item, "nlb-test"); ok || msg != nlbUptimeCheckUnsupported {
-		t.Errorf("pool attribute: IsPortPoolItemValid() = (%t, %q), want uptime check rejection", ok, msg)
+	if ok, msg := validator.IsPortPoolItemValid(pool, item, "nlb-test"); !ok {
+		t.Errorf("pool attribute: IsPortPoolItemValid() = (%t, %q), want uptime check accepted", ok, msg)
 	}
 	pool.Spec.ListenerAttribute = nil
 	item.UptimeCheck = attr.UptimeCheck
-	if ok, msg := validator.IsPortPoolItemValid(pool, item, "nlb-test"); ok || msg != nlbUptimeCheckUnsupported {
-		t.Errorf("pool item: IsPortPoolItemValid() = (%t, %q), want uptime check rejection", ok, msg)
+	if ok, msg := validator.IsPortPoolItemValid(pool, item, "nlb-test"); !ok {
+		t.Errorf("pool item: IsPortPoolItemValid() = (%t, %q), want uptime check accepted", ok, msg)
+	}
+}
+
+// TestAliyunALBIngress exercises the admission contract for ordinary Web routes.
+func TestAliyunALBIngress(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*v1.IngressRule)
+		want   string
+	}{
+		{name: "default HTTP upstream"},
+		{name: "explicit HTTP upstream", change: func(r *v1.IngressRule) { r.Routes[0].ForwardType = constant.ProtocolHTTP }},
+		{name: "missing certificate", change: func(r *v1.IngressRule) { r.Certificate = nil }, want: "UNIDIRECTIONAL"},
+		{name: "mutual TLS", change: func(r *v1.IngressRule) { r.Certificate.Mode = "MUTUAL" }, want: "UNIDIRECTIONAL"},
+		{name: "multiple certificates", change: func(r *v1.IngressRule) { r.Certificate.CertID = "cert-one,cert-two" }, want: "one certificate"},
+		{name: "per route certificate", change: func(r *v1.IngressRule) { r.Routes[0].Certificate = r.Certificate }, want: "route certificates"},
+		{name: "explicit HTTPS upstream", change: func(r *v1.IngressRule) { r.Routes[0].ForwardType = constant.ProtocolHTTPS }, want: "HTTP forwardType"},
+		{name: "invalid path", change: func(r *v1.IngressRule) { r.Routes[0].Path = "games" }, want: "invalid ALB route path"},
+		{name: "256-character path with apostrophe", change: func(r *v1.IngressRule) {
+			r.Routes[0].Path = "/'" + strings.Repeat("a", 254)
+		}},
+		{name: "257-character path", change: func(r *v1.IngressRule) {
+			r.Routes[0].Path = "/" + strings.Repeat("a", 256)
+		}, want: "invalid ALB route path"},
+		{name: "duplicate", change: func(r *v1.IngressRule) { r.Routes = append(r.Routes, r.Routes[0]) }, want: "duplicate ALB route"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ingress := &v1.Ingress{
+				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+					v1.AnnotationKeyForLoadbalanceIDs: "alb-test,cn-test:alb-second",
+				}},
+				Spec: v1.IngressSpec{Rules: []v1.IngressRule{{
+					Port: 443, Protocol: constant.ProtocolHTTPS,
+					Certificate: &v1.IngressListenerCertificate{Mode: "UNIDIRECTIONAL", CertID: "cert-test"},
+					Routes:      []v1.Layer7Route{{Domain: "game.example.invalid", Path: "/games"}},
+				}}},
+			}
+			if tc.change != nil {
+				tc.change(&ingress.Spec.Rules[0])
+			}
+			ok, msg := NewAliyunValidater(false).IsIngressValid(ingress)
+			if ok != (tc.want == "") || !strings.Contains(msg, tc.want) {
+				t.Fatalf("IsIngressValid = %t, %q, want %q", ok, msg, tc.want)
+			}
+		})
+	}
+}
+
+// TestAliyunALBMappingAdmission covers the workload mapping entry point for both ALB protocols.
+func TestAliyunALBMappingAdmission(t *testing.T) {
+	for _, protocol := range []string{constant.ProtocolHTTP, constant.ProtocolHTTPS} {
+		t.Run(protocol, func(t *testing.T) {
+			mapping := v1.IngressPortMapping{Protocol: protocol, StartPort: 30000, EndIndex: 2,
+				WorkloadKind: "StatefulSet", WorkloadName: "orders", WorkloadNamespace: "default"}
+			if protocol == constant.ProtocolHTTPS {
+				mapping.Certificate = &v1.IngressListenerCertificate{Mode: "UNIDIRECTIONAL", CertID: "cert-test"}
+			}
+			ingress := &v1.Ingress{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+				v1.AnnotationKeyForLoadbalanceIDs: "alb-test",
+			}}, Spec: v1.IngressSpec{PortMappings: []v1.IngressPortMapping{mapping}}}
+			validate := NewAliyunValidater(false)
+			if ok, msg := validate.IsIngressValid(ingress); ok || !strings.Contains(msg, "spec.portMappings[0]: an ALB workload mapping requires routes") {
+				t.Fatalf("without routes got %v, %q", ok, msg)
+			}
+			ingress.Spec.PortMappings[0].Routes = []v1.IngressPortMappingLayer7Route{{Path: "/orders"}}
+			if ok, msg := validate.IsIngressValid(ingress); !ok {
+				t.Fatalf("with routes got %v, %q", ok, msg)
+			}
+		})
 	}
 }

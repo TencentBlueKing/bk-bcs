@@ -131,7 +131,7 @@ func checkPoolItemLBs(validater cloud.Validater, newPool *networkextensionv1.Por
 			return false, fmt.Errorf("lbIDStr %s of item %s is invalid", lbIDStr, item.ItemName)
 		}
 		if hasProviderValidation {
-			if ok, msg := validator.IsPortPoolItemValid(newPool, item, lbID); !ok {
+			if ok, msg := validator.IsPortPoolItemValid(newPool, item, lbIDStr); !ok {
 				return false, fmt.Errorf("%s", msg)
 			}
 		}

@@ -100,3 +100,30 @@ func TestSegmentReferencedDeletion(t *testing.T) {
 	require.NoError(t, h.K8sClient.Delete(context.Background(), stored))
 	require.NoError(t, restarted.checkPortPoolItemDeletion(status))
 }
+
+// TestAliyunSharedBindingItemDelete protects each allocated item in a shared binding.
+func TestAliyunSharedBindingItemDelete(t *testing.T) {
+	h := &PortPoolItemHandler{PortPoolName: "pool", Namespace: "default", Cloud: constant.CloudAliyun}
+	listener := h.generateListener("region", "lb", constant.ProtocolTCP, "a", 38080, 0, nil)
+	binding := &netextv1.PortBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "binding", Namespace: "app",
+			Labels: map[string]string{utils.GenPortBindingLabel("pool", "default"): "b"}},
+		Spec: netextv1.PortBindingSpec{PortBindingList: []*netextv1.PortBindingItem{
+			{PoolName: "pool", PoolNamespace: "default", PoolItemName: "a"},
+			{PoolName: "pool", PoolNamespace: "default", PoolItemName: "b"},
+		}},
+	}
+	h.K8sClient = newPoolFake(t, listener, binding)
+	status := &netextv1.PortPoolItemStatus{ItemName: "a", Status: constant.PortPoolItemStatusDeleting,
+		PoolItemLoadBalancers: []*netextv1.IngressLoadBalancer{{LoadbalancerID: "lb", Region: "region"}}}
+	ctx := context.Background()
+	require.ErrorContains(t, h.checkPortPoolItemDeletion(status), "port binding object found")
+	key := types.NamespacedName{Name: listener.Name, Namespace: listener.Namespace}
+	require.NoError(t, h.K8sClient.Get(ctx, key, &netextv1.Listener{}))
+
+	binding.Spec.PortBindingList = binding.Spec.PortBindingList[1:]
+	require.NoError(t, h.K8sClient.Update(ctx, binding))
+	require.ErrorContains(t, h.checkPortPoolItemDeletion(status), "wait listener")
+	require.True(t, apierrors.IsNotFound(h.K8sClient.Get(ctx, key, &netextv1.Listener{})))
+	require.NoError(t, h.checkPortPoolItemDeletion(status))
+}

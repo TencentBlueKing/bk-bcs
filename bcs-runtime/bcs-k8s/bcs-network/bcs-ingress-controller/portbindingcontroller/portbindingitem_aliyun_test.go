@@ -149,13 +149,6 @@ func testCache(t *testing.T, item *networkextensionv1.PortBindingItem) *portpool
 	if err != nil {
 		t.Fatalf("add pool item: %v", err)
 	}
-	for port := item.StartPort; port < endPort; port += segmentLength {
-		slotEndPort := 0
-		if segmentLength > 1 {
-			slotEndPort = port + segmentLength - 1
-		}
-		cache.SetSlotReady(poolKey, item.PoolItemName, item.Protocol, port, slotEndPort, true)
-	}
 	cache.SetPortBindingUsed(item, networkextensionv1.PortBindingTypePod, "ns", "pb")
 	return cache
 }

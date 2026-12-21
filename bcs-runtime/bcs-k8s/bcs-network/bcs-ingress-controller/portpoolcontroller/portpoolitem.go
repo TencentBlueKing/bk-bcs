@@ -22,6 +22,7 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	netextv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 	gocache "github.com/patrickmn/go-cache"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	k8smetav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8slabels "k8s.io/apimachinery/pkg/labels"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -37,9 +38,8 @@ import (
 
 // PortPoolItemHandler port pool item
 type PortPoolItemHandler struct {
-	Cloud            string
-	requireSlotReady bool
-	PortPoolName     string
+	Cloud        string
+	PortPoolName string
 	// namespace for port pool item
 	Namespace string
 	// default region for ingress converter
@@ -51,26 +51,6 @@ type PortPoolItemHandler struct {
 	K8sClient   client.Client
 	lbIDCache   *gocache.Cache
 	lbNameCache *gocache.Cache
-	slotNotes   map[string][]lbSlot
-}
-
-type lbSlot struct {
-	protocol  string
-	startPort int
-	endPort   int
-	ready     bool
-	msg       string
-}
-
-func (ppih *PortPoolItemHandler) tracksReadiness() bool {
-	return ppih.requireSlotReady || ppih.Cloud == constant.CloudAliyun
-}
-
-func (ppih *PortPoolItemHandler) rememberSlots(itemName string, slots []lbSlot) {
-	if ppih.slotNotes == nil {
-		ppih.slotNotes = make(map[string][]lbSlot)
-	}
-	ppih.slotNotes[itemName] = slots
 }
 
 // do something when new port pool item is added
@@ -82,6 +62,11 @@ func (ppih *PortPoolItemHandler) ensurePortPoolItem(
 		normalized := *item
 		normalized.Protocol = protocol
 		item = &normalized
+	}
+	if ppih.Cloud == constant.CloudAliyun {
+		if waiting := ppih.waitRemovedPoolLBs(item, itemStatus); waiting != nil {
+			return waiting, true
+		}
 	}
 	var retItemStatus *netextv1.PortPoolItemStatus
 	// New items take their allocation geometry from spec. Existing items preserve the
@@ -104,24 +89,20 @@ func (ppih *PortPoolItemHandler) ensurePortPoolItem(
 	}
 	retItemStatus.Protocol = common.GetPortPoolItemProtocols(item.Protocol)
 	lbObjList, err := ppih.getItemLoadBalancers(item)
-	tracksReadiness := ppih.tracksReadiness()
 	if err != nil {
 		blog.Warnf("port pool item %s become %s, err %s",
 			item.ItemName, constant.PortPoolItemStatusNotReady, err.Error())
 		retItemStatus.Status = constant.PortPoolItemStatusNotReady
 		retItemStatus.Message = err.Error()
-		if tracksReadiness {
-			ppih.rememberSlots(item.ItemName, newUnreadySlots(item))
-		}
 		return retItemStatus, true
 	}
 	retItemStatus.PoolItemLoadBalancers = lbObjList
 
-	if tracksReadiness {
-		return ppih.reconcileTrackedItem(item, retItemStatus, lbObjList)
-	}
+	return ppih.reconcileAllSlots(item, retItemStatus, lbObjList)
+}
 
-	// check listeners belong to this item
+func (ppih *PortPoolItemHandler) reconcileAllSlots(item *netextv1.PortPoolItem, retItemStatus *netextv1.PortPoolItemStatus,
+	lbObjList []*netextv1.IngressLoadBalancer) (*netextv1.PortPoolItemStatus, bool) {
 	var errMsgs []string
 	for _, lbObj := range lbObjList {
 		if err := ppih.ensureListeners(lbObj.Region, lbObj.LoadbalancerID, item); err != nil {
@@ -140,6 +121,69 @@ func (ppih *PortPoolItemHandler) ensurePortPoolItem(
 	return retItemStatus, false
 }
 
+// waitRemovedPoolLBs keeps the previous LB locations until their listeners and finalizers are gone.
+func (ppih *PortPoolItemHandler) waitRemovedPoolLBs(item *netextv1.PortPoolItem,
+	old *netextv1.PortPoolItemStatus) *netextv1.PortPoolItemStatus {
+	if old == nil {
+		return nil
+	}
+	type target struct{ region, id string }
+	kept := make(map[target]bool, len(item.LoadBalancerIDs))
+	for _, address := range item.LoadBalancerIDs {
+		region, id, _ := ppih.poolLBRegionID(address)
+		kept[target{region, id}] = true
+	}
+	var wait []string
+	for _, lb := range old.PoolItemLoadBalancers {
+		if kept[target{lb.Region, lb.LoadbalancerID}] {
+			continue
+		}
+		pending, err := ppih.deletePoolLBListeners(item.ItemName, lb, true)
+		if err != nil {
+			wait = append(wait, err.Error())
+		} else if pending {
+			wait = append(wait, fmt.Sprintf("waiting for item %s listeners to detach from %s/%s", item.ItemName, lb.Region, lb.LoadbalancerID))
+		}
+	}
+	if len(wait) == 0 {
+		return nil
+	}
+	previous := old.DeepCopy()
+	previous.Status = constant.PortPoolItemStatusNotReady
+	previous.Message = strings.Join(wait, "; ")
+	return previous
+}
+
+// deletePoolLBListeners matches a region only when one target is detaching from a live item.
+func (ppih *PortPoolItemHandler) deletePoolLBListeners(itemName string, lb *netextv1.IngressLoadBalancer,
+	regional bool) (bool, error) {
+	listeners, err := ppih.getListenerListWithItemName(lb.LoadbalancerID, ppih.PortPoolName, itemName)
+	if err != nil {
+		return false, err
+	}
+	var pending bool
+	for i := range listeners.Items {
+		l := &listeners.Items[i]
+		if regional && l.Labels[netextv1.LabelKeyForLoadbalanceRegion] != lb.Region {
+			continue
+		}
+		pending = true
+		if l.DeletionTimestamp != nil {
+			continue
+		}
+		if err := ppih.K8sClient.Delete(context.Background(), l); err != nil {
+			if regional {
+				if !k8serrors.IsNotFound(err) {
+					return true, fmt.Errorf("remove listener %s for %s/%s: %w", l.Name, lb.Region, lb.LoadbalancerID, err)
+				}
+			} else {
+				blog.Warnf("delete listener %s/%s failed, err %s", l.Name, l.Namespace, err.Error())
+			}
+		}
+	}
+	return pending, nil
+}
+
 // check an port pool item can be deleted from status
 // If the returned error is empty, it is considered that it can be deleted normally
 func (ppih *PortPoolItemHandler) checkPortPoolItemDeletion(itemStatus *netextv1.PortPoolItemStatus) error {
@@ -147,20 +191,11 @@ func (ppih *PortPoolItemHandler) checkPortPoolItemDeletion(itemStatus *netextv1.
 		return fmt.Errorf("wait item %s of pool %s/%s status becoming %s",
 			itemStatus.ItemName, ppih.PortPoolName, ppih.Namespace, constant.PortPoolItemStatusDeleting)
 	}
-	// check whether there is port bind object related to this port pool item
-	set := k8slabels.Set(map[string]string{
-		utils.GenPortBindingLabel(ppih.PortPoolName, ppih.Namespace): itemStatus.ItemName,
-	})
-	selector, err := k8smetav1.LabelSelectorAsSelector(k8smetav1.SetAsLabelSelector(set))
+	bound, err := ppih.hasPoolItemBinding(itemStatus.ItemName)
 	if err != nil {
-		return fmt.Errorf("get selector from set %v failed, err %s", set, err.Error())
+		return err
 	}
-	bindingList := &netextv1.PortBindingList{}
-	if err := ppih.K8sClient.List(
-		context.Background(), bindingList, &client.ListOptions{LabelSelector: selector}); err != nil {
-		return fmt.Errorf("failed to list port bind list, err %s", err.Error())
-	}
-	if len(bindingList.Items) != 0 {
+	if bound {
 		return fmt.Errorf("port binding object found! cannot delete port pool item %s of pool %s/%s",
 			itemStatus.ItemName, ppih.PortPoolName, ppih.Namespace)
 	}
@@ -168,22 +203,11 @@ func (ppih *PortPoolItemHandler) checkPortPoolItemDeletion(itemStatus *netextv1.
 	found := false
 	// check whether there is listener related to this port pool item
 	for _, lbObj := range itemStatus.PoolItemLoadBalancers {
-		listenerList, err := ppih.getListenerListWithItemName(lbObj.LoadbalancerID, ppih.PortPoolName, itemStatus.ItemName)
+		pending, err := ppih.deletePoolLBListeners(itemStatus.ItemName, lbObj, false)
 		if err != nil {
 			return err
 		}
-		if len(listenerList.Items) != 0 {
-			found = true
-			for _, listener := range listenerList.Items {
-				if listener.DeletionTimestamp == nil {
-					if err := ppih.K8sClient.Delete(
-						context.Background(), &listener, &client.DeleteOptions{}); err != nil {
-						blog.Warnf("delete listener %s/%s failed, err %s",
-							listener.GetName(), listener.GetNamespace(), err.Error())
-					}
-				}
-			}
-		}
+		found = found || pending
 	}
 	// Keep the item status until its last Listener disappears, including objects
 	// already waiting on a deletion finalizer.
@@ -194,12 +218,44 @@ func (ppih *PortPoolItemHandler) checkPortPoolItemDeletion(itemStatus *netextv1.
 	return nil
 }
 
+func (ppih *PortPoolItemHandler) hasPoolItemBinding(itemName string) (bool, error) {
+	labelKey := utils.GenPortBindingLabel(ppih.PortPoolName, ppih.Namespace)
+	ctx := context.Background()
+	if ppih.Cloud == constant.CloudAliyun {
+		// A binding can contain several items even though the pool label stores one.
+		bindings, err := listPoolBindings(ctx, ppih.K8sClient, labelKey)
+		if err != nil {
+			return false, err
+		}
+		itemKey := ppih.Namespace + "/" + ppih.PortPoolName + "/" + itemName
+		for _, binding := range bindings.Items {
+			for _, item := range binding.Spec.PortBindingList {
+				if item.GetFullKey() == itemKey {
+					return true, nil
+				}
+			}
+		}
+		return false, nil
+	}
+
+	set := k8slabels.Set{labelKey: itemName}
+	selector, err := k8smetav1.LabelSelectorAsSelector(k8smetav1.SetAsLabelSelector(set))
+	if err != nil {
+		return false, fmt.Errorf("get selector from set %v failed, err %s", set, err.Error())
+	}
+	bindings := &netextv1.PortBindingList{}
+	if err := ppih.K8sClient.List(ctx, bindings, &client.ListOptions{LabelSelector: selector}); err != nil {
+		return false, fmt.Errorf("failed to list port bind list, err %s", err.Error())
+	}
+	return len(bindings.Items) != 0, nil
+}
+
 // getItemLoadBalancers resolves region-qualified LB IDs for item status.
 func (ppih *PortPoolItemHandler) getItemLoadBalancers(item *netextv1.PortPoolItem) ([]*netextv1.IngressLoadBalancer, error) {
 	// Sort a copy for stable status ordering without changing the declaration.
 	ids := append([]string(nil), item.LoadBalancerIDs...)
 	sort.Strings(ids)
-	targets, err := ppih.getCloudListenersByRegionIDs(ids)
+	targets, err := ppih.getCloudListenersByRegionIDs(ids, ppih.lbIDCache)
 	if err != nil {
 		return nil, fmt.Errorf("get loadbalancer info of %v failed, err %s", ids, err.Error())
 	}
@@ -209,25 +265,17 @@ func (ppih *PortPoolItemHandler) getItemLoadBalancers(item *netextv1.PortPoolIte
 // getCloudListenersByRegionIDs resolves region-qualified IDs for item status.
 // Unqualified IDs use the configured region for this pool.
 func (ppih *PortPoolItemHandler) getCloudListenersByRegionIDs(regionIDs []string,
-	bypassCacheOpt ...bool) ([]*netextv1.IngressLoadBalancer, error) {
-	bypassCache := len(bypassCacheOpt) > 0 && bypassCacheOpt[0]
+	cache *gocache.Cache) ([]*netextv1.IngressLoadBalancer, error) {
 	var retLbs []*netextv1.IngressLoadBalancer
 	var toCache []*cloud.LoadBalanceObject
 	for _, lbID := range regionIDs {
-		var tmpRegion string
-		var tmpID string
+		tmpRegion, tmpID, err := ppih.poolLBRegionID(lbID)
 		var lbObj *cloud.LoadBalanceObject
-		var err error
-		tmpRegion, tmpID, err = common.GetLbRegionAndName(lbID)
 		if err != nil {
 			return nil, err
 		}
-		if len(tmpRegion) == 0 {
-			tmpRegion = ppih.DefaultRegion
-			tmpID = lbID
-		}
-		if !bypassCache && ppih.lbIDCache != nil {
-			if obj, ok := ppih.lbIDCache.Get(tmpRegion + ":" + tmpID); ok {
+		if cache != nil {
+			if obj, ok := cache.Get(cloud.LBCacheKey(ppih.Cloud, ppih.LbClient, ppih.Namespace, tmpRegion, tmpID)); ok {
 				if lbObj, ok = obj.(*cloud.LoadBalanceObject); !ok {
 					return nil, fmt.Errorf("get obj from lb id cache is not LoadBalanceObject")
 				}
@@ -246,24 +294,32 @@ func (ppih *PortPoolItemHandler) getCloudListenersByRegionIDs(regionIDs []string
 			if ppih.Cloud == constant.CloudIBM {
 				toCache = append(toCache, lbObj)
 			} else {
-				ppih.cacheLoadBalancer(lbObj)
+				ppih.cacheLoadBalancers(lbObj)
 			}
 		}
 
 		retLbs = append(retLbs, projectPoolTarget(tmpID, lbObj))
 	}
-	for _, lbObj := range toCache {
-		ppih.cacheLoadBalancer(lbObj)
-	}
+	ppih.cacheLoadBalancers(toCache...)
 	return retLbs, nil
 }
 
-func (ppih *PortPoolItemHandler) cacheLoadBalancer(lb *cloud.LoadBalanceObject) {
-	if ppih.lbIDCache != nil {
-		ppih.lbIDCache.SetDefault(lb.Region+":"+lb.LbID, lb)
+func (ppih *PortPoolItemHandler) poolLBRegionID(lbID string) (region, id string, err error) {
+	region, id, err = common.GetLbRegionAndName(lbID)
+	if err == nil && region == "" {
+		region, id = ppih.DefaultRegion, lbID
 	}
-	if ppih.lbNameCache != nil {
-		ppih.lbNameCache.SetDefault(lb.Region+":"+lb.Name, lb)
+	return region, id, err
+}
+
+func (ppih *PortPoolItemHandler) cacheLoadBalancers(lbs ...*cloud.LoadBalanceObject) {
+	for _, lb := range lbs {
+		if ppih.lbIDCache != nil {
+			ppih.lbIDCache.SetDefault(cloud.LBCacheKey(ppih.Cloud, ppih.LbClient, ppih.Namespace, lb.Region, lb.LbID), lb)
+		}
+		if ppih.lbNameCache != nil {
+			ppih.lbNameCache.SetDefault(cloud.LBCacheKey(ppih.Cloud, ppih.LbClient, ppih.Namespace, lb.Region, lb.Name), lb)
+		}
 	}
 }
 
@@ -334,251 +390,154 @@ func (ppih *PortPoolItemHandler) ensureListeners(region, lbID string, item *nete
 		listenerMap[tmpKey] = &listenerList.Items[i]
 	}
 
-	var boundPorts map[uint32]bool
-	isIBM := ppih.Cloud == constant.CloudIBM
-	if isIBM {
-		// Binding status identifies ports already in use before evaluating pool readiness.
-		// The pool label stores one item even when the binding uses multiple items.
-		selector, err := k8slabels.Parse(utils.GenPortBindingLabel(ppih.PortPoolName, ppih.Namespace))
-		if err != nil {
-			return err
-		}
-		bindings := &netextv1.PortBindingList{}
-		if err := ppih.K8sClient.List(context.Background(), bindings, client.MatchingLabelsSelector{Selector: selector}); err != nil {
-			return fmt.Errorf("list bindings for pool %s/%s item %s: %w", ppih.Namespace, ppih.PortPoolName, item.ItemName, err)
-		}
-		boundPorts = ppih.boundPorts(bindings, item.ItemName)
+	boundPorts, err := ppih.boundPorts(item.ItemName)
+	if err != nil {
+		return err
 	}
-	notReady := false
-	protocolList := common.GetPortPoolItemProtocols(item.Protocol)
-	// The pool end is exclusive, while a segment Listener stores an inclusive end.
-	for p := item.StartPort; p < item.EndPort; p += item.GetSegmentLength() {
-		for _, protocol := range protocolList {
-			tmpStartPort := p
-			tmpEndPort := 0
-			if item.GetSegmentLength() > 1 {
-				tmpEndPort = int(p + item.GetSegmentLength() - 1)
-			}
-			tmpName := common.GetListenerNameWithProtocol(lbID, protocol, int(tmpStartPort), tmpEndPort)
-			li, ok := listenerMap[tmpName]
-			if !ok {
-				notReady = true
-				if inErr := ppih.K8sClient.Create(context.Background(), ppih.generateListener(
-					region, lbID, protocol, item.ItemName, tmpStartPort, uint32(tmpEndPort), item.Certificate,
-				), &client.CreateOptions{}); inErr != nil {
-					blog.Warnf("create listener %s failed, err %s", tmpName, inErr.Error())
-				}
-			} else {
-				listener := li.DeepCopy()
-				if !checkListenerLabels(listener.Labels, ppih.PortPoolName,
-					item.ItemName) || !reflect.DeepEqual(listener.Spec.Certificate,
-					item.Certificate) || !reflect.DeepEqual(listener.
-					Spec.ListenerAttribute, ppih.ListenerAttr) {
-					if err = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-						li := &netextv1.Listener{}
-						if inErr := ppih.K8sClient.Get(context.Background(), k8stypes.NamespacedName{
-							Namespace: listener.GetNamespace(),
-							Name:      listener.GetName(),
-						}, li); inErr != nil {
-							return inErr
-						}
-
-						cpListener := li.DeepCopy()
-						// 部分旧版本监听器labels不全需要补齐
-						poolNameLabel := common.GetPortPoolListenerLabelKey(ppih.PortPoolName, item.ItemName)
-						cpListener.Labels[poolNameLabel] = netextv1.LabelValueForPortPoolItemName
-						cpListener.Labels[netextv1.LabelKeyForOwnerKind] = constant.KindPortPool
-						cpListener.Labels[netextv1.LabelKeyForOwnerName] = ppih.PortPoolName
-
-						if isIBM && !boundPorts[p] &&
-							(!reflect.DeepEqual(li.Spec.Certificate, item.Certificate) ||
-								!reflect.DeepEqual(li.Spec.ListenerAttribute, ppih.ListenerAttr)) {
-							cpListener.Status.Status = netextv1.ListenerStatusNotSynced
-							notReady = true
-						}
-						cpListener.Spec.Certificate = item.Certificate
-						cpListener.Spec.ListenerAttribute = ppih.ListenerAttr
-						if inErr := ppih.K8sClient.Update(context.Background(), cpListener); inErr != nil {
-							return inErr
-						}
-						return nil
-					}); err != nil {
-						blog.Errorf("update listener %s failed, err %s", tmpName, err.Error())
-						notReady = true
-					}
-				}
-
-				// Check readiness for available ports. An active binding can change its Listener
-				// while the pool continues to offer the remaining ports.
-				if !boundPorts[p] && (len(listener.Status.ListenerID) == 0 ||
-					(isIBM && listener.Status.Status != netextv1.ListenerStatusSynced)) {
-					notReady = true
-					blog.V(4).Infof("listener %s is not ready", tmpName)
-				}
-			}
-		}
+	notReady, listenerErrors := ppih.ensureListenerRange(region, lbID, item, listenerMap, boundPorts)
+	if len(listenerErrors) != 0 {
+		return fmt.Errorf("%s", strings.Join(listenerErrors, "; "))
 	}
 	if notReady {
 		return fmt.Errorf("some listener of %s was not ready", lbID)
 	}
-
 	return nil
 }
 
-func (ppih *PortPoolItemHandler) reconcileTrackedItem(item *netextv1.PortPoolItem,
-	retItemStatus *netextv1.PortPoolItemStatus, lbObjList []*netextv1.IngressLoadBalancer) (
-	*netextv1.PortPoolItemStatus, bool) {
-	var combined []lbSlot
-	var errMsgs []string
-	for _, lbObj := range lbObjList {
-		slots, err := ppih.ensureTrackedListeners(lbObj.Region, lbObj.LoadbalancerID, item)
+func (ppih *PortPoolItemHandler) ensureListenerRange(region, lbID string, item *netextv1.PortPoolItem,
+	listenerMap map[string]*netextv1.Listener, boundPorts map[uint32]bool) (bool, []string) {
+	notReady := false
+	var listenerErrors []string
+	protocolList := common.GetPortPoolItemProtocols(item.Protocol)
+	// The pool end is exclusive, while a segment Listener stores an inclusive end.
+	for p := item.StartPort; p < item.EndPort; p += item.GetSegmentLength() {
+		endPort := uint32(0)
+		if item.GetSegmentLength() > 1 {
+			endPort = p + item.GetSegmentLength() - 1
+		}
+		for _, protocol := range protocolList {
+			name := common.GetListenerNameWithProtocol(lbID, protocol, int(p), int(endPort))
+			listener, exists := listenerMap[name]
+			if !exists {
+				notReady = true
+				if err := ppih.K8sClient.Create(context.Background(), ppih.generateListener(
+					region, lbID, protocol, item.ItemName, p, endPort, item.Certificate,
+				)); err != nil {
+					blog.Warnf("create listener %s failed, err %s", name, err.Error())
+				}
+				continue
+			}
+
+			ready, err := ppih.ensurePoolListener(item, listener, boundPorts[p])
+			if !ready {
+				notReady = true
+				blog.V(4).Infof("listener %s is not ready", name)
+			}
+			if err != nil {
+				listenerErrors = append(listenerErrors, err.Error())
+			}
+		}
+	}
+	return notReady, listenerErrors
+}
+
+func (ppih *PortPoolItemHandler) ensurePoolListener(item *netextv1.PortPoolItem, listener *netextv1.Listener,
+	bound bool) (bool, error) {
+	if err := ppih.checkAliyunPoolListener(listener, item.ItemName); err != nil {
+		return false, err
+	}
+
+	isIBM := ppih.Cloud == constant.CloudIBM
+	labelsMatch := checkListenerLabels(listener.Labels, ppih.PortPoolName, item.ItemName)
+	if !labelsMatch || ppih.listenerSpecChanged(item, listener) {
+		needsSync, err := ppih.updatePoolListener(item, listener, isIBM && !bound)
 		if err != nil {
-			blog.Warnf("listeners of loadbalance %s not all ready, err %s", lbObj.LoadbalancerID, err.Error())
-			errMsgs = append(errMsgs, fmt.Sprintf("lb %s: %s", lbObj.LoadbalancerID, err.Error()))
-			continue
+			blog.Errorf("update listener %s failed, err %s", listener.Name, err.Error())
+			return false, nil
 		}
-		if combined == nil {
-			combined = slots
-			continue
+		if needsSync {
+			return false, nil
 		}
-		// Every target derives the same slot order from the item spec.
-		for i, slot := range slots {
-			if !slot.ready && combined[i].msg == "" {
-				combined[i] = slot
+	}
+
+	// IBM checks sync status for available ports. An active binding can change its Listener
+	// while the pool continues to offer the remaining ports.
+	ready := listener.Status.ListenerID != "" && (!isIBM || listener.Status.Status == netextv1.ListenerStatusSynced)
+	return bound || ready, nil
+}
+
+func (ppih *PortPoolItemHandler) listenerSpecChanged(item *netextv1.PortPoolItem, listener *netextv1.Listener) bool {
+	return !reflect.DeepEqual(listener.Spec.Certificate, item.Certificate) ||
+		!reflect.DeepEqual(listener.Spec.ListenerAttribute, ppih.ListenerAttr)
+}
+
+func (ppih *PortPoolItemHandler) updatePoolListener(item *netextv1.PortPoolItem, listener *netextv1.Listener,
+	requireSync bool) (bool, error) {
+	key := k8stypes.NamespacedName{Namespace: listener.Namespace, Name: listener.Name}
+	var needsSync bool
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		current := &netextv1.Listener{}
+		if err := ppih.K8sClient.Get(context.Background(), key, current); err != nil {
+			return err
+		}
+
+		changed := ppih.listenerSpecChanged(item, current)
+		needsSync = requireSync && changed
+		if needsSync || (ppih.Cloud == constant.CloudAliyun && changed) {
+			current.Status.Status = netextv1.ListenerStatusNotSynced
+			if ppih.Cloud == constant.CloudAliyun {
+				current.Status.Msg = ""
 			}
 		}
-	}
-	if combined == nil || len(errMsgs) != 0 {
-		ppih.rememberSlots(item.ItemName, newUnreadySlots(item))
-		retItemStatus.Status = constant.PortPoolItemStatusNotReady
-		retItemStatus.Message = strings.Join(errMsgs, ";")
-		return retItemStatus, true
-	}
-	ppih.rememberSlots(item.ItemName, combined)
-	return trackedItemStatus(retItemStatus, combined)
+
+		// Repair incomplete labels on Listeners from older versions.
+		itemLabel := common.GetPortPoolListenerLabelKey(ppih.PortPoolName, item.ItemName)
+		current.Labels[itemLabel] = netextv1.LabelValueForPortPoolItemName
+		current.Labels[netextv1.LabelKeyForOwnerKind] = constant.KindPortPool
+		current.Labels[netextv1.LabelKeyForOwnerName] = ppih.PortPoolName
+		current.Spec.Certificate = item.Certificate
+		current.Spec.ListenerAttribute = ppih.ListenerAttr
+		return ppih.K8sClient.Update(context.Background(), current)
+	})
+	return needsSync, err
 }
 
-func trackedItemStatus(retItemStatus *netextv1.PortPoolItemStatus, slots []lbSlot) (*netextv1.PortPoolItemStatus, bool) {
-	var errMsgs []string
-	hasReady := false
-	for _, slot := range slots {
-		if slot.ready {
-			hasReady = true
-			continue
-		}
-		if slot.msg != "" {
-			errMsgs = append(errMsgs, slot.msg)
-		} else {
-			errMsgs = append(errMsgs, fmt.Sprintf("port %d/%s not ready", slot.startPort, slot.protocol))
-		}
+func (ppih *PortPoolItemHandler) checkAliyunPoolListener(li *netextv1.Listener, itemName string) error {
+	if ppih.Cloud != constant.CloudAliyun {
+		return nil
 	}
-	if hasReady {
-		retItemStatus.Message = constant.PortPoolItemMessageReady
-		retItemStatus.Status = constant.PortPoolItemStatusReady
-		return retItemStatus, len(errMsgs) != 0
+	// A target can return while its old Listener is still being deleted.
+	if !li.DeletionTimestamp.IsZero() {
+		return fmt.Errorf("listener %s is being deleted", li.Name)
 	}
-	retItemStatus.Message = strings.Join(errMsgs, ";")
-	retItemStatus.Status = constant.PortPoolItemStatusNotReady
-	return retItemStatus, true
-}
-
-func newUnreadySlots(item *netextv1.PortPoolItem) []lbSlot {
-	var slots []lbSlot
-	seg := item.GetSegmentLength()
-	for p := item.StartPort; p < item.EndPort; p += seg {
-		end := 0
-		if seg > 1 {
-			end = int(p + seg - 1)
-		}
-		for _, proto := range common.GetPortPoolItemProtocols(item.Protocol) {
-			slots = append(slots, lbSlot{protocol: proto, startPort: int(p), endPort: end})
-		}
-	}
-	return slots
-}
-
-func (ppih *PortPoolItemHandler) ensureTrackedListeners(region, lbID string, item *netextv1.PortPoolItem) ([]lbSlot, error) {
-	listenerList, err := ppih.getLBListenerList(lbID)
-	if err != nil {
-		return nil, err
-	}
-	listenerMap := make(map[string]*netextv1.Listener)
-	for i, listenerItem := range listenerList.Items {
-		tmpKey := common.GetListenerNameWithProtocol(
-			lbID, listenerItem.Spec.Protocol, listenerItem.Spec.Port, listenerItem.Spec.EndPort)
-		listenerMap[tmpKey] = &listenerList.Items[i]
-	}
-	slots := newUnreadySlots(item)
-	for i := range slots {
-		slot := &slots[i]
-		name := common.GetListenerNameWithProtocol(lbID, slot.protocol, slot.startPort, slot.endPort)
-		li := listenerMap[name]
-		if li == nil {
-			if err := ppih.K8sClient.Create(context.Background(), ppih.generateListener(
-				region, lbID, slot.protocol, item.ItemName, uint32(slot.startPort), uint32(slot.endPort), item.Certificate,
-			)); err != nil {
-				slot.msg = err.Error()
-			}
-			continue
-		}
-		ppih.syncTrackedSlot(item, li, slot)
-	}
-	return slots, nil
-}
-
-func (ppih *PortPoolItemHandler) syncTrackedSlot(item *netextv1.PortPoolItem, li *netextv1.Listener, slot *lbSlot) {
 	if li.Labels[netextv1.LabelKeyForOwnerKind] != constant.KindPortPool ||
 		li.Labels[netextv1.LabelKeyForOwnerName] != ppih.PortPoolName {
-		slot.msg = li.Status.Msg
-		if slot.msg == "" {
-			slot.msg = fmt.Sprintf("listener %s is owned by another resource", li.Name)
+		if li.Status.Msg != "" {
+			return fmt.Errorf("%s", li.Status.Msg)
 		}
-		return
+		return fmt.Errorf("listener %s is owned by another resource", li.Name)
 	}
-	changed := ppih.trackedSpecChanged(item, li)
-	if changed || !checkListenerLabels(li.Labels, ppih.PortPoolName, item.ItemName) {
-		if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-			return ppih.updateTrackedListener(item, li)
-		}); err != nil {
-			slot.msg = err.Error()
-			return
+	itemLabel := common.GetPortPoolListenerLabelKey(ppih.PortPoolName, itemName)
+	poolLabelPrefix := ppih.PortPoolName + "/"
+	for key, value := range li.Labels {
+		if value == netextv1.LabelValueForPortPoolItemName && key != itemLabel && strings.HasPrefix(key, poolLabelPrefix) {
+			return fmt.Errorf("listener %s is owned by another item in this pool", li.Name)
 		}
 	}
-	// The List snapshot still describes the old configuration after a Spec update.
-	if changed {
-		return
-	}
-	slot.ready = li.Status.ListenerID != "" && li.Status.Status == netextv1.ListenerStatusSynced
-	if !slot.ready {
-		slot.msg = li.Status.Msg
-	}
+	return nil
 }
 
-func (ppih *PortPoolItemHandler) trackedSpecChanged(item *netextv1.PortPoolItem, li *netextv1.Listener) bool {
-	return !reflect.DeepEqual(li.Spec.Certificate, item.Certificate) ||
-		!reflect.DeepEqual(li.Spec.ListenerAttribute, ppih.ListenerAttr)
-}
-
-func (ppih *PortPoolItemHandler) updateTrackedListener(item *netextv1.PortPoolItem, li *netextv1.Listener) error {
-	cur := &netextv1.Listener{}
-	if err := ppih.K8sClient.Get(context.Background(), k8stypes.NamespacedName{Namespace: li.Namespace, Name: li.Name}, cur); err != nil {
-		return err
+// boundPorts collects ports claimed by live IBM bindings for this exact pool item.
+func (ppih *PortPoolItemHandler) boundPorts(itemName string) (map[uint32]bool, error) {
+	if ppih.Cloud != constant.CloudIBM {
+		return nil, nil
 	}
-	if ppih.trackedSpecChanged(item, cur) {
-		cur.Status.Status = netextv1.ListenerStatusNotSynced
-		cur.Status.Msg = ""
+	labelKey := utils.GenPortBindingLabel(ppih.PortPoolName, ppih.Namespace)
+	bindings, err := listPoolBindings(context.Background(), ppih.K8sClient, labelKey)
+	if err != nil {
+		return nil, fmt.Errorf("list bindings for pool %s/%s item %s: %w", ppih.Namespace, ppih.PortPoolName, itemName, err)
 	}
-	cur.Labels[common.GetPortPoolListenerLabelKey(ppih.PortPoolName, item.ItemName)] = netextv1.LabelValueForPortPoolItemName
-	cur.Labels[netextv1.LabelKeyForOwnerKind] = constant.KindPortPool
-	cur.Labels[netextv1.LabelKeyForOwnerName] = ppih.PortPoolName
-	cur.Spec.Certificate = item.Certificate
-	cur.Spec.ListenerAttribute = ppih.ListenerAttr
-	return ppih.K8sClient.Update(context.Background(), cur)
-}
 
-// boundPorts collects ports claimed by live bindings for this exact pool item.
-// A binding can contain entries for multiple items despite matching the list selector.
-func (ppih *PortPoolItemHandler) boundPorts(bindings *netextv1.PortBindingList, itemName string) map[uint32]bool {
 	ports := make(map[uint32]bool)
 	for _, binding := range bindings.Items {
 		if binding.Status.Status == constant.PortBindingStatusCleaned {
@@ -591,7 +550,7 @@ func (ppih *PortPoolItemHandler) boundPorts(bindings *netextv1.PortBindingList, 
 			addBindingPorts(ports, spec, binding.Status.PortBindingStatusList)
 		}
 	}
-	return ports
+	return ports, nil
 }
 
 // addBindingPorts marks a range only when the binding status matches the spec entry.

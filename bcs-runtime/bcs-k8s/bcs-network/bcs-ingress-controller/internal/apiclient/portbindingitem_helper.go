@@ -66,11 +66,12 @@ func (m *PortBindingItemMonitorHelper) EnsureUptimeCheck(ctx context.Context,
 
 	for _, item := range portBinding.Spec.PortBindingList {
 		var itemStatus *networkextensionv1.PortBindingStatusItem
-		for _, status := range portBinding.Status.PortBindingStatusList {
-			if status.GetFullKey() == item.GetFullKey() {
-				itemStatus = status
-				break
-			}
+		statusList := portBinding.Status.PortBindingStatusList
+		index := slices.IndexFunc(statusList, func(status *networkextensionv1.PortBindingStatusItem) bool {
+			return status.GetFullKey() == item.GetFullKey()
+		})
+		if index >= 0 {
+			itemStatus = statusList[index]
 		}
 
 		// 用户关闭了拨测配置
@@ -83,40 +84,44 @@ func (m *PortBindingItemMonitorHelper) EnsureUptimeCheck(ctx context.Context,
 			continue
 		}
 
-		// 只由portbindingcontroller.go 中的主逻辑生成status。
-		// 仅当portbinding ready (说明clb上的绑定已经完成)时， 才创建对应拨测任务
-		// 当portbinding删除 或处于 cleaned / cleaning 状态时， 说明已经开始解绑clb， 提前删除拨测任务
+		// Wait for the PortBinding controller to finish binding the backend before creating a probe.
 		if itemStatus == nil || itemStatus.Status != constant.PortBindingItemStatusReady {
 			blog.Infof("wait portBinding[%s/%s] item[%s] status to be ready...", portBinding.GetNamespace(),
 				portBinding.GetName(), item.GetFullKey())
 			continue
 		}
 
-		taskID, err := m.ensureItemUptimeCheck(ctx, item, itemStatus, portBinding)
-		if err != nil {
-			blog.Warnf("ensure portBinding[%s/%s] item[%s] uptime check failed, err: %v",
-				portBinding.GetNamespace(), portBinding.GetName(), item.GetFullKey(), err.Error())
-			var existedID int64
-			if itemStatus.UptimeCheckStatus != nil {
-				existedID = itemStatus.UptimeCheckStatus.ID
-			}
-			itemStatus.UptimeCheckStatus = &networkextensionv1.UptimeCheckTaskStatus{
-				Status: networkextensionv1.ListenerStatusNotSynced,
-				Msg:    err.Error(),
-				ID:     existedID,
-			}
+		if m.syncItemUptimeCheck(ctx, item, itemStatus, portBinding) {
 			needRetry = true
-			continue
-		}
-
-		itemStatus.UptimeCheckStatus = &networkextensionv1.UptimeCheckTaskStatus{
-			ID:     taskID,
-			Status: networkextensionv1.ListenerStatusSynced,
-			Msg:    "",
 		}
 	}
 
 	return needRetry
+}
+
+// syncItemUptimeCheck reconciles a binding item's probe and records its result.
+func (m *PortBindingItemMonitorHelper) syncItemUptimeCheck(ctx context.Context, item *networkextensionv1.PortBindingItem,
+	itemStatus *networkextensionv1.PortBindingStatusItem, portBinding *networkextensionv1.PortBinding) bool {
+	taskID, err := m.ensureItemUptimeCheck(ctx, item, itemStatus, portBinding)
+	if err != nil {
+		blog.Warnf("ensure portBinding[%s/%s] item[%s] uptime check failed, err: %v",
+			portBinding.GetNamespace(), portBinding.GetName(), item.GetFullKey(), err.Error())
+		if taskID == 0 && itemStatus.UptimeCheckStatus != nil {
+			taskID = itemStatus.UptimeCheckStatus.ID
+		}
+		itemStatus.UptimeCheckStatus = &networkextensionv1.UptimeCheckTaskStatus{
+			Status: networkextensionv1.ListenerStatusNotSynced,
+			Msg:    err.Error(),
+			ID:     taskID,
+		}
+		return true
+	}
+
+	itemStatus.UptimeCheckStatus = &networkextensionv1.UptimeCheckTaskStatus{
+		ID:     taskID,
+		Status: networkextensionv1.ListenerStatusSynced,
+	}
+	return false
 }
 
 func (m *PortBindingItemMonitorHelper) ensureItemUptimeCheck(ctx context.Context, item *networkextensionv1.PortBindingItem,
@@ -130,25 +135,42 @@ func (m *PortBindingItemMonitorHelper) ensureItemUptimeCheck(ctx context.Context
 	if err != nil {
 		return 0, err
 	}
-	if cloudTask != nil {
-		if !m.compareUptimeCheckTask(cloudTask, createTaskReq) {
+	if cloudTask != nil && !m.compareUptimeCheckTask(cloudTask, createTaskReq) {
+		previous := itemStatus.UptimeCheckStatus
+		if previous == nil || previous.Status != networkextensionv1.ListenerStatusNotSynced || cloudTask.Status == "running" {
 			return cloudTask.ID, nil
 		}
+		return m.deployItemUptimeCheck(ctx, cloudTask.ID, true)
+	}
+
+	return m.replaceItemUptimeCheck(ctx, cloudTask, createTaskReq)
+}
+
+// replaceItemUptimeCheck creates a probe and removes the obsolete task when present.
+func (m *PortBindingItemMonitorHelper) replaceItemUptimeCheck(ctx context.Context, cloudTask *UptimeCheckTask,
+	req *CreateOrUpdateUptimeCheckTaskRequest) (int64, error) {
+	if cloudTask != nil {
 		if err := m.apiCli.DeleteUptimeCheckTask(ctx, cloudTask.ID); err != nil {
 			return 0, fmt.Errorf("delete uptime check task failed, err: %v", err)
 		}
 	}
 
-	resp, err := m.apiCli.CreateUptimeCheckTask(ctx, createTaskReq)
+	resp, err := m.apiCli.CreateUptimeCheckTask(ctx, req)
 	if err != nil {
 		return 0, fmt.Errorf("create uptime check task failed, err: %v", err)
 	}
 	// Legacy providers ignore deployment errors when replacing an existing task.
-	if err := m.apiCli.DeployUptimeCheckTask(ctx, resp.Data.ID); err != nil &&
-		(cloudTask == nil || m.cloud == constant.CloudIBM) {
-		return 0, fmt.Errorf("deploy uptime check task failed, err: %v", err)
+	reportDeployError := cloudTask == nil || slices.Contains([]string{constant.CloudIBM, constant.CloudAliyun}, m.cloud)
+	return m.deployItemUptimeCheck(ctx, resp.Data.ID, reportDeployError)
+}
+
+// deployItemUptimeCheck preserves the task ID when deployment fails.
+func (m *PortBindingItemMonitorHelper) deployItemUptimeCheck(ctx context.Context, taskID int64,
+	reportError bool) (int64, error) {
+	if err := m.apiCli.DeployUptimeCheckTask(ctx, taskID); err != nil && reportError {
+		return taskID, fmt.Errorf("deploy uptime check task failed, err: %v", err)
 	}
-	return resp.Data.ID, nil
+	return taskID, nil
 }
 
 // DeleteUptimeCheckTask delete uptime check task

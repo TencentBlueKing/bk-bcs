@@ -8,37 +8,50 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestDualProtocolSlotReady requires both protocols to be ready at the same port.
-func TestDualProtocolSlotReady(t *testing.T) {
-	for _, blocked := range []string{constant.ProtocolTCP, constant.ProtocolUDP} {
-		t.Run(blocked, func(t *testing.T) {
-			cache := NewCache(constant.CloudAliyun)
-			cache.RequireExplicitSlotReady()
-			poolKey := "pool.default"
+func TestDualProtocolFreeSegment(t *testing.T) {
+	for _, cloud := range []string{constant.CloudAliyun, constant.CloudTencent} {
+		t.Run(cloud, func(t *testing.T) {
+			cache := NewCache(cloud)
+			const poolKey = "pool.default"
 			status := &netextv1.PortPoolItemStatus{ItemName: "item", StartPort: 38080, EndPort: 38084,
-				SegmentLength: 2, Protocol: []string{constant.ProtocolTCP, constant.ProtocolUDP}}
+				SegmentLength: 2, Protocol: []string{constant.ProtocolTCP, constant.ProtocolUDP},
+				Status: constant.PortPoolItemStatusNotReady}
 			require.NoError(t, cache.AddPortPoolItem(poolKey, netextv1.PortPoolAllocatePolicyDefault, status))
 			item := cache.GetPortPoolMap()[poolKey].ItemList[0]
-			ready := constant.ProtocolTCP
-			if blocked == ready {
-				ready = constant.ProtocolUDP
-			}
-			item.SetSlotReady(ready, 38080, 38081, true)
-			_, _, err := cache.AllocateAllProtocolPortBinding(poolKey, status.ItemName)
-			require.Error(t, err)
-			require.Nil(t, item.PortListMap[blocked].Allocate(38080, 38081))
-			require.Zero(t, item.PortListMap[blocked].AllocatedPortNum)
-			require.True(t, item.PortListMap[ready].IsPortFree(38080, 38081))
+			require.Equal(t, 2, item.GetAllocatablePortNum(""))
 
-			_, port, err := cache.AllocatePortBinding(poolKey, ready, status.ItemName)
+			_, port, err := cache.AllocatePortBinding(poolKey, constant.ProtocolTCP, status.ItemName)
 			require.NoError(t, err)
 			require.Equal(t, 38080, port.StartPort)
-			item.SetSlotReady(constant.ProtocolTCP, 38082, 38083, true)
-			item.SetSlotReady(constant.ProtocolUDP, 38082, 38083, true)
+			require.Equal(t, 38081, port.EndPort)
+			require.Equal(t, 1, item.GetAllocatablePortNum(""))
+
 			_, ports, err := cache.AllocateAllProtocolPortBinding(poolKey, status.ItemName)
 			require.NoError(t, err)
-			require.Equal(t, 38082, ports[constant.ProtocolTCP].StartPort)
-			require.Equal(t, 38082, ports[constant.ProtocolUDP].StartPort)
+			for _, protocol := range status.Protocol {
+				require.Equal(t, 38082, ports[protocol].StartPort)
+				require.Equal(t, 38083, ports[protocol].EndPort)
+			}
+
+			cache.ReleasePortBinding(poolKey, status.GetKey(), constant.ProtocolTCP, port.StartPort, port.EndPort)
+			_, ports, err = cache.AllocateAllProtocolPortBinding(poolKey, status.ItemName)
+			require.NoError(t, err)
+			for _, protocol := range status.Protocol {
+				require.Equal(t, 38080, ports[protocol].StartPort)
+				require.Equal(t, 38081, ports[protocol].EndPort)
+				cache.ReleasePortBinding(poolKey, status.GetKey(), protocol, ports[protocol].StartPort, ports[protocol].EndPort)
+			}
+			require.Equal(t, 1, item.GetAllocatablePortNum(""))
+
+			deleting := status.DeepCopy()
+			deleting.Status = constant.PortPoolItemStatusDeleting
+			require.NoError(t, cache.SetPortPoolItemStatus(poolKey, deleting))
+			require.Zero(t, item.GetAllocatablePortNum(""))
+			require.Zero(t, item.GetAllocatablePortNum(constant.ProtocolTCP))
+			_, _, err = cache.AllocateAllProtocolPortBinding(poolKey, status.ItemName)
+			require.Error(t, err)
+			_, _, err = cache.AllocatePortBinding(poolKey, constant.ProtocolTCP, status.ItemName)
+			require.Error(t, err)
 		})
 	}
 }

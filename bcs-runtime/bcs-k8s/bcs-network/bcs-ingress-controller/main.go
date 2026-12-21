@@ -298,12 +298,6 @@ func main() {
 // initPortPoolCache initializes and starts the PortPool cache for the configured cloud provider.
 func initPortPoolCache(opts *option.ControllerOption) *portpoolcache.Cache {
 	portPoolCache := portpoolcache.NewCache(opts.Cloud)
-	// Enabled only for Aliyun; other cloud providers keep their existing behavior.
-	// Aliyun NLB listener creation and backend removal are asynchronous, so PortPool slots
-	// must wait for explicit cloud readiness before allocation.
-	if opts.Cloud == constant.CloudAliyun {
-		portPoolCache.RequireExplicitSlotReady()
-	}
 	go portPoolCache.Start()
 	return portPoolCache
 }
@@ -563,15 +557,17 @@ func initAliyunClient(ctx context.Context, opts *option.ControllerOption, cli cl
 	var lbClient cloud.LoadBalance
 	if !opts.IsNamespaceScope {
 		var err error
-		lbClient, err = aliyun.NewAliyun(cli)
+		lbClient, err = aliyun.NewAliyun(cli, opts.Region)
 		if err != nil {
 			blog.Errorf("init cloud failed, err %s", err.Error())
 			os.Exit(1)
 		}
 	} else {
 		lbClient = newNamespacedLBWithExempt(ctx, cli, eventWatcher,
-			aliyun.NewAliyunWithSecret,
-			func() (cloud.LoadBalance, error) { return aliyun.NewAliyun(cli) },
+			func(data map[string][]byte, c client.Client, _ eventer.WatchEventInterface) (cloud.LoadBalance, error) {
+				return aliyun.NewAliyunWithSecret(data, c, opts.Region)
+			},
+			func() (cloud.LoadBalance, error) { return aliyun.NewAliyun(cli, opts.Region) },
 			exemptNsMap, "aliyun")
 	}
 	return aliyun.NewAliyunValidater(opts.IsTCPUDPPortReuse), lbClient, native.NewNativeNodeClient()
@@ -626,6 +622,7 @@ func globalLoggingFilter(req *restful.Request, resp *restful.Response, chain *re
 	chain.ProcessFilter(req, resp)
 }
 
+// setupListenerControllers registers the Listener reconciler and its uptime check reconciler.
 func setupListenerControllers(ctx context.Context, opts *option.ControllerOption,
 	mgr manager.Manager, lbClient cloud.LoadBalance, lbIDCache, lbNameCache *gocache.Cache) error {
 
@@ -642,13 +639,14 @@ func setupListenerControllers(ctx context.Context, opts *option.ControllerOption
 		return fmt.Errorf("unable to create listener reconciler, err %w", err)
 	}
 
-	listenerByPassReconciler := listenerctrl.NewListenerBypassReconciler(ctx, mgr.GetClient(), lbIDCache, opts)
+	listenerByPassReconciler := listenerctrl.NewListenerBypassReconciler(ctx, mgr.GetClient(), lbIDCache, lbClient, opts)
 	if err := listenerByPassReconciler.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("unable to create listener-bypass reconciler, err %w", err)
 	}
 	return nil
 }
 
+// setupPortControllers registers the port allocation, binding, and uptime check reconcilers.
 func setupPortControllers(ctx context.Context, opts *option.ControllerOption,
 	mgr manager.Manager, lbClient cloud.LoadBalance, portPoolCache *portpoolcache.Cache,
 	lbIDCache, lbNameCache *gocache.Cache) (*portbindingctrl.NodePortBindingCache, error) {
@@ -666,9 +664,6 @@ func setupPortControllers(ctx context.Context, opts *option.ControllerOption,
 		return nil, fmt.Errorf("unable to create port binding reconciler, err %w", err)
 	}
 
-	if opts.Cloud == constant.CloudAliyun {
-		return nodeBindCache, nil
-	}
 	portBindingBypassReconciler := portbindingctrl.NewPortBindingByPassReconciler(
 		ctx, mgr.GetClient(), mgr.GetEventRecorderFor("bcs-ingress-controller"), opts)
 	if err := portBindingBypassReconciler.SetupWithManager(mgr); err != nil {

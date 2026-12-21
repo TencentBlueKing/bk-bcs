@@ -22,9 +22,25 @@ import (
 	k8scorev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 	"github.com/prometheus/client_golang/prometheus"
 )
+
+// LBCacheKey scopes Aliyun metadata to the credential identity used for lookup.
+func LBCacheKey(provider string, lb LoadBalance, namespace, region, target string) string {
+	key := region + ":" + target
+	if provider != constant.CloudAliyun || lb == nil || !lb.IsNamespaced() {
+		return key
+	}
+	if scoped, ok := lb.(interface{ LBCacheNamespace(string) string }); ok {
+		namespace = scoped.LBCacheNamespace(namespace)
+	}
+	if namespace == "" {
+		return key
+	}
+	return namespace + "/" + key
+}
 
 var (
 	reqCounter = prometheus.NewCounterVec(
@@ -259,7 +275,7 @@ type PodPortValidater interface {
 
 // PortPoolItemValidater validates provider-specific port pool items.
 type PortPoolItemValidater interface {
-	IsPortPoolItemValid(pool *networkextensionv1.PortPool, item *networkextensionv1.PortPoolItem, lbID string) (bool, string)
+	IsPortPoolItemValid(pool *networkextensionv1.PortPool, item *networkextensionv1.PortPoolItem, target string) (bool, string)
 }
 
 // PodPortRangeValidater validates a backend declaration against the allocated port range.

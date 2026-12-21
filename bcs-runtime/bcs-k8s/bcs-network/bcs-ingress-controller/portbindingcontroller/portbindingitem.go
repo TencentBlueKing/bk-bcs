@@ -14,6 +14,7 @@ package portbindingcontroller
 
 import (
 	"context"
+	"errors"
 	"reflect"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
@@ -26,6 +27,8 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 )
+
+var errListenerOwner = errors.New("listener belongs to another pool or item")
 
 type portBindingItemHandler struct {
 	ctx       context.Context
@@ -60,68 +63,82 @@ func (pbih *portBindingItemHandler) ensureItem(
 		return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusInitializing)
 	}
 
-	countReady := 0
+	allReady := len(item.PoolItemLoadBalancers) > 0
 	for _, lbObj := range item.PoolItemLoadBalancers {
-		listenerName := common.GetListenerNameWithProtocol(
-			lbObj.LoadbalancerID, item.Protocol, item.StartPort, item.EndPort)
-		rawListener := &networkextensionv1.Listener{}
-		if err := pbih.k8sClient.Get(pbih.ctx, k8sapitypes.NamespacedName{
-			Name:      listenerName,
+		key := k8sapitypes.NamespacedName{
+			Name:      common.GetListenerNameWithProtocol(lbObj.LoadbalancerID, item.Protocol, item.StartPort, item.EndPort),
 			Namespace: item.PoolNamespace,
-		}, rawListener); err != nil {
-			blog.Warnf("failed to get listener %s/%s, err %s", listenerName, item.PoolNamespace, err.Error())
+		}
+		listener, err := pbih.getItemListener(key, item)
+		if err != nil {
+			blog.Warnf("failed to get listener %s, err %s", key, err.Error())
 			return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusInitializing)
 		}
 
-		// do not update informer cache directly
-		listener := rawListener.DeepCopy()
 		// Generated targets contain one backend; equality also excludes empty listener targets.
 		if reflect.DeepEqual(listener.Spec.TargetGroup, tmpTargetGroup) {
 			if listener.Status.Status != networkextensionv1.ListenerStatusSynced {
-				blog.V(4).Infof("listener %s/%s changes not synced", listenerName, item.PoolNamespace)
+				blog.V(4).Infof("listener %s changes not synced", key)
 				return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusNotReady)
 			}
-			countReady++
 			continue
 		}
 
-		if err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-			li := &networkextensionv1.Listener{}
-			if err := pbih.k8sClient.Get(pbih.ctx, k8sapitypes.NamespacedName{
-				Namespace: item.PoolNamespace,
-				Name:      listenerName,
-			}, li); err != nil {
-				return err
-			}
-
-			cpListener := li.DeepCopy()
-			// listener has no targetGroup or ip has changed
-			cpListener.Spec.ListenerAttribute = portPool.Spec.ListenerAttribute
-			if item.ListenerAttribute != nil {
-				cpListener.Spec.ListenerAttribute = item.ListenerAttribute
-			}
-			cpListener.Status.Status = networkextensionv1.ListenerStatusNotSynced
-			cpListener.Spec.TargetGroup = tmpTargetGroup
-			if cpListener.Labels == nil {
-				cpListener.Labels = make(map[string]string)
-			}
-			cpListener.Labels[networkextensionv1.LabelKeyForSourceNamespace] = portBinding.GetNamespace()
-			cpListener.Labels[networkextensionv1.LabelKeyForSourceName] = portBinding.GetName()
-
-			if err := pbih.k8sClient.Update(pbih.ctx, cpListener, &client.UpdateOptions{}); err != nil {
-				return err
-			}
-			return nil
-		}); err != nil {
-			blog.Warnf("failed to update listener %s/%s, err %s", listenerName, item.PoolNamespace, err.Error())
+		if err := pbih.updateItemListener(key, item, portBinding, portPool, tmpTargetGroup); err != nil {
+			blog.Warnf("failed to update listener %s, err %s", key, err.Error())
 			return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusInitializing)
 		}
-		blog.V(3).Infof("update listener %s/%s successfully", listenerName, item.PoolNamespace)
+		allReady = false
+		blog.V(3).Infof("update listener %s successfully", key)
 	}
-	if countReady == len(item.PoolItemLoadBalancers) && countReady != 0 {
+	if allReady {
 		return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusReady)
 	}
 	return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusNotReady)
+}
+
+func (pbih *portBindingItemHandler) getItemListener(
+	key k8sapitypes.NamespacedName, item *networkextensionv1.PortBindingItem) (*networkextensionv1.Listener, error) {
+	listener := &networkextensionv1.Listener{}
+	if err := pbih.k8sClient.Get(pbih.ctx, key, listener); err != nil {
+		return nil, err
+	}
+	ownerKind := listener.Labels[networkextensionv1.LabelKeyForOwnerKind]
+	ownerName := listener.Labels[networkextensionv1.LabelKeyForOwnerName]
+	if (ownerKind != "" && ownerKind != constant.KindPortPool) || (ownerName != "" && ownerName != item.PoolName) {
+		return nil, errListenerOwner
+	}
+	itemKey := common.GetPortPoolListenerLabelKey(item.PoolName, item.PoolItemName)
+	for key, value := range listener.Labels {
+		if value == networkextensionv1.LabelValueForPortPoolItemName && key != itemKey {
+			return nil, errListenerOwner
+		}
+	}
+	return listener, nil
+}
+
+func (pbih *portBindingItemHandler) updateItemListener(key k8sapitypes.NamespacedName,
+	item *networkextensionv1.PortBindingItem, portBinding *networkextensionv1.PortBinding,
+	portPool *networkextensionv1.PortPool, targetGroup *networkextensionv1.ListenerTargetGroup) error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		listener, err := pbih.getItemListener(key, item)
+		if err != nil {
+			return err
+		}
+		cpListener := listener.DeepCopy()
+		cpListener.Spec.ListenerAttribute = portPool.Spec.ListenerAttribute
+		if item.ListenerAttribute != nil {
+			cpListener.Spec.ListenerAttribute = item.ListenerAttribute
+		}
+		cpListener.Status.Status = networkextensionv1.ListenerStatusNotSynced
+		cpListener.Spec.TargetGroup = targetGroup
+		if cpListener.Labels == nil {
+			cpListener.Labels = make(map[string]string)
+		}
+		cpListener.Labels[networkextensionv1.LabelKeyForSourceNamespace] = portBinding.GetNamespace()
+		cpListener.Labels[networkextensionv1.LabelKeyForSourceName] = portBinding.GetName()
+		return pbih.k8sClient.Update(pbih.ctx, cpListener, &client.UpdateOptions{})
+	})
 }
 
 func (pbih *portBindingItemHandler) generateStatus(
@@ -147,13 +164,13 @@ func (pbih *portBindingItemHandler) deleteItem(
 	for _, lbObj := range item.PoolItemLoadBalancers {
 		listenerName := common.GetListenerNameWithProtocol(
 			lbObj.LoadbalancerID, item.Protocol, item.StartPort, item.EndPort)
-		rawListener := &networkextensionv1.Listener{}
-		if err := pbih.k8sClient.Get(pbih.ctx, k8sapitypes.NamespacedName{
+		rawListener, err := pbih.getItemListener(k8sapitypes.NamespacedName{
 			Name:      listenerName,
 			Namespace: item.PoolNamespace,
-		}, rawListener); err != nil {
-			if k8serrors.IsNotFound(err) {
-				blog.Warnf("listener %s/%s not found, no need to clean", listenerName, item.PoolNamespace)
+		}, item)
+		if err != nil {
+			if k8serrors.IsNotFound(err) || errors.Is(err, errListenerOwner) {
+				blog.Warnf("no need to clean listener %s/%s, err %s", listenerName, item.PoolNamespace, err.Error())
 				continue
 			}
 			blog.Warnf("get listener %s/%s failed, err %s", listenerName, item.PoolNamespace, err.Error())
@@ -172,16 +189,15 @@ func (pbih *portBindingItemHandler) deleteItem(
 		cpListener.Spec.TargetGroup = nil
 		// Listener has no status subresource, so an older Synced state cannot survive this update.
 		cpListener.Status.Status = networkextensionv1.ListenerStatusNotSynced
-		if cpListener.Labels != nil {
-			delete(cpListener.Labels, networkextensionv1.LabelKeyForSourceNamespace)
-			delete(cpListener.Labels, networkextensionv1.LabelKeyForSourceName)
-		}
+		delete(cpListener.Labels, networkextensionv1.LabelKeyForSourceNamespace)
+		delete(cpListener.Labels, networkextensionv1.LabelKeyForSourceName)
 		if err := pbih.k8sClient.Update(pbih.ctx, cpListener, &client.UpdateOptions{}); err != nil {
 			blog.Warnf("failed to update listener %s/%s, err %s", listenerName, item.PoolNamespace, err.Error())
 			return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusDeleting)
 		}
 		blog.Infof("update listener %s/%s successfully", listenerName, item.PoolNamespace)
-		if cloudName == constant.CloudIBM || cloudName == constant.CloudAliyun {
+		switch cloudName {
+		case constant.CloudIBM, constant.CloudAliyun:
 			return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusDeleting)
 		}
 	}

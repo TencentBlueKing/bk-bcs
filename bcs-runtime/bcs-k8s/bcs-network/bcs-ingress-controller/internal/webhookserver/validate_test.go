@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/aliyun"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/ibm"
 	cloudmock "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/mock"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/conflicthandler"
@@ -36,6 +37,21 @@ import (
 	"k8s.io/client-go/tools/record"
 	k8sfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+// TestAliyunPortPoolRegion checks the declared target at the webhook entry point.
+func TestAliyunPortPoolRegion(t *testing.T) {
+	server := &Server{ingressValidater: aliyun.NewAliyunValidater(false)}
+	item := &networkextensionv1.PortPoolItem{
+		ItemName: "item", StartPort: 10000, EndPort: 10001, Protocol: constant.ProtocolTCP,
+		LoadBalancerIDs: []string{"INVALID!:nlb-example"},
+	}
+	pool := &networkextensionv1.PortPool{Spec: networkextensionv1.PortPoolSpec{
+		PoolItems: []*networkextensionv1.PortPoolItem{item},
+	}}
+	require.ErrorContains(t, server.checkPortPool(pool), "unsupported for Aliyun PortPool")
+	item.LoadBalancerIDs[0] = "cn-example:nlb-example"
+	require.NoError(t, server.checkPortPool(pool))
+}
 
 func getTestExistedPortPools() []networkextensionv1.PortPool {
 	return []networkextensionv1.PortPool{

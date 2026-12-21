@@ -415,6 +415,22 @@ func TestPodProtocolAdmission(t *testing.T) {
 	}
 }
 
+// TestPortBatchAllocationRollback releases partial allocations while the batch holds the cache lock.
+func TestPortBatchAllocationRollback(t *testing.T) {
+	cache := portpoolcache.NewCache(constant.CloudAliyun)
+	require.NoError(t, cache.AddPortPoolItem("pool/default", networkextensionv1.PortPoolAllocatePolicyDefault,
+		&networkextensionv1.PortPoolItemStatus{
+			ItemName: "item", Protocol: []string{"TCP"}, StartPort: 30080, EndPort: 30081,
+		}))
+	server := &Server{poolCache: cache}
+	entry := &portEntry{PoolName: "pool", PoolNamespace: "default", Protocol: constant.ProtocolTCP, ItemName: "item"}
+	_, _, err := server.portAllocate([]*portEntry{entry, entry})
+	require.Error(t, err)
+	_, allocations, err := server.portAllocate([]*portEntry{entry})
+	require.NoError(t, err)
+	require.Equal(t, 30080, allocations[0][0].StartPort)
+}
+
 func TestHostPortAllocRollback(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := networkextensionv1.AddToScheme(scheme); err != nil {

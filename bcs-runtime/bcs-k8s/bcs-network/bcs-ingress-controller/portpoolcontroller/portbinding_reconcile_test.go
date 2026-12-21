@@ -133,7 +133,7 @@ func (c *countedPoolBindings) Update(ctx context.Context, obj runtime.Object, op
 	return c.Client.Update(ctx, obj, opts...)
 }
 
-func TestPoolBindingListByItem(t *testing.T) {
+func TestPoolBindingListByPool(t *testing.T) {
 	ctx := context.Background()
 	pool := &netextv1.PortPool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "pools"}}
 	key := utils.GenPortBindingLabel(pool.Name, pool.Namespace)
@@ -166,11 +166,11 @@ func TestPoolBindingListByItem(t *testing.T) {
 	k8s := &countedPoolBindings{Client: newPoolFake(t, first, second, wrongPool, wrongLabel, noLabel)}
 	h := &PortPoolHandler{k8sClient: k8s}
 	require.NoError(t, h.ensurePortBinding(context.Background(), pool))
-	require.Equal(t, []string{"first", "second", "first"}, k8s.updates)
+	require.ElementsMatch(t, []string{"first", "second", "wrong-label"}, k8s.updates)
 
 	want := map[string][]string{
-		first.Name: {"last value", ""}, second.Name: {"second value"},
-		wrongPool.Name: {""}, wrongLabel.Name: {""}, noLabel.Name: {""},
+		first.Name: {"last value", "second value"}, second.Name: {"second value"},
+		wrongPool.Name: {""}, wrongLabel.Name: {"last value"}, noLabel.Name: {""},
 	}
 	for name, external := range want {
 		stored := &netextv1.PortBinding{}
@@ -180,7 +180,49 @@ func TestPoolBindingListByItem(t *testing.T) {
 			require.Equal(t, external[i], stored.Spec.PortBindingList[i].External)
 		}
 	}
-	require.Equal(t, len(pool.Spec.PoolItems), k8s.lists)
+	require.Equal(t, 1, k8s.lists)
+}
+
+// TestBindingUpdatesBothItems verifies that settings reach both items in a shared binding.
+func TestBindingUpdatesBothItems(t *testing.T) {
+	ctx := context.Background()
+	pool := &netextv1.PortPool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "pools"}}
+	pool.Spec.PoolItems = []*netextv1.PortPoolItem{
+		{ItemName: "first", LoadBalancerIDs: []string{"region:lb-one", "region:lb-two"}},
+		{ItemName: "second", LoadBalancerIDs: []string{"region:lb-one"}},
+	}
+	firstTargets := []*netextv1.IngressLoadBalancer{{LoadbalancerID: "lb-one"}, {LoadbalancerID: "lb-two"}}
+	secondTargets := firstTargets[:1]
+	pool.Status.PoolItemStatuses = []*netextv1.PortPoolItemStatus{
+		{ItemName: "first", PoolItemLoadBalancers: firstTargets},
+		{ItemName: "second", PoolItemLoadBalancers: secondTargets},
+	}
+	labelKey := utils.GenPortBindingLabel(pool.Name, pool.Namespace)
+	binding := &netextv1.PortBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "binding", Namespace: "workloads", Labels: map[string]string{labelKey: "second"}},
+		Spec: netextv1.PortBindingSpec{PortBindingList: []*netextv1.PortBindingItem{
+			{PoolName: pool.Name, PoolNamespace: pool.Namespace, PoolItemName: "first",
+				LoadBalancerIDs: []string{"region:lb-one"}, PoolItemLoadBalancers: secondTargets},
+			{PoolName: pool.Name, PoolNamespace: pool.Namespace, PoolItemName: "second",
+				LoadBalancerIDs: []string{"region:lb-one", "region:lb-two"}, PoolItemLoadBalancers: firstTargets},
+			{PoolName: pool.Name, PoolNamespace: "other-pools", PoolItemName: "first", External: "keep"},
+			{PoolName: "other-pool", PoolNamespace: pool.Namespace, PoolItemName: "first", External: "keep"},
+			{PoolName: pool.Name, PoolNamespace: pool.Namespace, PoolItemName: "other-item", External: "keep"},
+		}},
+	}
+	want := binding.DeepCopy().Spec.PortBindingList
+	want[0].LoadBalancerIDs, want[0].PoolItemLoadBalancers = pool.Spec.PoolItems[0].LoadBalancerIDs, firstTargets
+	want[1].LoadBalancerIDs, want[1].PoolItemLoadBalancers = pool.Spec.PoolItems[1].LoadBalancerIDs, secondTargets
+	k8s := &countedPoolBindings{Client: newPoolFake(t, binding)}
+	h := &PortPoolHandler{cloud: constant.CloudAliyun, k8sClient: k8s}
+
+	require.NoError(t, h.ensurePortBinding(ctx, pool))
+	stored := &netextv1.PortBinding{}
+	require.NoError(t, k8s.Get(ctx, client.ObjectKey{Namespace: binding.Namespace, Name: binding.Name}, stored))
+	require.Equal(t, want, stored.Spec.PortBindingList)
+	require.Equal(t, 1, k8s.lists)
+	require.NoError(t, h.ensurePortBinding(ctx, pool))
+	require.Equal(t, []string{binding.Name}, k8s.updates)
 }
 
 func TestPoolBindingErrors(t *testing.T) {
@@ -222,7 +264,7 @@ func TestPoolBindingErrors(t *testing.T) {
 	}
 }
 
-func TestPoolReconcileBindingListByItem(t *testing.T) {
+func TestPoolReconcileBindingListByPool(t *testing.T) {
 	const region, lbID = "region", "lb-id"
 	ctx := context.Background()
 	pool := &netextv1.PortPool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "pools",
@@ -258,8 +300,8 @@ func TestPoolReconcileBindingListByItem(t *testing.T) {
 		got, err := r.Reconcile(req)
 		require.NoError(t, err)
 		require.Equal(t, ctrl.Result{Requeue: true, RequeueAfter: 20 * time.Minute}, got)
-		require.Equal(t, []string{"first", "second"}, k8s.updates)
+		require.ElementsMatch(t, []string{"first", "second"}, k8s.updates)
 		// The first pass also reads all bindings once to rebuild allocation state.
-		require.Equal(t, 1+len(pool.Spec.PoolItems)*pass, k8s.lists)
+		require.Equal(t, 1+pass, k8s.lists)
 	}
 }

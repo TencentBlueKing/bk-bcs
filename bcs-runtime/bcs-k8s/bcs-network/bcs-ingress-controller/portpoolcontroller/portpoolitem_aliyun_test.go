@@ -25,7 +25,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	k8sfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	_ "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/aliyun"
@@ -33,6 +32,7 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/portpoolcache"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/utils"
 	netextv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
 
@@ -42,25 +42,16 @@ const (
 	slotItem = "item"
 )
 
-func slotClient(t *testing.T, objs ...runtime.Object) client.Client {
-	t.Helper()
-	scheme := runtime.NewScheme()
-	if err := netextv1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	return k8sfake.NewFakeClientWithScheme(scheme, objs...)
-}
-
 func slotHandler(lb cloud.LoadBalance, cli client.Client) *PortPoolItemHandler {
 	return &PortPoolItemHandler{
-		PortPoolName:     slotPool,
-		Namespace:        slotNS,
-		DefaultRegion:    "region",
-		requireSlotReady: true,
-		LbClient:         lb,
-		K8sClient:        cli,
-		lbIDCache:        gocache.New(gocache.NoExpiration, 0),
-		lbNameCache:      gocache.New(gocache.NoExpiration, 0),
+		Cloud:         constant.CloudAliyun,
+		PortPoolName:  slotPool,
+		Namespace:     slotNS,
+		DefaultRegion: "region",
+		LbClient:      lb,
+		K8sClient:     cli,
+		lbIDCache:     gocache.New(gocache.NoExpiration, 0),
+		lbNameCache:   gocache.New(gocache.NoExpiration, 0),
 	}
 }
 
@@ -78,43 +69,39 @@ func TestAliyunPortPoolSegments(t *testing.T) {
 	item := slotItemSpec([]string{"nlb-a"}, 103)
 	item.SegmentLength = 3
 	item.Protocol = ""
-	h := slotHandler(slotLB(t), slotClient(t))
-	slots, err := h.ensureTrackedListeners("region", "nlb-a", item)
-	if err != nil || len(slots) != 2 {
-		t.Fatalf("new slots = %+v, err %v", slots, err)
-	}
+	h := slotHandler(slotLB(t), newPoolFake(t))
+	status, retry := h.ensurePortPoolItem(item, nil)
+	require.True(t, retry)
+	require.Equal(t, constant.PortPoolItemStatusNotReady, status.Status)
 	listeners, err := h.getLBListenerList("nlb-a")
-	if err != nil || len(listeners.Items) != 2 {
-		t.Fatalf("listeners = %d, err %v", len(listeners.Items), err)
-	}
-	for _, slot := range slots {
-		if slot.ready || slot.startPort != 100 || slot.endPort != 102 {
-			t.Fatalf("new slot = %+v", slot)
-		}
-	}
+	require.NoError(t, err)
+	require.Len(t, listeners.Items, 2)
 	for i := range listeners.Items {
 		listener := &listeners.Items[i]
-		if listener.Spec.Port != 100 || listener.Spec.EndPort != 102 ||
-			listener.Labels[common.GetPortPoolListenerLabelKey(slotPool, slotItem)] != netextv1.LabelValueForPortPoolItemName {
-			t.Fatalf("listener has wrong port range or owner: %+v", listener)
-		}
+		require.Equal(t, 100, listener.Spec.Port)
+		require.Equal(t, 102, listener.Spec.EndPort)
+		require.Equal(t, netextv1.LabelValueForPortPoolItemName,
+			listener.Labels[common.GetPortPoolListenerLabelKey(slotPool, slotItem)])
 		if listener.Spec.Protocol == constant.ProtocolTCP {
 			listener.Status.ListenerID = "tcp-100,tcp-101,tcp-102"
-			listener.Status.Status = netextv1.ListenerStatusSynced
-			if err := h.K8sClient.Update(context.Background(), listener); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, h.K8sClient.Update(context.Background(), listener))
 		}
 	}
-	slots, err = h.ensureTrackedListeners("region", "nlb-a", item)
-	if err != nil || len(slots) != 2 {
-		t.Fatalf("updated slots = %+v, err %v", slots, err)
-	}
-	for _, slot := range slots {
-		if slot.ready != (slot.protocol == constant.ProtocolTCP) {
-			t.Errorf("unexpected readiness: %+v", slot)
+	status, retry = h.ensurePortPoolItem(item, status)
+	require.True(t, retry)
+	require.Equal(t, constant.PortPoolItemStatusNotReady, status.Status)
+
+	for i := range listeners.Items {
+		listener := &listeners.Items[i]
+		if listener.Spec.Protocol == constant.ProtocolUDP {
+			listener.Status.ListenerID = "udp-100,udp-101,udp-102"
+			listener.Status.Status = netextv1.ListenerStatusNotSynced
+			require.NoError(t, h.K8sClient.Update(context.Background(), listener))
 		}
 	}
+	status, retry = h.ensurePortPoolItem(item, status)
+	require.False(t, retry)
+	require.Equal(t, constant.PortPoolItemStatusReady, status.Status)
 }
 
 type unavailablePoolTarget struct {
@@ -133,10 +120,10 @@ func (c unavailablePoolTarget) List(ctx context.Context, result runtime.Object, 
 	return c.Client.List(ctx, result, opts...)
 }
 
-// TestAliyunPoolTargetLookupFailure checks that an unreadable NLB closes every slot.
+// TestAliyunPoolTargetLookupFailure checks that one unreadable NLB keeps the item unready.
 func TestAliyunPoolTargetLookupFailure(t *testing.T) {
 	item := slotItemSpec([]string{"nlb-a", "nlb-b"}, 102)
-	h := slotHandler(nil, unavailablePoolTarget{Client: slotClient(t)})
+	h := slotHandler(nil, unavailablePoolTarget{Client: newPoolFake(t)})
 	for p := item.StartPort; p < item.EndPort; p++ {
 		li := h.generateListener("region", "nlb-a", constant.ProtocolTCP, item.ItemName, p, 0, nil)
 		li.Status.ListenerID = "listener"
@@ -144,7 +131,7 @@ func TestAliyunPoolTargetLookupFailure(t *testing.T) {
 		require.NoError(t, h.K8sClient.Create(context.Background(), li))
 	}
 
-	status, retry := h.reconcileTrackedItem(item, &netextv1.PortPoolItemStatus{}, []*netextv1.IngressLoadBalancer{
+	status, retry := h.reconcileAllSlots(item, &netextv1.PortPoolItemStatus{}, []*netextv1.IngressLoadBalancer{
 		{Region: "region", LoadbalancerID: "nlb-a"},
 		{Region: "region", LoadbalancerID: "nlb-b"},
 	})
@@ -152,71 +139,158 @@ func TestAliyunPoolTargetLookupFailure(t *testing.T) {
 	require.Equal(t, constant.PortPoolItemStatusNotReady, status.Status)
 	require.Contains(t, status.Message, "lb nlb-b:")
 	require.Contains(t, status.Message, "listener list unavailable")
-	require.Equal(t, newUnreadySlots(item), h.slotNotes[item.ItemName])
 }
 
-// TestAliyunPoolCacheOnBindingError checks that stale readiness is withdrawn when binding synchronization fails.
+// TestAliyunPoolCacheOnBindingError checks cache publication when binding synchronization fails.
 func TestAliyunPoolCacheOnBindingError(t *testing.T) {
 	pool := &netextv1.PortPool{
 		ObjectMeta: metav1.ObjectMeta{Name: slotPool, Namespace: slotNS},
 		Spec: netextv1.PortPoolSpec{
-			PoolItems: []*netextv1.PortPoolItem{slotItemSpec([]string{"nlb-a"}, 102)},
+			PoolItems: []*netextv1.PortPoolItem{slotItemSpec([]string{"nlb-a"}, 103)},
 		},
 	}
+	pool.Spec.PoolItems[0].Protocol = ""
+	newItem := slotItemSpec([]string{"nlb-a"}, 201)
+	newItem.ItemName = "new-item"
+	newItem.StartPort = 200
+	pool.Spec.PoolItems = append(pool.Spec.PoolItems, newItem)
 	cache := portpoolcache.NewCache(constant.CloudAliyun)
-	cache.RequireExplicitSlotReady()
 	poolKey := common.GetNamespacedNameKey(slotPool, slotNS)
 	item := &netextv1.PortPoolItemStatus{
 		ItemName: slotItem, StartPort: 100, EndPort: 102, Protocol: []string{constant.ProtocolTCP, constant.ProtocolUDP},
 		Status: constant.PortPoolItemStatusReady,
 	}
-	pool.Status.PoolItemStatuses = []*netextv1.PortPoolItemStatus{item}
-	cli := &countedPoolBindings{Client: slotClient(t, pool), listErr: errors.New("binding list unavailable")}
-	require.NoError(t, cache.AddPortPoolItem(poolKey, pool.GetAllocatePolicy(), item))
-	cache.SetSlotReady(poolKey, slotItem, constant.ProtocolTCP, 100, 0, true)
-	cache.SetSlotReady(poolKey, slotItem, constant.ProtocolUDP, 100, 0, true)
-	cache.SetSlotReady(poolKey, slotItem, constant.ProtocolUDP, 101, 0, true)
+	pending := &netextv1.PortPoolItemStatus{
+		ItemName: "pending", StartPort: 300, EndPort: 302, Protocol: []string{constant.ProtocolTCP},
+		Status: constant.PortPoolItemStatusReady,
+	}
+	removed := &netextv1.PortPoolItemStatus{
+		ItemName: "removed", StartPort: 400, EndPort: 401, Protocol: []string{constant.ProtocolTCP},
+		Status: constant.PortPoolItemStatusDeleting,
+	}
+	pool.Status.PoolItemStatuses = []*netextv1.PortPoolItemStatus{item, pending, removed}
+	binding := &netextv1.PortBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "binding", Namespace: slotNS, Labels: map[string]string{
+			utils.GenPortBindingLabel(slotPool, slotNS): pending.ItemName,
+		}},
+		Spec: netextv1.PortBindingSpec{PortBindingList: []*netextv1.PortBindingItem{
+			{PoolName: slotPool, PoolNamespace: slotNS, PoolItemName: slotItem},
+			{PoolName: slotPool, PoolNamespace: slotNS, PoolItemName: pending.ItemName},
+		}},
+	}
+	cli := &countedPoolBindings{Client: newPoolFake(t, pool, binding), updateErr: errors.New("binding update unavailable")}
+	for _, status := range pool.Status.PoolItemStatuses {
+		require.NoError(t, cache.AddPortPoolItem(poolKey, pool.GetAllocatePolicy(), status))
+	}
 	_, udp, err := cache.AllocatePortBinding(poolKey, constant.ProtocolUDP, slotItem)
+	require.NoError(t, err)
+	_, tcp, err := cache.AllocatePortBinding(poolKey, constant.ProtocolTCP, pending.ItemName)
 	require.NoError(t, err)
 	h := newPortPoolHandler(slotNS, "region", constant.CloudAliyun, slotLB(t), cli, cache, nil, nil)
 
 	retry, err := h.ensurePortPool(context.Background(), pool)
 	require.True(t, retry)
-	require.ErrorContains(t, err, "binding list unavailable")
-	_, _, err = cache.AllocatePortBinding(poolKey, constant.ProtocolTCP, slotItem)
-	require.Error(t, err)
-	_, _, err = cache.AllocatePortBinding(poolKey, constant.ProtocolUDP, slotItem)
-	require.Error(t, err)
-	udpPorts := cache.GetPortPoolMap()[poolKey].ItemList[0].PortListMap[constant.ProtocolUDP]
+	require.ErrorContains(t, err, "binding update unavailable")
+	cachedItem := cache.GetPortPoolMap()[poolKey].ItemList[0]
+	require.Equal(t, constant.PortPoolItemStatusNotReady, cachedItem.Status)
+	require.Equal(t, uint32(103), cachedItem.ItemStatus.EndPort)
+	_, _, err = cache.AllocatePortBinding(poolKey, constant.ProtocolTCP, newItem.ItemName)
+	require.NoError(t, err)
+	udpPorts := cachedItem.PortListMap[constant.ProtocolUDP]
 	require.Equal(t, 1, udpPorts.AllocatedPortNum)
 	require.Equal(t, udp.StartPort, udpPorts.Ports[0].StartPort)
 	require.True(t, udpPorts.Ports[0].Used)
-	require.False(t, udpPorts.Ports[0].Ready)
+
+	require.False(t, cache.IsItemExisted(poolKey, removed.ItemName))
+	cachedPending := cache.GetPortPoolMap()[poolKey].ItemList[1]
+	require.Equal(t, constant.PortPoolItemStatusDeleting, cachedPending.Status)
+	_, _, err = cache.AllocatePortBinding(poolKey, constant.ProtocolTCP, pending.ItemName)
+	require.Error(t, err)
+	tcpPorts := cachedPending.PortListMap[constant.ProtocolTCP]
+	require.Equal(t, 1, tcpPorts.AllocatedPortNum)
+	require.Equal(t, tcp.StartPort, tcpPorts.Ports[0].StartPort)
+	require.True(t, tcpPorts.Ports[0].Used)
 }
 
-// TestAliyunPoolSlotSpecChange checks readiness before and after a Listener is synced again.
-func TestAliyunPoolSlotSpecChange(t *testing.T) {
+// TestAliyunPoolListenerSpecChange checks that a spec update keeps the existing Listener ID.
+func TestAliyunPoolListenerSpecChange(t *testing.T) {
 	ctx := context.Background()
 	item := slotItemSpec([]string{"nlb-a"}, 101)
-	h := slotHandler(nil, slotClient(t))
+	h := slotHandler(nil, newPoolFake(t))
 	li := h.generateListener("region", "nlb-a", constant.ProtocolTCP, item.ItemName, item.StartPort, 0, nil)
 	li.Status.ListenerID = "listener"
 	li.Status.Status = netextv1.ListenerStatusSynced
+	li.Status.Msg = "old status message"
 	require.NoError(t, h.K8sClient.Create(ctx, li))
 	h.ListenerAttr = &netextv1.IngressListenerAttribute{LbPolicy: "LEAST_CONN"}
 
-	slots, err := h.ensureTrackedListeners("region", "nlb-a", item)
-	require.NoError(t, err)
-	require.Equal(t, newUnreadySlots(item), slots)
-	require.NoError(t, h.K8sClient.Get(ctx, types.NamespacedName{Namespace: li.Namespace, Name: li.Name}, li))
-	require.Equal(t, h.ListenerAttr, li.Spec.ListenerAttribute)
-	require.Equal(t, netextv1.ListenerStatusNotSynced, li.Status.Status)
+	require.NoError(t, h.ensureListeners("region", "nlb-a", item))
+	var updated netextv1.Listener
+	require.NoError(t, h.K8sClient.Get(ctx, types.NamespacedName{Namespace: li.Namespace, Name: li.Name}, &updated))
+	require.Equal(t, h.ListenerAttr, updated.Spec.ListenerAttribute)
+	require.Equal(t, "listener", updated.Status.ListenerID)
+	require.Equal(t, netextv1.ListenerStatusNotSynced, updated.Status.Status)
+	require.Empty(t, updated.Status.Msg)
+}
 
-	li.Status.Status = netextv1.ListenerStatusSynced
-	require.NoError(t, h.K8sClient.Update(ctx, li))
-	slots, err = h.ensureTrackedListeners("region", "nlb-a", item)
-	require.NoError(t, err)
-	require.True(t, slots[0].ready)
+// TestAliyunPoolListenerOwnership covers conflicting, deleting, and repairable Listeners.
+func TestAliyunPoolListenerOwnership(t *testing.T) {
+	item := slotItemSpec([]string{"nlb-a"}, 101)
+	itemLabel := common.GetPortPoolListenerLabelKey(slotPool, item.ItemName)
+	otherLabel := common.GetPortPoolListenerLabelKey(slotPool, "old-item")
+	for _, tc := range []struct {
+		name   string
+		change func(*netextv1.Listener)
+		msg    string
+		ready  bool
+	}{
+		{name: "other item", change: func(li *netextv1.Listener) {
+			delete(li.Labels, itemLabel)
+			li.Labels[otherLabel] = netextv1.LabelValueForPortPoolItemName
+		}, msg: "owned by another item"},
+		{name: "both items", change: func(li *netextv1.Listener) {
+			li.Labels[otherLabel] = netextv1.LabelValueForPortPoolItemName
+		}, msg: "owned by another item"},
+		{name: "deleting", change: func(li *netextv1.Listener) {
+			now := metav1.Now()
+			li.DeletionTimestamp = &now
+		}, msg: "is being deleted"},
+		{name: "missing owner name", change: func(li *netextv1.Listener) {
+			delete(li.Labels, netextv1.LabelKeyForOwnerName)
+		}, msg: "owned by another resource"},
+		{name: "missing item label", change: func(li *netextv1.Listener) {
+			delete(li.Labels, itemLabel)
+		}, ready: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := slotHandler(nil, nil)
+			li := h.generateListener("region", "nlb-a", item.Protocol, item.ItemName, item.StartPort, 0, nil)
+			li.Status.ListenerID = "listener"
+			li.Status.Status = netextv1.ListenerStatusSynced
+			tc.change(li)
+			h.K8sClient = newPoolFake(t, li.DeepCopy())
+			h.ListenerAttr = &netextv1.IngressListenerAttribute{LbPolicy: "LEAST_CONN"}
+
+			err := h.ensureListeners("region", "nlb-a", item)
+			if tc.ready {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.msg)
+			}
+
+			var found netextv1.Listener
+			key := types.NamespacedName{Namespace: li.Namespace, Name: li.Name}
+			require.NoError(t, h.K8sClient.Get(context.Background(), key, &found))
+			if tc.ready {
+				li.Labels[itemLabel] = netextv1.LabelValueForPortPoolItemName
+				li.Spec.ListenerAttribute = h.ListenerAttr
+				li.Status.Status = netextv1.ListenerStatusNotSynced
+			}
+			require.Equal(t, li.Labels, found.Labels)
+			require.Equal(t, li.Status, found.Status)
+			require.Equal(t, li.Spec, found.Spec)
+		})
+	}
 }
 
 func slotLB(t *testing.T) cloud.LoadBalance {

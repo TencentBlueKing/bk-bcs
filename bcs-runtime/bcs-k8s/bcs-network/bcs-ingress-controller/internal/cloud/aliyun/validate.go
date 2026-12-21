@@ -9,6 +9,7 @@ package aliyun
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -19,7 +20,7 @@ import (
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
 
-// aliyunValidater enforces Aliyun NLB admission constraints for Ingress, PortPool, and Pod ports.
+// aliyunValidater enforces Aliyun admission constraints for Ingress, PortPool, and Pod ports.
 type aliyunValidater struct {
 	// isTCPUDPPortReuse allows TCP and UDP listeners to share the same frontend port.
 	isTCPUDPPortReuse bool
@@ -27,42 +28,68 @@ type aliyunValidater struct {
 
 var _ cloud.Validater = (*aliyunValidater)(nil)
 
+var aliyunRegion = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
 // NewAliyunValidater creates the minimal admission validator with the listener reuse setting.
 func NewAliyunValidater(isTCPUDPPortReuse bool) *aliyunValidater {
 	return &aliyunValidater{isTCPUDPPortReuse: isTCPUDPPortReuse}
 }
 
-// stripRegionPrefix removes an optional "region:" prefix from a load balancer identifier.
-func stripRegionPrefix(lbID string) (string, bool) {
-	// At most one region delimiter is allowed in "<region>:<lbID>", and region must be non-empty.
-	if strings.Count(lbID, constant.DelimiterForLbID) > 1 {
-		return "", false
-	}
-	if idx := strings.LastIndex(lbID, constant.DelimiterForLbID); idx >= 0 {
-		if idx == 0 {
-			return "", false
-		}
-		return lbID[idx+1:], true
-	}
-	return lbID, true
+// CloudName identifies the provider used by this validator.
+func (*aliyunValidater) CloudName() string {
+	return constant.CloudAliyun
 }
 
-// MatchLBID reports whether lbID matches the Aliyun NLB load balancer ID format.
+// MatchLBID reports whether a single target is an Aliyun NLB or ALB ID.
 func (*aliyunValidater) MatchLBID(lbID string) bool {
-	// Reject multiple IDs or whitespace; MR1 validates a single NLB ID.
-	id, ok := stripRegionPrefix(lbID)
-	if !ok || strings.ContainsAny(lbID, ", \n\t\r") {
-		return false
-	}
-	return isNLBID(id)
+	_, ok := parseAliyunID(lbID)
+	return ok
 }
 
-// IngressProtocolLayer selects NLB transport for admission and unbinding.
-func (*aliyunValidater) IngressProtocolLayer(*networkextensionv1.Ingress) string {
+// parseAliyunID recognizes a single product ID with an optional region qualifier.
+func parseAliyunID(target string) (string, bool) {
+	id, ok := parseAliyunTarget(target)
+	return id, ok && !strings.ContainsAny(target, ", \n\t\r") &&
+		(isNLBID(id) || isALBID(id))
+}
+
+// parseAliyunTarget accepts a bare target or one target qualified by a valid region.
+// Qualifiers are checked here so callers can apply product checks to the unqualified name or ID.
+func parseAliyunTarget(target string) (string, bool) {
+	region, name, qualified := strings.Cut(target, constant.DelimiterForLbID)
+	if !qualified {
+		return target, strings.TrimSpace(target) != ""
+	}
+	return name, strings.TrimSpace(name) != "" && !strings.Contains(name, constant.DelimiterForLbID) && aliyunRegion.MatchString(region)
+}
+
+// IngressProtocolLayer selects the product from both rules and workload mappings.
+func (*aliyunValidater) IngressProtocolLayer(ingress *networkextensionv1.Ingress) string {
+	for _, rule := range ingress.Spec.Rules {
+		if common.InLayer7Protocol(rule.Protocol) {
+			return constant.ProtocolLayerApplication
+		}
+	}
+	for _, mapping := range ingress.Spec.PortMappings {
+		if common.InLayer7Protocol(mapping.Protocol) {
+			return constant.ProtocolLayerApplication
+		}
+	}
 	return constant.ProtocolLayerTransport
 }
 
-// AllowUpdateWithMissingLB permits updates that keep the original LB annotations after an NLB is deleted.
+// ValidateIngressLoadBalancers checks cached and freshly resolved LB objects against the selected product.
+func (v *aliyunValidater) ValidateIngressLoadBalancers(ingress *networkextensionv1.Ingress, lbs []*cloud.LoadBalanceObject) error {
+	application := v.IngressProtocolLayer(ingress) == constant.ProtocolLayerApplication
+	for _, lb := range lbs {
+		if application != isALBID(lb.LbID) {
+			return fmt.Errorf("resolved Aliyun load balancer %s in %s does not support the Ingress protocol, use a load balancer ID", lb.LbID, lb.Region)
+		}
+	}
+	return nil
+}
+
+// AllowUpdateWithMissingLB permits updates that keep the original LB annotations after an LB is deleted.
 func (*aliyunValidater) AllowUpdateWithMissingLB(oldIngress, newIngress *networkextensionv1.Ingress, lookupErr error) bool {
 	return oldIngress != nil && errors.Is(lookupErr, cloud.ErrLoadbalancerNotFound) &&
 		oldIngress.Annotations[networkextensionv1.AnnotationKeyForLoadbalanceIDs] ==
@@ -88,18 +115,12 @@ func (v *aliyunValidater) IsPortPoolItemValid(pool *networkextensionv1.PortPool,
 		}
 		return true, ""
 	}
-	// MR1 supports a single NLB instance per PortPool item.
-	if len(item.LoadBalancerIDs) > 1 {
-		return false, "exactly one Aliyun NLB ID is supported per PortPool item"
-	}
-	if !v.MatchLBID(lbID) {
+	id, ok := parseAliyunID(lbID)
+	if !ok || !isNLBID(id) {
 		return false, fmt.Sprintf("lbID of item %s is unsupported for Aliyun PortPool, only NLB (nlb-) is supported", item.ItemName)
 	}
 	if err := validateNLBOptions(attr, item.Certificate); err != nil {
 		return false, err.Error()
-	}
-	if item.UptimeCheck.IsEnabled() {
-		return false, nlbUptimeCheckUnsupported
 	}
 	if ok, msg := validatePoolSegment(item); !ok {
 		return false, msg
@@ -141,36 +162,230 @@ func validatePoolProtocols(item *networkextensionv1.PortPoolItem) (bool, string)
 	return true, ""
 }
 
-// IsIngressValid checks the single-NLB TCP/UDP admission contract.
+// IsIngressValid checks the Aliyun Ingress admission contract.
 func (v *aliyunValidater) IsIngressValid(ingress *networkextensionv1.Ingress) (bool, string) {
 	if ingress == nil {
 		return false, "ingress cannot be empty"
 	}
-	// Aliyun NLB requires explicit LB ID annotation; name-based lookup is not supported.
-	lbID := ingress.Annotations[networkextensionv1.AnnotationKeyForLoadbalanceIDs]
-	if lbID == "" && ingress.Annotations[networkextensionv1.AnnotationKeyForLoadbalanceNames] != "" {
-		return false, "Aliyun NLB lookup by name is unsupported"
+	layer := v.IngressProtocolLayer(ingress)
+	if err := v.validateIngressTargets(ingress, layer); err != nil {
+		return false, err.Error()
 	}
-	if !v.MatchLBID(lbID) {
-		return false, "exactly one Aliyun NLB ID is required"
-	}
-	return validateNLBIngress(ingress)
+	return validateAliyunIngress(ingress, layer)
 }
 
-// validateNLBIngress validates all rules and portMappings on an NLB Ingress.
-func validateNLBIngress(ingress *networkextensionv1.Ingress) (bool, string) {
-	// Validate explicit static port rules first, then workload portMappings.
+// validateIngressTargets checks explicit IDs against the protocol layer before any cloud lookup.
+// Names have no product prefix, so their product can only be verified after resolution.
+// When the IDs annotation is present, it takes precedence over the names annotation.
+func (v *aliyunValidater) validateIngressTargets(ingress *networkextensionv1.Ingress, layer string) error {
+	targets, haveIDs := ingress.Annotations[networkextensionv1.AnnotationKeyForLoadbalanceIDs]
+	if !haveIDs {
+		names := ingress.Annotations[networkextensionv1.AnnotationKeyForLoadbalanceNames]
+		if names == "" {
+			return errors.New("Aliyun Ingress requires lbids or lbnames")
+		}
+		for _, target := range strings.Split(names, ",") {
+			if _, ok := parseAliyunTarget(target); !ok {
+				return fmt.Errorf("invalid Aliyun regional load balancer name %q", target)
+			}
+		}
+		return nil
+	}
+	for _, target := range strings.Split(targets, ",") {
+		id, ok := parseAliyunID(target)
+		if !ok {
+			return fmt.Errorf("invalid Aliyun load balancer ID %q", target)
+		}
+		if (layer == constant.ProtocolLayerApplication) != isALBID(id) {
+			return fmt.Errorf("Aliyun load balancer ID %q does not match the Ingress protocol layer %s", target, layer)
+		}
+	}
+	return nil
+}
+
+// validateAliyunIngress uses the selected product's contract for every rule and port mapping.
+func validateAliyunIngress(ingress *networkextensionv1.Ingress, layer string) (bool, string) {
+	validateRule, validateMapping := validateNLBIngressRule, validateNLBIngressPortMapping
+	if layer == constant.ProtocolLayerApplication {
+		validateRule, validateMapping = validateALBIngressRule, validateALBMapping
+	}
 	for i := range ingress.Spec.Rules {
-		if err := validateNLBIngressRule(&ingress.Spec.Rules[i]); err != nil {
+		if err := validateRule(&ingress.Spec.Rules[i]); err != nil {
 			return false, fmt.Sprintf("spec.rules[%d]: %v", i, err)
 		}
 	}
 	for i := range ingress.Spec.PortMappings {
-		if err := validateNLBIngressPortMapping(&ingress.Spec.PortMappings[i]); err != nil {
+		if err := validateMapping(&ingress.Spec.PortMappings[i]); err != nil {
 			return false, fmt.Sprintf("spec.portMappings[%d]: %v", i, err)
 		}
 	}
 	return true, ""
+}
+
+// validateALBMapping accepts one frontend port per workload ordinal.
+// Each route describes a condition for the mapped workload and shares the listener certificate.
+func validateALBMapping(mapping *networkextensionv1.IngressPortMapping) error {
+	if err := validateALBListener(mapping.Protocol, mapping.ListenerAttribute, mapping.Certificate); err != nil {
+		return err
+	}
+	if mapping.SegmentLength > 1 {
+		return errors.New("an ALB workload mapping requires one port per ordinal")
+	}
+	if len(mapping.Routes) == 0 {
+		return errors.New("an ALB workload mapping requires routes")
+	}
+	if err := validateMappingPorts(mapping); err != nil {
+		return err
+	}
+	seen := make(map[albRouteKey]bool, len(mapping.Routes))
+	for i, route := range mapping.Routes {
+		if err := validateALBRouteKey(route.Domain, route.Path, seen); err != nil {
+			return fmt.Errorf("routes[%d]: %w", i, err)
+		}
+		if err := validateALBAttrs(route.ListenerAttribute); err != nil {
+			return fmt.Errorf("routes[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// validateALBIngressRule checks static listener settings before validating individual routes.
+// Backends for a static rule must appear under its layer-seven routes.
+func validateALBIngressRule(rule *networkextensionv1.IngressRule) error {
+	if rule.Port < 1 || rule.Port > nlbMaxPort {
+		return fmt.Errorf("port %d is out of range 1-%d", rule.Port, nlbMaxPort)
+	}
+	if err := validateALBListener(rule.Protocol, rule.ListenerAttribute, rule.Certificate); err != nil {
+		return err
+	}
+	if len(rule.Services) != 0 {
+		return errors.New("ALB services must be specified in layer7Routes")
+	}
+	seen := make(map[albRouteKey]bool, len(rule.Routes))
+	for i, route := range rule.Routes {
+		if err := validateALBRoute(route, seen); err != nil {
+			return fmt.Errorf("layer7Routes[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// validateALBListener restricts ALB certificates to one server certificate on HTTPS listeners.
+// Listener attributes are checked here before conversion constructs the SDK request.
+func validateALBListener(protocol string, attr *networkextensionv1.IngressListenerAttribute,
+	cert *networkextensionv1.IngressListenerCertificate) error {
+	if !common.InLayer7Protocol(protocol) {
+		return fmt.Errorf("protocol %q is unsupported by Aliyun ALB, want HTTP or HTTPS", protocol)
+	}
+	if err := validateALBAttrs(attr); err != nil {
+		return err
+	}
+	if strings.EqualFold(protocol, constant.ProtocolHTTPS) {
+		if cert == nil || cert.Mode != "UNIDIRECTIONAL" || strings.TrimSpace(cert.CertID) == "" ||
+			strings.ContainsAny(cert.CertID, ", \t\n\r") || cert.CertCaID != "" {
+			return errors.New("ALB HTTPS requires one certificate with mode UNIDIRECTIONAL and certID")
+		}
+	} else if cert != nil {
+		return errors.New("certificate is only supported on ALB HTTPS")
+	}
+	return nil
+}
+
+// validateAliyunAttrs rejects settings the Aliyun adapters cannot apply.
+func validateAliyunAttrs(attr *networkextensionv1.IngressListenerAttribute, product string) error {
+	if attr == nil {
+		return nil
+	}
+	switch {
+	case attr.SniSwitch != 0:
+		return fmt.Errorf("listenerAttribute.sniSwitch is unsupported for %s", product)
+	case attr.HealthCheck != nil:
+		return fmt.Errorf("custom health checks are unsupported by Aliyun %s", product)
+	case attr.Priority != 0:
+		return fmt.Errorf("non-zero listenerAttribute.priority is unsupported by Aliyun %s", product)
+	case attr.SessionTime != 0 || (attr.SessionType != "" && attr.SessionType != "NORMAL"):
+		return fmt.Errorf("custom listener sessions are unsupported by Aliyun %s", product)
+	case attr.KeepAliveEnable != 0:
+		return fmt.Errorf("non-zero listenerAttribute.keepAliveEnable is unsupported by Aliyun %s", product)
+	}
+	return nil
+}
+
+// validateALBAttrs disallows a scheduler policy before applying the shared attribute checks.
+func validateALBAttrs(attr *networkextensionv1.IngressListenerAttribute) error {
+	if attr != nil && attr.LbPolicy != "" {
+		return errors.New("listenerAttribute.lbPolicy is unsupported by Aliyun ALB")
+	}
+	return validateAliyunAttrs(attr, "ALB")
+}
+
+var albHost = regexp.MustCompile(`^[a-z0-9*?]+([a-z0-9*?-]*[a-z0-9*?])?(\.[a-z0-9*?]+([a-z0-9*?-]*[a-z0-9*?])?)*\.[a-z*?]+$`)
+var albPath = regexp.MustCompile(`^/[A-Za-z0-9$_.+*/?&~@:'\-]*$`)
+
+// validateALBRouteKey compares hosts case-insensitively while keeping path case significant.
+// Duplicate conditions would compete for the same rule during reconciliation.
+func validateALBRouteKey(domain, path string, seen map[albRouteKey]bool) error {
+	key := albRouteKey{Host: strings.ToLower(domain), Path: path}
+	switch {
+	case key.Host == "" && key.Path == "":
+		return errors.New("an ALB route requires a domain or path")
+	case key.Host != "" && (len(key.Host) > 256 || !albHost.MatchString(key.Host)):
+		return fmt.Errorf("invalid ALB route domain %q", domain)
+	case key.Path != "" && (len(key.Path) > 256 || !albPath.MatchString(key.Path)):
+		return fmt.Errorf("invalid ALB route path %q", path)
+	case seen[key]:
+		return fmt.Errorf("duplicate ALB route for domain %q and path %q", domain, path)
+	}
+	seen[key] = true
+	return nil
+}
+
+// validateALBRoute checks options for static ALB routes before validating backend weights.
+// TLS terminates at the listener, so these routes accept only HTTP forwarding.
+func validateALBRoute(route networkextensionv1.Layer7Route, seen map[albRouteKey]bool) error {
+	if err := validateALBRouteKey(route.Domain, route.Path, seen); err != nil {
+		return err
+	}
+	if route.Certificate != nil {
+		return errors.New("route certificates are unsupported by Aliyun ALB")
+	}
+	if route.ForwardType != "" && !strings.EqualFold(route.ForwardType, constant.ProtocolHTTP) {
+		return errors.New("Aliyun ALB only supports HTTP forwardType")
+	}
+	if err := validateALBAttrs(route.ListenerAttribute); err != nil {
+		return err
+	}
+	return validateNLBServiceWeights(route.Services)
+}
+
+// DefaultIngress emits only the defaults needed by the Aliyun L7 converters.
+func (*aliyunValidater) DefaultIngress(ingress *networkextensionv1.Ingress, add func(string, interface{})) {
+	// Static HTTPS rules carry the backend protocol in each route's forwardType.
+	for i, rule := range ingress.Spec.Rules {
+		if !strings.EqualFold(rule.Protocol, constant.ProtocolHTTPS) {
+			continue
+		}
+		for j, route := range rule.Routes {
+			if route.ForwardType == "" {
+				add(fmt.Sprintf("/spec/rules/%d/layer7Routes/%d/forwardType", i, j), constant.ProtocolHTTP)
+			}
+		}
+	}
+	// HTTPS workload mappings signal cleartext backends through the route's listener attribute.
+	for i, mapping := range ingress.Spec.PortMappings {
+		if !strings.EqualFold(mapping.Protocol, constant.ProtocolHTTPS) {
+			continue
+		}
+		for j, route := range mapping.Routes {
+			path := fmt.Sprintf("/spec/portMappings/%d/routes/%d/listenerAttribute", i, j)
+			// Patch an existing attribute field in place to preserve its other settings.
+			if route.ListenerAttribute == nil {
+				add(path, &networkextensionv1.IngressListenerAttribute{BackendInsecure: true})
+			} else if !route.ListenerAttribute.BackendInsecure {
+				add(path+"/backendInsecure", true)
+			}
+		}
+	}
 }
 
 // validateNLBIngressRule enforces L4-only rules and valid backend weights for NLB.
@@ -196,6 +411,11 @@ func validateNLBIngressPortMapping(mapping *networkextensionv1.IngressPortMappin
 	if len(mapping.Routes) != 0 {
 		return errors.New("layer7Routes are unsupported by Aliyun NLB")
 	}
+	return validateMappingPorts(mapping)
+}
+
+// validateMappingPorts checks the same frontend and backend bounds for both products.
+func validateMappingPorts(mapping *networkextensionv1.IngressPortMapping) error {
 	// Verify StartPort and index ordering before computing maximum allocated port.
 	if mapping.StartPort < 1 || mapping.StartPort > nlbMaxPort {
 		return fmt.Errorf("startPort %d is out of range 1-%d", mapping.StartPort, nlbMaxPort)
@@ -210,10 +430,14 @@ func validateNLBIngressPortMapping(mapping *networkextensionv1.IngressPortMappin
 	if segmentLength == 0 {
 		segmentLength = 1
 	}
-	// Ensure the highest mapped port does not overflow the 65535 TCP/UDP port ceiling.
+	// Ensure the highest mapped port stays within the frontend port ceiling.
 	if mapping.EndIndex > (nlbMaxPort-mapping.StartPort+1)/segmentLength {
 		return fmt.Errorf("frontend port range exceeds %d", nlbMaxPort)
 	}
+	return validateMappingBackendPorts(mapping, segmentLength)
+}
+
+func validateMappingBackendPorts(mapping *networkextensionv1.IngressPortMapping, segmentLength int) error {
 	rsStartPort := mapping.RsStartPort
 	if rsStartPort == 0 {
 		rsStartPort = mapping.StartPort
@@ -316,9 +540,9 @@ func (v *aliyunValidater) checkIngressMappingConflicts(rules []networkextensionv
 	return true, ""
 }
 
-// listenerProtocolsConflict reports whether two protocols cannot share the same NLB port.
+// listenerProtocolsConflict allows port sharing only for the TCP and UDP pair on NLB.
 func (v *aliyunValidater) listenerProtocolsConflict(first, second string) bool {
-	return !v.isTCPUDPPortReuse || strings.EqualFold(first, second)
+	return !v.isTCPUDPPortReuse || !isNLBProtocol(first) || !isNLBProtocol(second) || strings.EqualFold(first, second)
 }
 
 // getIngressPortMappingRange returns the half-open [start, end) port range claimed by mapping.

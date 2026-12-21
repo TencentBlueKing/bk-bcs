@@ -17,6 +17,7 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	v1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	k8sfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -346,9 +347,9 @@ func runNLBSequenceStep(a *aliyun, l *v1.Listener, wait, deleting bool) (string,
 	case wait:
 		return a.EnsureListener(sdkTestRegion, l)
 	case deleting:
-		return a.deleteNLBTask(sdkTestRegion, l).run()
+		return a.deleteListenerTask(sdkTestRegion, l).run()
 	default:
-		return a.ensureNLBTask(sdkTestRegion, l).run()
+		return a.ensureListenerTask(sdkTestRegion, l).run()
 	}
 }
 
@@ -405,7 +406,7 @@ func TestNLBEnsureBatchWaits(t *testing.T) {
 		require.ErrorContains(t, result.Err, want)
 		require.False(t, isPending(result.Err), name)
 	}
-	require.Equal(t, map[string]int{"ready": 1, "hard-error": 1, "becomes-ready": 2, "times-out": nlbTaskAttempts}, calls)
+	require.Equal(t, map[string]int{"ready": 1, "hard-error": 1, "becomes-ready": 2, "times-out": listenerTaskAttempts}, calls)
 }
 
 func TestNLBSegmentWaits(t *testing.T) {
@@ -450,6 +451,7 @@ func TestNLBSegmentWaits(t *testing.T) {
 	require.Equal(t, []string{"80", "81"}, created)
 }
 
+// TestNLBMemberSyncChunksOrder checks member changes are sent in bounded batches and read back.
 func TestNLBMemberSyncChunksOrder(t *testing.T) {
 	const sg = "sg-1"
 	var want []v1.ListenerBackend
@@ -484,11 +486,8 @@ func TestNLBMemberSyncChunksOrder(t *testing.T) {
 		calls++
 		expectParams(t, step.action, p, step.params)
 		expectParams(t, step.action, p, map[string]string{"ServerGroupId": sg})
-		if calls == 2 {
-			rejectParams(t, step.action, p, "Servers.201.")
-		}
-		if calls == 3 {
-			rejectParams(t, step.action, p, "Servers.2.")
+		if prefix, ok := map[int]string{2: "Servers.201.", 3: "Servers.2."}[calls]; ok {
+			rejectParams(t, step.action, p, prefix)
 		}
 		if step.reply == nil {
 			writeJSON(t, w, nlbReply{"JobId": "job-1"})
@@ -500,11 +499,13 @@ func TestNLBMemberSyncChunksOrder(t *testing.T) {
 	write := func(action, id string, batch []nlbServer) error {
 		return a.writeNLBServers(sdkTestRegion, "ns/l1", action, id, batch)
 	}
-	err := syncMemberChunks("ns/l1", sg, nlbServerAvailable, want, list, write, nlbMemberBatch)
-	require.True(t, isPending(err), "first round, err=%v", err)
-	require.Equal(t, 4, calls)
-	require.NoError(t, syncMemberChunks("ns/l1", sg, nlbServerAvailable, want, list, write, nlbMemberBatch))
-	require.Equal(t, 5, calls, "readback should not write")
+	err := syncMemberChunks("ns/l1", sg, want, list, write, nlbMemberBatch, nil)
+	if !isPending(err) || calls != 4 {
+		t.Fatalf("first round: err=%v calls=%d, want pending and four calls", err, calls)
+	}
+	if err := syncMemberChunks("ns/l1", sg, want, list, write, nlbMemberBatch, nil); err != nil || calls != 5 {
+		t.Fatalf("readback: err=%v calls=%d, want one read and no write", err, calls)
+	}
 }
 
 func TestNLBPorts(t *testing.T) {
@@ -631,6 +632,7 @@ func (f *nlbPortFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 	}
 }
 
+// TestNLBEdgeFixes checks deduplication and not-found responses.
 func TestNLBEdgeFixes(t *testing.T) {
 	t.Run("diffMembers deduplicates want", func(t *testing.T) {
 		want := []v1.ListenerBackend{
@@ -659,39 +661,133 @@ func TestNLBEdgeFixes(t *testing.T) {
 		}
 	})
 
-	t.Run("deleteNLB orphan segment with missing ingress", func(t *testing.T) {
-		var deletes []string
-		a := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-			p := parseRequest(t, r)
-			switch action := p.Get("Action"); action {
-			case "ListListeners":
-				item := listenerReply("lsn-90", "ing-uid", "TCP", "sg-90", nlbListenerRunning)
-				item["ListenerPort"] = 90
-				writeJSON(t, w, nlbReply{"Listeners": []nlbReply{item}})
-			case nlbActionDeleteListener:
-				deletes = append(deletes, p.Get("ListenerId"))
-				writeJSON(t, w, nlbReply{"JobId": "job"})
-			default:
-				t.Fatalf("unexpected action %s", action)
+}
+
+// TestNLBOrphanSegment uses recorded listener IDs when the Ingress is gone.
+func TestNLBOrphanSegment(t *testing.T) {
+	var deletes []string
+	a := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		switch action := p.Get("Action"); action {
+		case "ListListeners":
+			item := listenerReply("lsn-90", "ing-uid", "TCP", "sg-90", aliyunRunning)
+			item["ListenerPort"] = 90
+			writeJSON(t, w, nlbReply{"Listeners": []nlbReply{item}})
+		case nlbActionDeleteListener:
+			deletes = append(deletes, p.Get("ListenerId"))
+			writeJSON(t, w, nlbReply{"JobId": "job"})
+		default:
+			t.Fatalf("unexpected action %s", action)
+		}
+	})
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	a.kubeClient = k8sfake.NewFakeClientWithScheme(scheme)
+
+	l := testBaseListener(sdkTestLB, constant.ProtocolTCP, 90)
+	l.UID, l.Spec.EndPort = sdkTestUID, 91
+	l.Labels = map[string]string{v1.LabelKeyForOwnerKind: constant.KindIngress}
+	l.Status.Ingress = "missing-ing"
+	l.Status.ListenerID = "lsn-90"
+
+	if _, err := a.deleteListenerTask(sdkTestRegion, l).run(); !isPending(err) || strings.Join(deletes, ",") != "lsn-90" {
+		t.Fatalf("orphan delete with ID: deletes=%v err=%v", deletes, err)
+	}
+
+	deletes = nil
+	l.Status.ListenerID = ""
+	if err := a.DeleteSegmentListener(sdkTestRegion, l); err != nil || len(deletes) != 0 {
+		t.Fatalf("orphan delete without ID: deletes=%v err=%v", deletes, err)
+	}
+}
+
+// TestNLBSegmentTargetRetirement keeps active TCP and UDP mappings on the current NLB.
+func TestNLBSegmentTargetRetirement(t *testing.T) {
+	for _, tc := range []struct {
+		name, ids, names string
+		retire           bool
+	}{
+		{name: "regional ID in list", ids: "nlb-peer," + sdkTestRegion + ":" + sdkTestLB},
+		{name: "regional name in list", names: "peer," + sdkTestRegion + ":local-name"},
+		{name: "unqualified name in default region", names: "peer,local-name"},
+		{name: "unqualified ID in default region", ids: "nlb-peer," + sdkTestLB},
+		{name: "removed named target", names: sdkTestRegion + ":peer", retire: true},
+		{name: "ID takes precedence", ids: "nlb-peer", names: sdkTestRegion + ":local-name", retire: true},
+		{name: "same ID in another region", ids: "cn-other:" + sdkTestLB, retire: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testNLBSegmentRetirement(t, tc.ids, tc.names, tc.retire) })
+	}
+}
+
+func testNLBSegmentRetirement(t *testing.T, ids, names string, retire bool) {
+	t.Helper()
+	annotations := map[string]string{v1.AnnotationKeyForLoadbalanceNames: names}
+	if ids != "" {
+		annotations[v1.AnnotationKeyForLoadbalanceIDs] = ids
+	}
+	ing := &v1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "parent", Namespace: "default", UID: sdkTestUID,
+		Annotations: annotations}, Spec: v1.IngressSpec{PortMappings: []v1.IngressPortMapping{
+		{Protocol: constant.ProtocolTCP, StartPort: 80, EndIndex: 1, SegmentLength: 2},
+		{Protocol: constant.ProtocolUDP, StartPort: 80, EndIndex: 1, SegmentLength: 2},
+	}}}
+	var deleted []string
+	listenersGone := false
+	a := nlbRetirementClient(t, &deleted, &listenersGone)
+	scheme := runtime.NewScheme()
+	if err := v1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	a.kubeClient = k8sfake.NewFakeClientWithScheme(scheme, ing)
+	l := testBaseListener(sdkTestLB, constant.ProtocolTCP, 80)
+	l.Namespace, l.UID, l.Spec.EndPort = ing.Namespace, sdkTestUID, 81
+	l.Labels = map[string]string{v1.LabelKeyForOwnerKind: constant.KindIngress}
+	l.Status.Ingress = ing.Name
+	_, err := a.deleteListenerTask(sdkTestRegion, l).run()
+	if retire {
+		if !isPending(err) || strings.Join(deleted, ",") != "lsn-tcp,lsn-udp" {
+			t.Fatalf("removed NLB: deleted=%v err=%v, want both protocols retired", deleted, err)
+		}
+		listenersGone = true
+		_, err = a.deleteListenerTask(sdkTestRegion, l).run()
+		if !isPending(err) || strings.Join(deleted, ",") != "lsn-tcp,lsn-udp,sg-tcp,sg-udp" {
+			t.Fatalf("group cleanup after listener readback: deleted=%v err=%v", deleted, err)
+		}
+	} else if err != nil || len(deleted) != 0 {
+		t.Fatalf("active NLB: deleted=%v err=%v, want no retirement", deleted, err)
+	}
+}
+
+func nlbRetirementClient(t *testing.T, deleted *[]string, listenersGone *bool) *aliyun {
+	t.Helper()
+	return newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		switch action := p.Get("Action"); action {
+		case "GetLoadBalancerAttribute":
+			expectParams(t, action, p, map[string]string{"RegionId": sdkTestRegion, "LoadBalancerId": sdkTestLB})
+			writeJSON(t, w, nlbReply{"LoadBalancerName": "local-name", "AddressType": "Intranet", "VpcId": "vpc-test"})
+		case "ListListeners":
+			if *listenersGone {
+				writeJSON(t, w, nlbReply{})
+				return
 			}
-		})
-		scheme := runtime.NewScheme()
-		_ = v1.AddToScheme(scheme)
-		a.kubeClient = k8sfake.NewFakeClientWithScheme(scheme)
-
-		l := testBaseListener(sdkTestLB, constant.ProtocolTCP, 90)
-		l.UID, l.Spec.EndPort = sdkTestUID, 91
-		l.Labels = map[string]string{v1.LabelKeyForOwnerKind: constant.KindIngress}
-		l.Status.Ingress = "missing-ing"
-		l.Status.ListenerID = "lsn-90"
-
-		_, err := a.deleteNLBTask(sdkTestRegion, l).run()
-		require.True(t, isPending(err), "orphan delete with ID, err=%v", err)
-		require.Equal(t, []string{"lsn-90"}, deletes)
-
-		deletes = nil
-		l.Status.ListenerID = ""
-		require.NoError(t, a.DeleteSegmentListener(sdkTestRegion, l))
-		require.Empty(t, deletes)
+			tcp := listenerReply("lsn-tcp", sdkTestUID, "TCP", "sg-tcp", aliyunRunning)
+			udp := listenerReply("lsn-udp", sdkTestUID, "UDP", "sg-udp", aliyunRunning)
+			tcp["ListenerPort"], udp["ListenerPort"] = 80, 80
+			writeJSON(t, w, nlbReply{"Listeners": []nlbReply{tcp, udp}})
+		case "ListServerGroups":
+			tcp := groupReply("sg-tcp", sdkTestUID, "TCP", "Wrr", aliyunAvailable)
+			udp := groupReply("sg-udp", sdkTestUID, "UDP", "Wrr", aliyunAvailable)
+			tcp["ServerGroupName"] = serverGroupName(sdkTestUID, sdkTestLB+"|80", constant.ProtocolTCP)
+			udp["ServerGroupName"] = serverGroupName(sdkTestUID, sdkTestLB+"|80", constant.ProtocolUDP)
+			writeJSON(t, w, nlbReply{"ServerGroups": []nlbReply{tcp, udp}})
+		case nlbActionDeleteListener:
+			*deleted = append(*deleted, p.Get("ListenerId"))
+			writeJSON(t, w, nlbReply{})
+		case nlbActionDeleteServerGroup:
+			*deleted = append(*deleted, p.Get("ServerGroupId"))
+			writeJSON(t, w, nlbReply{})
+		default:
+			t.Fatalf("unexpected action %s", action)
+		}
 	})
 }

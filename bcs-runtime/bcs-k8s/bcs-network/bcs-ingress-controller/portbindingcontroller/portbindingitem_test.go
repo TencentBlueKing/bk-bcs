@@ -16,6 +16,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/option"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/portpoolcache"
@@ -28,6 +29,38 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+// TestItemKeepsOtherItemBackend verifies that reusing a port cannot change its existing Listener backend.
+func TestItemKeepsOtherItemBackend(t *testing.T) {
+	owner := testItem()
+	owner.PoolItemName = "old-item"
+	listener := listenerFor(owner, owner.PoolItemLoadBalancers[0].LoadbalancerID, true, true, "")
+	listener.Labels[netext.LabelKeyForOwnerKind] = constant.KindPortPool
+	listener.Labels[netext.LabelKeyForOwnerName] = owner.PoolName
+	listener.Labels[common.GetPortPoolListenerLabelKey(owner.PoolName, owner.PoolItemName)] = netext.LabelValueForPortPoolItemName
+	listener.Labels[netext.LabelKeyForSourceName] = "old-binding"
+	pool := &netext.PortPool{ObjectMeta: metav1.ObjectMeta{Name: owner.PoolName, Namespace: owner.PoolNamespace}}
+	ctx := context.Background()
+	cli := testClient(t, pool, listener)
+	handler := newPortBindingItemHandler(ctx, cli)
+	key := client.ObjectKey{Namespace: listener.Namespace, Name: listener.Name}
+	stored := &netext.Listener{}
+	item := testItem()
+	target := listener.Spec.TargetGroup.DeepCopy()
+	target.Backends[0].IP = "198.18.10.1"
+
+	status := handler.ensureItem(testBinding(item, nil), target, item, &netext.PortBindingStatusItem{})
+	require.Equal(t, constant.PortBindingItemStatusInitializing, status.Status)
+	require.NoError(t, cli.Get(ctx, key, stored))
+	require.Equal(t, listener.Spec.TargetGroup, stored.Spec.TargetGroup)
+	require.Equal(t, listener.Labels, stored.Labels)
+
+	status = handler.deleteItem(constant.CloudAliyun, item, status)
+	require.Equal(t, constant.PortBindingItemStatusCleaned, status.Status)
+	require.NoError(t, cli.Get(ctx, key, stored))
+	require.Equal(t, listener.Spec.TargetGroup, stored.Spec.TargetGroup)
+	require.Equal(t, listener.Labels, stored.Labels)
+}
 
 type cancelItemClient struct {
 	client.Client

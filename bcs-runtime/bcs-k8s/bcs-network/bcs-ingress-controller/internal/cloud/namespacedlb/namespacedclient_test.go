@@ -27,9 +27,24 @@ import (
 	k8sfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/eventer"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
+
+// TestAliyunCacheNamespace shares cache entries only for namespaces using the global client.
+func TestAliyunCacheNamespace(t *testing.T) {
+	lb := &NamespacedLB{
+		defaultClient: &stubLB{id: "global"},
+		exemptNamespaces: map[string]struct{}{
+			"exempt": {},
+		},
+	}
+	require.Equal(t, "region:nlb-test", cloud.LBCacheKey(constant.CloudAliyun, lb, "exempt", "region", "nlb-test"))
+	require.Equal(t, "tenant/region:nlb-test", cloud.LBCacheKey(constant.CloudAliyun, lb, "tenant", "region", "nlb-test"))
+	lb.defaultClient = nil
+	require.Equal(t, "exempt/region:nlb-test", cloud.LBCacheKey(constant.CloudAliyun, lb, "exempt", "region", "nlb-test"))
+}
 
 // stubLB is a minimal cloud.LoadBalance whose only purpose is to be
 // identity-comparable in tests; its methods are no-ops.

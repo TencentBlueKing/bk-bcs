@@ -45,9 +45,22 @@ const (
 	webhookLBNamespace = "test-ns"
 )
 
+// TestWebhookLBDiscovery covers admission target resolution and conflict checking.
 func TestWebhookLBDiscovery(t *testing.T) {
 	t.Run("conflict scan", testWebhookLBConflict)
 	t.Run("lookup errors", testWebhookLBErrors)
+	t.Run("candidate lookup without cache", testWebhookCandidateLookup)
+}
+
+func testWebhookCandidateLookup(t *testing.T) {
+	lbClient := mock.NewMockLoadBalance(gomock.NewController(t))
+	lbClient.EXPECT().IsNamespaced().Return(true).AnyTimes()
+	expectWebhookDescribe(t, lbClient, webhookLBNamespace, webhookLBID, 1)
+	ingress := webhookLBIngress("candidate", webhookLBNamespace, webhookLBID)
+	server := newWebhookLBServer(t, lbClient, false)
+	if _, err := server.mutateIngress(ingress, nil, admissionv1.Create); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func testWebhookLBConflict(t *testing.T) {
@@ -58,16 +71,12 @@ func testWebhookLBConflict(t *testing.T) {
 		peerCalls   int32
 	}{
 		{name: "same namespace cold caches", peerNS: webhookLBNamespace, sharedCalls: 1},
-		{name: "separate namespace shared cache", peerNS: "peer-ns", sharedCalls: 1, peerCalls: 0},
+		{name: "separate namespace isolated caches", peerNS: "peer-ns", sharedCalls: 1, peerCalls: 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			lbClient := mock.NewMockLoadBalance(gomock.NewController(t))
-			var resolves atomic.Int32
-			lbClient.EXPECT().IsNamespaced().DoAndReturn(func() bool {
-				resolves.Add(1)
-				return true
-			}).AnyTimes()
+			lbClient.EXPECT().IsNamespaced().Return(true).AnyTimes()
 			expectWebhookDescribe(t, lbClient, webhookLBNamespace, webhookLBID, tc.sharedCalls)
 			if tc.peerNS != webhookLBNamespace {
 				expectWebhookDescribe(t, lbClient, tc.peerNS, webhookLBID, tc.peerCalls)
@@ -77,17 +86,13 @@ func testWebhookLBConflict(t *testing.T) {
 			oldIngress := ingress.DeepCopy()
 			oldIngress.Spec.Rules[0].Port = 81
 			peer := webhookLBIngress("existing", tc.peerNS, webhookLBID)
-			server := newWebhookLBServer(t, lbClient, oldIngress, peer)
-			resolves.Store(0) // Converter construction checks whether the client is namespaced.
+			server := newWebhookLBServer(t, lbClient, true, oldIngress, peer)
 
 			_, err := server.mutateIngress(ingress, oldIngress, admissionv1.Update)
 			want := fmt.Sprintf(constant.PortConflictMsg, constant.KindIngress, peer.Namespace, peer.Name,
 				webhookLBRegion+":"+webhookLBID)
 			if err == nil || err.Error() != want {
 				t.Errorf("mutateIngress() error = %v, want %q", err, want)
-			}
-			if got, want := resolves.Load(), int32(1); got != want {
-				t.Errorf("load balancer resolutions = %d, want %d (second lookup hits shared cache)", got, want)
 			}
 		})
 	}
@@ -125,11 +130,11 @@ func testWebhookLBErrors(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			lbClient := mock.NewMockLoadBalance(gomock.NewController(t))
-			lbClient.EXPECT().IsNamespaced().Return(true).Times(2) // Construction and one resolution.
+			lbClient.EXPECT().IsNamespaced().Return(true).AnyTimes()
 			lbClient.EXPECT().DescribeLoadBalancerWithNs(webhookLBNamespace, webhookLBRegion, webhookLBID, "",
 				constant.ProtocolLayerTransport).Return(nil, tc.lookupErr).Times(1)
 			ingress := webhookLBIngress("candidate", webhookLBNamespace, webhookLBID)
-			server := newWebhookLBServer(t, lbClient)
+			server := newWebhookLBServer(t, lbClient, true)
 
 			var oldIngress *networkextensionv1.Ingress
 			if tc.op == admissionv1.Update {
@@ -160,14 +165,17 @@ func webhookLBIngress(name, namespace string, ids ...string) *networkextensionv1
 	}
 }
 
-func newWebhookLBServer(t *testing.T, lbClient cloud.LoadBalance, objects ...runtime.Object) *Server {
+func newWebhookLBServer(t *testing.T, lbClient cloud.LoadBalance, withCache bool, objects ...runtime.Object) *Server {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := networkextensionv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	cli := k8sfake.NewFakeClientWithScheme(scheme, objects...)
-	idCache, nameCache := gocache.New(time.Minute, 0), gocache.New(time.Minute, 0)
+	var idCache, nameCache *gocache.Cache
+	if withCache {
+		idCache, nameCache = gocache.New(time.Minute, 0), gocache.New(time.Minute, 0)
+	}
 	validater := aliyuncloud.NewAliyunValidater(false)
 	converter, err := generator.NewIngressConverter(
 		&generator.IngressConverterOpt{DefaultRegion: webhookLBRegion, Cloud: constant.CloudAliyun}, cli, validater, lbClient, nil,
