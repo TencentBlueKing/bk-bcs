@@ -1,3 +1,5 @@
+import $store from '@/store';
+
 export interface UpgradeScope {
   projectID: string
   clusterID: string
@@ -55,6 +57,7 @@ export interface UpgradeNodeIdentity {
   innerIP?: string
   nodeGroupID?: string
   nodeGroupName?: string
+  containerRuntime?: string
   status?: string
 }
 
@@ -88,12 +91,17 @@ export interface UpgradeTasks {
   active: UpgradeTask | null
 }
 
+export function isClusterUpgradeEnabled() {
+  return !!$store.state.featureFlags?.CLUSTER_UPGRADE;
+}
+
 export function isSupportedUpgradeCluster(cluster: UpgradeCluster | undefined, projectID: string) {
-  return !!(projectID && cluster?.clusterID && cluster.projectID === projectID
-    && cluster.provider === 'tencentCloud' && !cluster.is_shared
-    && ['INDEPENDENT_CLUSTER', 'MANAGED_CLUSTER'].includes(cluster.manageType || '')
-    && !['virtual', 'federation'].includes(cluster.clusterType || '')
-    && !(cluster.clusterCategory === 'importer' && ['kubeConfig', 'machine'].includes(cluster.importCategory || '')));
+  return isClusterUpgradeEnabled()
+    && !!(projectID && cluster?.clusterID && cluster.projectID === projectID
+      && cluster.provider === 'tencentCloud' && !cluster.is_shared
+      && ['INDEPENDENT_CLUSTER', 'MANAGED_CLUSTER'].includes(cluster.manageType || '')
+      && !['virtual', 'federation'].includes(cluster.clusterType || '')
+      && !(cluster.clusterCategory === 'importer' && ['kubeConfig', 'machine'].includes(cluster.importCategory || '')));
 }
 
 const unreachableStatuses = ['INITIALIZATION', 'DELETING', 'CREATE-FAILURE', 'DELETE-FAILURE', 'IMPORT-FAILURE'];
@@ -154,8 +162,10 @@ function normalizeNode(value: unknown): UpgradeNodeVersion | null {
   // 节点使用通用的可升级版本字段（Patch 专用字段已弃用）
   const targetVersion = text(raw.availableUpgradeVersion);
   const reason = text(raw.upgradeBlockReason);
-  const enabled = raw.canUpgrade === true && !!targetVersion && !reason && targetVersion !== currentVersion;
-  if ((!nodeID && !nodeIP) || !currentVersion || typeof raw.canUpgrade !== 'boolean'
+  // 节点升级中/初始化时 version 可能为空，不能因此丢弃整份节点版本信息
+  const enabled = !!currentVersion && raw.canUpgrade === true
+    && !!targetVersion && !reason && targetVersion !== currentVersion;
+  if ((!nodeID && !nodeIP) || typeof raw.canUpgrade !== 'boolean'
     || (raw.canUpgrade && !targetVersion && !reason)) return null;
   return { nodeID, nodeIP, currentVersion, targetVersion, enabled, reason };
 }

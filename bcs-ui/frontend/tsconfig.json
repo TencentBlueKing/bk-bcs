@@ -4,8 +4,9 @@
     "module": "esnext",
     "strict": true,
     "jsx": "preserve",
-    "moduleResolution": "node",
-    "baseUrl": "./",
+    // node10 解析策略已在 TS 5.9 弃用并将在 TS 7.0 移除；webpack 项目迁移到 bundler 策略
+    "moduleResolution": "bundler",
+    // TS 6.x 弃用 baseUrl；未设置时 paths 相对 tsconfig.json 所在目录解析，行为保持不变
     "paths": {
       "@/*": ["./src/*"]
     },
@@ -13,7 +14,7 @@
     "outDir": "./dist",
     "lib": ["esnext", "dom", "dom.iterable", "scripthost"],
     "noImplicitAny": false,
-    "allowSyntheticDefaultImports": true,
+    // allowSyntheticDefaultImports 已由 moduleResolution=bundler 默认启用，无需显式声明
     "sourceMap": true
   },
   "vueCompilerOptions": {

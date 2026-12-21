@@ -43,6 +43,8 @@ export default {
     isClusterDataReady: false,
     clusterWebAnnotations: { perms: {} },
     maintainers: [],
+    businessInfo: {},
+    businessLoaded: false,
   },
   mutations: {
     /**
@@ -67,6 +69,10 @@ export default {
     },
     updateMaintainers(state, data) {
       state.maintainers = data;
+    },
+    updateBusinessInfo(state, data) {
+      state.businessInfo = data || {};
+      state.businessLoaded = !!data?.businessID;
     },
   },
   actions: {
@@ -1042,11 +1048,12 @@ export default {
          *
          * @return {Promise} promise 对象
          */
-    async getBizMaintainers(context, params = {}, config = { cancelWhenRouteChange: false }) {
+    async getBizMaintainers(context, params = {}, config = { cancelWhenRouteChange: false, globalError: false }) {
       const data = await projectBusiness(params, config).catch(() => ({
         maintainer: [],
       }));
       context.commit('updateMaintainers', data.maintainer || []);
+      context.commit('updateBusinessInfo', data);
       return data;
     },
 

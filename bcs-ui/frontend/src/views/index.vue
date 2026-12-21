@@ -168,7 +168,8 @@ export default defineComponent({
           $store.commit('updateCurCluster', cluster || clusterList.find(item => item.status === 'RUNNING'));
         }),
       ];
-      if (curProject.value?.kind && curProject.value?.businessID && (curProject.value?.businessID !== '0')) {
+      if (curProject.value?.kind && curProject.value?.businessID && (curProject.value?.businessID !== '0')
+        && !$store.state.cluster.businessLoaded) {
         list.push($store.dispatch('cluster/getBizMaintainers'));
       }
       await Promise.all(list).catch((err) => {

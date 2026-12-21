@@ -49,6 +49,17 @@ test('getFeatureFlags is safely hoisted for cyclic API initialization', () => {
   assert.ok(returnsHoistedGetter);
 });
 
+test('feature flag request forwards projectCode and businessID', async () => {
+  const receivedParams = [];
+  const { getFeatureFlags } = createLoader(async (params) => {
+    receivedParams.push(params);
+    return { FEATURE: true };
+  });
+
+  await getFeatureFlags({ projectCode: 'project', businessID: '100148' });
+  assert.deepEqual(receivedParams, [{ projectCode: 'project', businessID: '100148' }]);
+});
+
 test('only the latest concurrent request updates feature flags', async () => {
   let resolveOldRequest;
   let resolveLatestRequest;

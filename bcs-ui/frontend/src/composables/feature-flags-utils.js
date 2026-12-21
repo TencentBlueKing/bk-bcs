@@ -1,6 +1,10 @@
 /**
+ * @typedef {{ projectCode: string, businessID?: string }} FeatureFlagsParams
+ */
+
+/**
  * @param {object} options
- * @param {(params: { projectCode: string }) => Promise<Record<string, boolean>>} options.requestFlags
+ * @param {(params: FeatureFlagsParams) => Promise<Record<string, boolean>>} options.requestFlags
  * @param {(flags: Record<string, boolean>) => void} options.updateFeatureFlags
  * @param {Record<string, boolean>} options.defaultFlags
  */
@@ -9,7 +13,7 @@ function createFeatureFlagsLoader(options) {
   let latestRequestId = 0;
 
   /**
-   * @param {{ projectCode: string }} params
+   * @param {FeatureFlagsParams} params
    * @returns {Promise<Record<string, boolean>>}
    */
   return async function getFeatureFlags(params) {

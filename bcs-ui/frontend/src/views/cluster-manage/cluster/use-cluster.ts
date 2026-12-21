@@ -60,9 +60,11 @@ export function useClusterList() {
   };
   // 开启轮询
   const { start, stop } = useInterval(getClusterList, 5000);
+  // 集群处于进行中状态时轮询刷新列表，状态变为终态后自动停止
   const runningClusterIds = computed(() => clusterList.value.filter(item => [
     'INITIALIZATION',
-    'DELETING'].includes(item.status)).map(item => item.cluster_id));
+    'DELETING',
+    'UPGRADING'].includes(item.status)).map(item => item.cluster_id));
   watch(runningClusterIds, (newValue) => {
     if (!newValue.length && !isAdding.value) {
       stop();

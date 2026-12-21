@@ -354,8 +354,7 @@ const rows = computed(() => matchedNodes.value.map(({ node, upgrade }) => {
     targetVersion: upgrade?.targetVersion && upgrade.targetVersion !== upgrade.currentVersion
       ? upgrade.targetVersion
       : '',
-    // 节点列表接口暂未提供容器运行时版本
-    runtime: '',
+    runtime: node.containerRuntime || '',
     nodeID: node.nodeID || upgrade?.nodeID || '',
     reason,
     tip,

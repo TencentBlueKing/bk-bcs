@@ -6,6 +6,7 @@ import menuUtils from './menu-utils';
 
 import { useAppData } from '@/composables/use-app';
 import $i18n from '@/i18n/i18n-setup';
+import $store from '@/store';
 
 export interface IDeprecation {
   // 标识文案，如「即将下架」
@@ -693,11 +694,25 @@ export default function useMenu() {
     }
     return true;
   };
+  // 获取项目对应的业务ID，feature_flag请求需要携带该参数
+  const getBusinessID = async (projectCode: string) => {
+    const curProject = $store.state.curProject;
+    if (curProject?.projectCode === projectCode && curProject?.businessID && curProject.businessID !== '0') {
+      return curProject.businessID;
+    }
+    // 首次加载时项目信息尚未获取，先查询项目业务信息
+    const businessInfo = await $store.dispatch('cluster/getBizMaintainers', {
+      $projectCode: projectCode,
+    });
+    return businessInfo?.businessID;
+  };
   const validateRouteEnable = async (route: Route) => {
     if (!route.params.projectCode) return true; // 处理根路由
     // 首次加载时获取feature_flag数据
     if (!flagsMap.value || !Object.keys(flagsMap.value)?.length) {
-      await getFeatureFlags({ projectCode: route.params.projectCode });
+      const { projectCode } = route.params;
+      const businessID = await getBusinessID(projectCode);
+      await getFeatureFlags(businessID ? { projectCode, businessID } : { projectCode });
       // 重新计算menusDataMap
       menusDataMap = parseTreeMenuToMap(menus.value);
     }

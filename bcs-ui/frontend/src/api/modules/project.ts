@@ -2,8 +2,13 @@ import { createRequest } from '../request';
 
 import { BCS_UI_PREFIX } from '@/common/constant';
 
+// request.js 为 JS 模块，TS 推断解构参数类型时会丢失无默认值的 domain 字段，这里补充类型断言
+const createRequestWithDomain = createRequest as (
+  options: { domain?: string; prefix?: string },
+) => ReturnType<typeof createRequest>;
+
 // 项目管理，变量变量，命名空间, Quota 管理，权限
-const request = createRequest({
+const request = createRequestWithDomain({
   domain: window.BCS_API_HOST,
   prefix: '/bcsapi/v4/bcsproject/v1/projects/$projectCode',
 });
@@ -45,7 +50,7 @@ export const fetchNamespaceInfo = request('get', '/clusters/$clusterId/namespace
 export const syncNamespaceList = request('post', '/clusters/$clusterId/namespaces/sync');
 export const withdrawNamespace = request('post', '/clusters/$clusterId/namespaces/$namespace/withdraw');
 
-const projectRequest = createRequest({
+const projectRequest = createRequestWithDomain({
   domain: window.BCS_API_HOST,
   prefix: '/bcsapi/v4/bcsproject/v1',
 });
@@ -60,13 +65,13 @@ export const projectBusiness = projectRequest('get', '/projects/$projectCode/bus
 export const fetchProjectQuotas = projectRequest('get', '/projectQuotas');
 export const fetchProjectQuotasStatistics = projectRequest('get', '/projectQuotas/projects/$projectID/quotas/statistics');
 
-const projectRequestV2 = createRequest({
+const projectRequestV2 = createRequestWithDomain({
   domain: window.BCS_API_HOST,
   prefix: '/bcsapi/v4/bcsproject/v2',
 });
 export const fetchProjectQuotasV2 = projectRequestV2('get', '/projectQuotas/projects/$projectId/quotas');
 
-const uiRequest = createRequest({
+const uiRequest = createRequestWithDomain({
   domain: window.BCS_API_HOST,
   prefix: BCS_UI_PREFIX,
 });

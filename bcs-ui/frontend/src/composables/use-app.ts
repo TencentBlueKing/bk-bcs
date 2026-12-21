@@ -155,7 +155,7 @@ export function useCluster() {
     handleGotoConsole,
   };
 }
-function getFeatureFlags(params: { projectCode: string }) {
+function getFeatureFlags(params: { projectCode: string; businessID?: string }) {
   if (!featureFlagsLoader) {
     const defaultFlags = {
       CLOUDTOKEN: false,
@@ -166,6 +166,7 @@ function getFeatureFlags(params: { projectCode: string }) {
       PLATFORMMANAGE: false, // 平台管理默认不开启
       DEPLOYMENTMANAGEPULL: false,
       ENABLEPOPUP: false, // ai小鲸划词弹窗默认不开启
+      CLUSTER_UPGRADE: false, // 集群升级默认不开启
     };
     featureFlagsLoader = featureFlagsUtils.createFeatureFlagsLoader({
       requestFlags: requestParams => featureFlagsApi(requestParams),
