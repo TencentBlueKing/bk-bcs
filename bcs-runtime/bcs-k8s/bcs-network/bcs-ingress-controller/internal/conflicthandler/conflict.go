@@ -20,6 +20,7 @@ import (
 	"github.com/pkg/errors"
 	"golang.org/x/sync/errgroup"
 	k8scorev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -34,6 +35,7 @@ import (
 const (
 	// 限制并发检查的ingress数量
 	concurrentIngressCheckLimit = 5
+	poolListenerLBField         = "poolListener.regionLB"
 )
 
 // ConflictHandler handle ingress/portPool conflict
@@ -61,6 +63,22 @@ func NewConflictHandler(conflictCheckOpen bool, isTCPUDPPortReuse bool, defaultR
 	}
 }
 
+// IndexPoolListeners registers the cache lookup used by PortPool admission.
+func (h *ConflictHandler) IndexPoolListeners(ctx context.Context, indexer client.FieldIndexer) error {
+	if !h.conflictCheckOpen {
+		return nil
+	}
+	return indexer.IndexField(ctx, &networkextensionv1.Listener{}, poolListenerLBField, poolListenerLBKeys)
+}
+
+func poolListenerLBKeys(obj runtime.Object) []string {
+	listener := obj.(*networkextensionv1.Listener)
+	if listener.Labels[networkextensionv1.LabelKeyForPortPoolListener] != networkextensionv1.LabelValueTrue {
+		return nil
+	}
+	return []string{common.BuildRegionName(listener.GetRegion(), listener.Spec.LoadbalancerID)}
+}
+
 // IsIngressConflict return true if new ingress conflict with existed ingress/portpool
 func (h *ConflictHandler) IsIngressConflict(ingress *networkextensionv1.Ingress) error {
 	if !h.conflictCheckOpen {
@@ -86,7 +104,7 @@ func (h *ConflictHandler) IsIngressConflictWithTargets(ingress *networkextension
 	return h.checkConflict(res, constant.KindIngress, ingress.GetNamespace(), ingress.GetName())
 }
 
-// IsPortPoolConflict return true if new port pool conflict with existed ingress/portpool
+// IsPortPoolConflict reports conflicts between a PortPool declaration and existing resources.
 func (h *ConflictHandler) IsPortPoolConflict(pool *networkextensionv1.PortPool) error {
 	if !h.conflictCheckOpen {
 		return nil
@@ -95,7 +113,10 @@ func (h *ConflictHandler) IsPortPoolConflict(pool *networkextensionv1.PortPool) 
 	if err != nil {
 		return err
 	}
-	return h.checkConflict(res, constant.KindPortPool, pool.GetNamespace(), pool.GetName())
+	if err := h.checkConflict(res, constant.KindPortPool, pool.GetNamespace(), pool.GetName()); err != nil {
+		return err
+	}
+	return h.checkConflictWithPoolListeners(res, pool.GetNamespace(), pool.GetName())
 }
 
 func (h *ConflictHandler) getIngressResourceMap(ingress *networkextensionv1.Ingress,
@@ -103,7 +124,7 @@ func (h *ConflictHandler) getIngressResourceMap(ingress *networkextensionv1.Ingr
 	// region:lbID => resource
 	usedResource := make(map[string]*resource)
 
-	res := newResource()
+	res := h.newResource()
 	if projector, ok := h.ingressConverter.GetValidater().(cloud.IngressPortProjector); ok {
 		ports, err := projector.ProjectIngressPorts(ingress)
 		if err != nil {
@@ -111,7 +132,7 @@ func (h *ConflictHandler) getIngressResourceMap(ingress *networkextensionv1.Ingr
 		}
 		for _, port := range ports {
 			if port.EndPort == port.StartPort+1 {
-				res.usedPort[port.StartPort] = portStruct{val: port.StartPort, Protocols: []string{port.Protocol}}
+				res.addPort(port.StartPort, port.Protocol)
 			} else {
 				res.usedPortSegment = append(res.usedPortSegment, portSegment{
 					Start: port.StartPort, End: port.EndPort, Protocols: []string{port.Protocol}})
@@ -119,18 +140,10 @@ func (h *ConflictHandler) getIngressResourceMap(ingress *networkextensionv1.Ingr
 		}
 	} else {
 		for _, rule := range ingress.Spec.Rules {
-			res.usedPort[rule.Port] = portStruct{
-				val:       rule.Port,
-				Protocols: []string{rule.Protocol},
-			}
+			res.addPort(rule.Port, rule.Protocol)
 		}
 		for _, mapping := range ingress.Spec.PortMappings {
-			segmentLen := mapping.SegmentLength
-			if segmentLen == 0 {
-				segmentLen = 1
-			}
-			istart := mapping.StartPort + mapping.StartIndex*segmentLen
-			iend := mapping.StartPort + mapping.EndIndex*segmentLen
+			istart, iend := common.GetIngressPortMappingRange(mapping)
 			res.usedPortSegment = append(res.usedPortSegment, portSegment{
 				Start:     istart,
 				End:       iend,
@@ -163,7 +176,7 @@ func (h *ConflictHandler) getPortPoolResourceMap(pool *networkextensionv1.PortPo
 
 			res, ok := usedResource[regionID]
 			if !ok {
-				res = newResource()
+				res = h.newResource()
 			}
 			res.usedPortSegment = append(res.usedPortSegment, seg)
 			usedResource[regionID] = res
@@ -280,6 +293,40 @@ func (h *ConflictHandler) checkConflictWithPortPool(requireResourceMap map[strin
 						portPool.GetNamespace(), portPool.GetName(), regionID)
 				}
 			}
+		}
+	}
+	return nil
+}
+
+func (h *ConflictHandler) checkConflictWithPoolListeners(required map[string]*resource, namespace, name string) error {
+	for regionID, requiredRes := range required {
+		listeners := &networkextensionv1.ListenerList{}
+		if err := h.k8sClient.List(context.TODO(), listeners, client.MatchingFields{poolListenerLBField: regionID}); err != nil {
+			return errors.Wrapf(err, "list PortPool Listeners for %s failed", regionID)
+		}
+		if err := h.checkPoolListenerClaims(listeners.Items, requiredRes, regionID, namespace, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkPoolListenerClaims includes claims still present while their old pool spec drains.
+func (h *ConflictHandler) checkPoolListenerClaims(listeners []networkextensionv1.Listener, required *resource,
+	regionID, namespace, name string) error {
+	for i := range listeners {
+		listener := &listeners[i]
+		owner := listener.Labels[networkextensionv1.LabelKeyForOwnerName]
+		if owner == "" || (listener.Namespace == namespace && owner == name) {
+			continue
+		}
+		segment := portSegment{Start: listener.Spec.Port, End: listener.Spec.EndPort + 1,
+			Protocols: []string{listener.Spec.Protocol}}
+		if listener.Spec.EndPort == 0 {
+			segment.End = segment.Start + 1
+		}
+		if required.IsConflict(h.IsTCPUDPPortReuse, &resource{usedPortSegment: []portSegment{segment}}) {
+			return errors.Errorf(constant.PortConflictMsg, constant.KindPortPool, listener.Namespace, owner, regionID)
 		}
 	}
 	return nil

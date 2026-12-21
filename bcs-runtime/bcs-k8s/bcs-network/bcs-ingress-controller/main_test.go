@@ -19,14 +19,21 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/golang/mock/gomock"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/aliyun"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/mock"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/namespacedlb"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloudcollector"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	listenerctrl "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/listenercontroller"
 	portbindingctrl "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/portbindingcontroller"
@@ -107,7 +114,7 @@ func TestUptimeControllerRegistration(t *testing.T) {
 			lb.EXPECT().IsNamespaced().Return(false).AnyTimes()
 			opts := &option.ControllerOption{Cloud: provider, UptimeCheckDisabled: true}
 			ctx := context.Background()
-			if err := setupListenerControllers(ctx, opts, mgr, lb, nil, nil); err != nil {
+			if err := setupListenerControllers(ctx, opts, mgr, lb, nil); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := setupPortControllers(ctx, opts, mgr, lb, nil, nil, nil); err != nil {
@@ -154,4 +161,34 @@ func (m *uptimeRegistrationManager) SetFields(target interface{}) error {
 		m.bindingBypass = true
 	}
 	return nil
+}
+
+// TestCloudCollectorRegistration verifies that Aliyun and Tencent register the same metric collector.
+func TestCloudCollectorRegistration(t *testing.T) {
+	original := metrics.Registry
+	t.Cleanup(func() { metrics.Registry = original })
+	for _, provider := range []string{constant.CloudAliyun, constant.CloudTencent} {
+		t.Run(provider, func(t *testing.T) {
+			registry := prometheus.NewRegistry()
+			metrics.Registry = registry
+			initCloudCollector(&option.ControllerOption{Cloud: provider}, nil, nil)
+			probe := cloudcollector.NewCloudCollector(nil, nil, 0)
+			var duplicate prometheus.AlreadyRegisteredError
+			require.ErrorAs(t, registry.Register(probe), &duplicate)
+			require.IsType(t, probe, duplicate.ExistingCollector)
+		})
+	}
+}
+
+// TestAliyunBackendHealthScope checks both Aliyun clients advertise namespace-scoped health.
+func TestAliyunBackendHealthScope(t *testing.T) {
+	lb, err := aliyun.NewAliyunWithSecret(map[string][]byte{
+		aliyun.EnvNameAliyunAccessKeyID: []byte("test-id"), aliyun.EnvNameAliyunAccessKeySecret: []byte("test-secret"),
+	}, nil, "cn-test")
+	require.NoError(t, err)
+	for _, client := range []cloud.LoadBalance{lb, &namespacedlb.ScopedMetadataLB{}} {
+		scope, ok := client.(cloud.BackendHealthNamespaceScope)
+		require.True(t, ok, "%T", client)
+		require.True(t, scope.BackendHealthScopedByNamespace(), "%T", client)
+	}
 }

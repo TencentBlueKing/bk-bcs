@@ -34,7 +34,7 @@ const (
 )
 
 // Sentinel errors; their texts are distinct prefixes for error classification.
-var errPending error = cloud.PendingError("ibm resource pending")
+var errPending error = &cloud.PendingError{Message: "ibm resource pending"}
 
 var (
 	errRegion          = errors.New("ibm region error")

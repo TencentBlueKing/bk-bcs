@@ -260,72 +260,12 @@ func (pbr *PortBindingReconciler) createPortBinding(portBindingType, namespace, 
 // 5. 移除portBinding Finalizers, 并从缓存中释放占用的端口
 func (pbr *PortBindingReconciler) cleanPortBinding(portBinding *networkextensionv1.PortBinding) (ctrl.Result, error) {
 	if portBinding.Status.Status == constant.PortBindingStatusCleaned {
-		// 支持绑定端口保留，如果在expired内pod重新创建，还会复用相同的portBinding数据
-		expired, err := isPortBindingExpired(portBinding)
-		if !expired && err == nil {
-			return ctrl.Result{
-				Requeue:      true,
-				RequeueAfter: pbr.opts.PortBindingCheckInterval,
-			}, nil
-		}
-		if err != nil {
-			blog.Warnf("check port binding expire time failed, err %s", err.Error())
-		}
-		if portBinding.DeletionTimestamp != nil {
-			if len(portBinding.Finalizers) != 1 || portBinding.Finalizers[0] != constant.FinalizerNameBcsIngressController {
-				blog.Infof("finalizers of port binding %s/%s is not cleaned, skip clean port binding",
-					portBinding.GetNamespace(), portBinding.GetName())
-				return ctrl.Result{
-					Requeue:      true,
-					RequeueAfter: 3 * time.Second,
-				}, nil
-			}
-			blog.V(3).Infof("removing finalizer from port binding %s/%s",
-				portBinding.GetName(), portBinding.GetNamespace())
-			portBinding.Finalizers = bcsnetcommon.RemoveString(
-				portBinding.Finalizers, constant.FinalizerNameBcsIngressController)
-			if err := pbr.k8sClient.Update(pbr.ctx, portBinding, &client.UpdateOptions{}); err != nil {
-				blog.Warnf("remove finalizer from port binding %s/%s failed, err %s",
-					portBinding.GetName(), portBinding.GetNamespace(), err.Error())
-				return ctrl.Result{
-					Requeue:      true,
-					RequeueAfter: 3 * time.Second,
-				}, nil
-			}
-			metrics.CleanPortAllocateMetric(portBinding.GetName(), portBinding.GetNamespace())
-			pbr.poolCache.Lock()
-			defer pbr.poolCache.Unlock()
-			for _, portBindingItem := range portBinding.Spec.PortBindingList {
-				poolKey := ingresscommon.GetNamespacedNameKey(portBindingItem.PoolName, portBindingItem.PoolNamespace)
-				blog.Infof("release portbinding %s %s %s %d %d from cache",
-					poolKey, portBindingItem.GetKey(), portBindingItem.Protocol,
-					portBindingItem.StartPort, portBindingItem.EndPort)
-				pbr.poolCache.ReleasePortBinding(
-					poolKey, portBindingItem.GetKey(), portBindingItem.Protocol,
-					portBindingItem.StartPort, portBindingItem.EndPort)
-			}
-
-		} else {
-			blog.V(3).Infof("delete port binding %s/%s from apiserver",
-				portBinding.GetName(), portBinding.GetNamespace())
-			if err := pbr.k8sClient.Delete(pbr.ctx, portBinding, &client.DeleteOptions{}); err != nil {
-				blog.Warnf("delete port binding %s/%s from apiserver failed, err %s",
-					portBinding.GetName(), portBinding.GetNamespace(), err.Error())
-				return ctrl.Result{
-					Requeue:      true,
-					RequeueAfter: 3 * time.Second,
-				}, nil
-			}
-		}
-
-		return ctrl.Result{}, nil
+		return pbr.removeCleanedBinding(portBinding)
 	}
 	var pbhandler iPortBindingHandler
 	switch portBinding.Status.PortBindingType {
 	case networkextensionv1.PortBindingTypeNode:
 		pbhandler = newNodePortBindingHandler(pbr.ctx, pbr.k8sClient, pbr.eventer, nil, pbr.nodeBindCache, pbr.opts.Cloud)
-	case networkextensionv1.PortBindingTypePod:
-		pbhandler = newPodPortBindingHandler(pbr.ctx, pbr.k8sClient, pbr.eventer, nil, pbr.opts.Cloud)
 	default:
 		// support low version, use pod portbinding handler as default
 		pbhandler = newPodPortBindingHandler(pbr.ctx, pbr.k8sClient, pbr.eventer, nil, pbr.opts.Cloud)
@@ -507,4 +447,66 @@ func (pbr *PortBindingReconciler) nodePortBindingPreCheck(portBindingType string
 		}, nil
 	}
 	return true, ctrl.Result{}, nil
+}
+
+func (pbr *PortBindingReconciler) removeCleanedBinding(portBinding *networkextensionv1.PortBinding) (ctrl.Result, error) {
+	// 支持绑定端口保留，如果在expired内pod重新创建，还会复用相同的portBinding数据
+	expired, err := isPortBindingExpired(portBinding)
+	if !expired && err == nil {
+		return ctrl.Result{
+			Requeue:      true,
+			RequeueAfter: pbr.opts.PortBindingCheckInterval,
+		}, nil
+	}
+	if err != nil {
+		blog.Warnf("check port binding expire time failed, err %s", err.Error())
+	}
+	if portBinding.DeletionTimestamp != nil {
+		if len(portBinding.Finalizers) != 1 || portBinding.Finalizers[0] != constant.FinalizerNameBcsIngressController {
+			blog.Infof("finalizers of port binding %s/%s is not cleaned, skip clean port binding",
+				portBinding.GetNamespace(), portBinding.GetName())
+			return ctrl.Result{
+				Requeue:      true,
+				RequeueAfter: 3 * time.Second,
+			}, nil
+		}
+		blog.V(3).Infof("removing finalizer from port binding %s/%s",
+			portBinding.GetName(), portBinding.GetNamespace())
+		portBinding.Finalizers = bcsnetcommon.RemoveString(
+			portBinding.Finalizers, constant.FinalizerNameBcsIngressController)
+		if err := pbr.k8sClient.Update(pbr.ctx, portBinding, &client.UpdateOptions{}); err != nil {
+			blog.Warnf("remove finalizer from port binding %s/%s failed, err %s",
+				portBinding.GetName(), portBinding.GetNamespace(), err.Error())
+			return ctrl.Result{
+				Requeue:      true,
+				RequeueAfter: 3 * time.Second,
+			}, nil
+		}
+		metrics.CleanPortAllocateMetric(portBinding.GetName(), portBinding.GetNamespace())
+		pbr.poolCache.Lock()
+		defer pbr.poolCache.Unlock()
+		for _, portBindingItem := range portBinding.Spec.PortBindingList {
+			poolKey := ingresscommon.GetNamespacedNameKey(portBindingItem.PoolName, portBindingItem.PoolNamespace)
+			blog.Infof("release portbinding %s %s %s %d %d from cache",
+				poolKey, portBindingItem.GetKey(), portBindingItem.Protocol,
+				portBindingItem.StartPort, portBindingItem.EndPort)
+			pbr.poolCache.ReleasePortBinding(
+				poolKey, portBindingItem.GetKey(), portBindingItem.Protocol,
+				portBindingItem.StartPort, portBindingItem.EndPort)
+		}
+
+	} else {
+		blog.V(3).Infof("delete port binding %s/%s from apiserver",
+			portBinding.GetName(), portBinding.GetNamespace())
+		if err := pbr.k8sClient.Delete(pbr.ctx, portBinding, &client.DeleteOptions{}); err != nil {
+			blog.Warnf("delete port binding %s/%s from apiserver failed, err %s",
+				portBinding.GetName(), portBinding.GetNamespace(), err.Error())
+			return ctrl.Result{
+				Requeue:      true,
+				RequeueAfter: 3 * time.Second,
+			}, nil
+		}
+	}
+
+	return ctrl.Result{}, nil
 }

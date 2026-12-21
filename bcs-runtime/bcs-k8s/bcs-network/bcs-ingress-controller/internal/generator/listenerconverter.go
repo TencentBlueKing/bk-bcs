@@ -48,6 +48,8 @@ type IngressListenerConverter struct {
 	ExemptNamespaces map[string]struct{}
 	// Cloud identifies the cloud provider for listener generation.
 	Cloud string
+	// Validater supplies provider policies for listener generation.
+	Validater cloud.Validater
 }
 
 // CheckIngressUpdateFinish return true if ingress update finished
@@ -107,29 +109,12 @@ func (c *IngressListenerConverter) CheckIngressUpdateFinish(ingress *networkexte
 func (c *IngressListenerConverter) GenerateListeners(ingress *networkextensionv1.Ingress,
 	lbObjs []*cloud.LoadBalanceObject) ([]networkextensionv1.Listener, []networkextensionv1.Listener, error) {
 
-	projectIBM := c.Cloud == constant.CloudIBM
-	var generatedListeners []networkextensionv1.Listener
-	var generatedSegListeners []networkextensionv1.Listener
-	for i, rule := range ingress.Spec.Rules {
-		ruleConverter := NewRuleConverter(c.Cli, lbObjs, ingress, ingress.GetName(), ingress.GetNamespace(), &rule,
-			c.Eventer)
-		ruleConverter.SetNamespaced(c.IsNamespaced)
-		ruleConverter.SetExemptNamespaces(c.ExemptNamespaces)
-		ruleConverter.SetTCPUDPPortReuse(c.IsTCPUDPPortReuse)
-		ruleConverter.SetCloud(c.Cloud)
-		if projectIBM {
-			ruleConverter.tcpSNIRoutes = routeprotocol.TCPSNI(rule.Protocol, rule.ListenerAttribute)
-		}
-		listeners, inErr := ruleConverter.DoConvert()
-		if inErr != nil {
-			blog.Errorf("convert rule[%d] failed, err %s", i, inErr.Error())
-			return nil, nil, fmt.Errorf("convert rule %d failed, err %s", i, inErr.Error())
-		}
-		if projectIBM {
-			routeprotocol.ProjectListeners(listeners, rule.Routes)
-		}
-		generatedListeners = append(generatedListeners, listeners...)
+	generatedListeners, err := c.generateRuleListeners(ingress, lbObjs)
+	if err != nil {
+		return nil, nil, err
 	}
+	projectIBM := c.Cloud == constant.CloudIBM
+	var generatedSegListeners []networkextensionv1.Listener
 	for i, mapping := range ingress.Spec.PortMappings {
 		if projectIBM {
 			mapping = routeprotocol.FlattenMapping(mapping)
@@ -159,6 +144,40 @@ func (c *IngressListenerConverter) GenerateListeners(ingress *networkextensionv1
 	sort.Sort(networkextensionv1.ListenerSlice(generatedSegListeners))
 
 	return generatedListeners, generatedSegListeners, nil
+}
+
+func (c *IngressListenerConverter) generateRuleListeners(ingress *networkextensionv1.Ingress,
+	lbObjs []*cloud.LoadBalanceObject) ([]networkextensionv1.Listener, error) {
+	projectIBM := c.Cloud == constant.CloudIBM
+	var generatedListeners []networkextensionv1.Listener
+	for i, rule := range ingress.Spec.Rules {
+		ruleConverter := NewRuleConverter(c.Cli, lbObjs, ingress, ingress.GetName(), ingress.GetNamespace(), &rule,
+			c.Eventer)
+		ruleConverter.SetNamespaced(c.IsNamespaced)
+		ruleConverter.SetExemptNamespaces(c.ExemptNamespaces)
+		ruleConverter.SetTCPUDPPortReuse(c.IsTCPUDPPortReuse)
+		ruleConverter.SetCloud(c.Cloud)
+		if policy, ok := c.Validater.(interface {
+			UseProtocolListenerName(protocol string) bool
+			RequiresHostPort() bool
+		}); ok {
+			ruleConverter.protocolListenerName = policy.UseProtocolListenerName(rule.Protocol)
+			ruleConverter.requiresHostPort = policy.RequiresHostPort()
+		}
+		if projectIBM {
+			ruleConverter.tcpSNIRoutes = routeprotocol.TCPSNI(rule.Protocol, rule.ListenerAttribute)
+		}
+		listeners, inErr := ruleConverter.DoConvert()
+		if inErr != nil {
+			blog.Errorf("convert rule[%d] failed, err %s", i, inErr.Error())
+			return nil, fmt.Errorf("convert rule %d failed, err %s", i, inErr.Error())
+		}
+		if projectIBM {
+			routeprotocol.ProjectListeners(listeners, rule.Routes)
+		}
+		generatedListeners = append(generatedListeners, listeners...)
+	}
+	return generatedListeners, nil
 }
 
 // GetExistedListeners get related listeners of ingress, return listeners and segment listeners

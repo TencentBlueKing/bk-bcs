@@ -13,6 +13,8 @@
 package conflicthandler
 
 import (
+	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -21,9 +23,11 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/aliyun"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/ibm"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/mock"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
@@ -237,6 +241,41 @@ func TestIsConflict(t *testing.T) {
 	}
 }
 
+// TestAliyunSharedPortConflicts checks that all shared-port declarations are considered.
+func TestAliyunSharedPortConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		protocols []string
+		probe     string
+		conflict  bool
+	}{
+		{[]string{"TCP", "UDP"}, "TCP", true},
+		{[]string{"UDP", "TCP"}, "UDP", true},
+		{[]string{"TCP_SSL"}, "UDP", false},
+		{[]string{"HTTPS"}, "QUIC", false},
+		{[]string{"HTTP"}, "QUIC", true},
+		{[]string{"QUIC"}, "HTTP", true},
+		{[]string{"HTTP"}, "HTTPS", true},
+	} {
+		t.Run(tc.protocols[0]+"/"+tc.probe, func(t *testing.T) {
+			lb := mock.NewMockLoadBalance(gomock.NewController(t))
+			lb.EXPECT().IsNamespaced().Return(false)
+			converter, err := generator.NewIngressConverter(&generator.IngressConverterOpt{Cloud: constant.CloudAliyun},
+				nil, aliyun.NewAliyunValidater(true), lb, nil, nil, nil, nil)
+			require.NoError(t, err)
+			h := NewConflictHandler(true, true, "test-region", nil, converter, nil)
+			targets := []*cloud.LoadBalanceObject{{LbID: "lb-example", Region: "test-region"}}
+			ingress := &networkextensionv1.Ingress{}
+			for _, protocol := range tc.protocols {
+				ingress.Spec.Rules = append(ingress.Spec.Rules, networkextensionv1.IngressRule{Port: 443, Protocol: protocol})
+			}
+			occupied, err := h.getIngressResourceMap(ingress, targets)
+			require.NoError(t, err)
+			want := &resource{usedPort: map[int]portStruct{443: {val: 443, Protocols: []string{tc.probe}}}}
+			require.Equal(t, tc.conflict, occupied["test-region:lb-example"].IsConflict(true, want))
+		})
+	}
+}
+
 func TestIBMIngressResourceConflicts(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
@@ -334,4 +373,126 @@ func TestIBMIngressResourceConflicts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPortPoolListenerConflict checks live Listener claims during PortPool admission.
+func TestPortPoolListenerConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name, ownerProtocol, candidateLB, protocol string
+		listener, reuse, conflict                  bool
+		start, listenerEnd                         int
+	}{
+		{"removed item", "", "nlb-example", "TCP", true, true, true, 38080, 38082},
+		{"changed item protocol", "UDP", "nlb-example", "TCP", true, true, true, 38080, 38082},
+		{"detached LB", "TCP", "nlb-example", "TCP", true, true, true, 38080, 38082},
+		{"released LB with stale status", "TCP", "nlb-example", "TCP", false, true, false, 38080, 38082},
+		{"different region", "", "other-region:nlb-example", "TCP", true, true, false, 38080, 38082},
+		{"UDP reuse", "", "nlb-example", "UDP", true, true, false, 38080, 38082},
+		{"UDP without reuse", "", "nlb-example", "UDP", true, false, true, 38080, 38082},
+		{"inclusive end port", "", "nlb-example", "TCP", true, true, true, 38082, 38082},
+		{"adjacent range", "", "nlb-example", "TCP", true, true, false, 38083, 38082},
+		{"single port", "", "nlb-example", "TCP", true, true, true, 38080, 0},
+		{"adjacent single port", "", "nlb-example", "TCP", true, true, false, 38081, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			require.NoError(t, networkextensionv1.AddToScheme(scheme))
+			owner := &networkextensionv1.PortPool{ObjectMeta: metav1.ObjectMeta{Name: "owner", Namespace: "default"}}
+			candidate := owner.DeepCopy()
+			candidate.Name = "candidate"
+			candidate.Spec.PoolItems = []*networkextensionv1.PortPoolItem{{ItemName: "item",
+				LoadBalancerIDs: []string{tc.candidateLB}, Protocol: tc.protocol,
+				StartPort: uint32(tc.start), EndPort: uint32(tc.start + 1)}}
+
+			objects := []runtime.Object{owner}
+			if tc.ownerProtocol != "" {
+				lbIDs := []string{"nlb-kept"}
+				if tc.ownerProtocol == "UDP" {
+					lbIDs = []string{"nlb-example"}
+				}
+				owner.Spec.PoolItems = []*networkextensionv1.PortPoolItem{{ItemName: "item",
+					LoadBalancerIDs: lbIDs, Protocol: tc.ownerProtocol, StartPort: 38080, EndPort: 38083}}
+				owner.Status.PoolItemStatuses = []*networkextensionv1.PortPoolItemStatus{{ItemName: "item",
+					LoadBalancerIDs: []string{"nlb-example", "nlb-kept"},
+					Protocol:        []string{tc.ownerProtocol}, StartPort: 38080, EndPort: 38083}}
+			}
+
+			listener := &networkextensionv1.Listener{
+				ObjectMeta: metav1.ObjectMeta{Name: "nlb-example-tcp-38080", Namespace: owner.Namespace,
+					Labels: map[string]string{
+						networkextensionv1.LabelKeyForPortPoolListener:  networkextensionv1.LabelValueTrue,
+						networkextensionv1.LabelKeyForLoadbalanceRegion: "test-region",
+						networkextensionv1.LabelKeyForOwnerKind:         constant.KindPortPool,
+						networkextensionv1.LabelKeyForOwnerName:         owner.Name,
+					}},
+				Spec: networkextensionv1.ListenerSpec{LoadbalancerID: "nlb-example",
+					Protocol: "TCP", Port: 38080, EndPort: tc.listenerEnd},
+				Status: networkextensionv1.ListenerStatus{PortPool: owner.Name},
+			}
+			if tc.listener {
+				objects = append(objects, listener)
+			}
+			if tc.ownerProtocol == "TCP" {
+				kept := listener.DeepCopy()
+				kept.Name = "nlb-kept-tcp-38080"
+				kept.Spec.LoadbalancerID = "nlb-kept"
+				objects = append(objects, kept)
+			}
+			cli := indexedPoolListenerClient{fake.NewFakeClientWithScheme(scheme, objects...)}
+			lb := mock.NewMockLoadBalance(gomock.NewController(t))
+			lb.EXPECT().IsNamespaced().Return(false)
+			converter, err := generator.NewIngressConverter(&generator.IngressConverterOpt{Cloud: constant.CloudAliyun},
+				nil, aliyun.NewAliyunValidater(tc.reuse), lb, nil, nil, nil, nil)
+			require.NoError(t, err)
+			h := NewConflictHandler(true, tc.reuse, "test-region", cli, converter, nil)
+			errMsg := fmt.Sprintf(constant.PortConflictMsg, constant.KindPortPool,
+				owner.Namespace, owner.Name, "test-region:nlb-example")
+			err = h.IsPortPoolConflict(candidate)
+			if tc.conflict {
+				require.EqualError(t, err, errMsg)
+			} else {
+				require.NoError(t, err)
+			}
+			if tc.name == "removed item" {
+				candidate.Name = owner.Name
+				require.NoError(t, h.IsPortPoolConflict(candidate))
+				candidate.Namespace = "different-ns"
+				require.EqualError(t, h.IsPortPoolConflict(candidate), errMsg)
+				delete(listener.Labels, networkextensionv1.LabelKeyForOwnerName)
+				require.NoError(t, cli.Update(context.Background(), listener))
+				require.NoError(t, h.IsPortPoolConflict(candidate))
+			}
+		})
+	}
+}
+
+// indexedPoolListenerClient checks the field selector and emulates the cache index for fake clients.
+type indexedPoolListenerClient struct{ client.Client }
+
+// List applies the Listener field selector, which controller-runtime v0.6 fake ignores.
+func (c indexedPoolListenerClient) List(ctx context.Context, list runtime.Object, opts ...client.ListOption) error {
+	listeners, ok := list.(*networkextensionv1.ListenerList)
+	if !ok {
+		return c.Client.List(ctx, list, opts...)
+	}
+	var options client.ListOptions
+	options.ApplyOptions(opts)
+	if options.FieldSelector == nil {
+		return fmt.Errorf("missing pool Listener field selector")
+	}
+	key, exact := options.FieldSelector.RequiresExactMatch(poolListenerLBField)
+	if !exact {
+		return fmt.Errorf("missing exact region/LB match")
+	}
+	if err := c.Client.List(ctx, listeners, opts...); err != nil {
+		return err
+	}
+	filtered := listeners.Items[:0]
+	for _, l := range listeners.Items {
+		if keys := poolListenerLBKeys(&l); len(keys) != 0 && keys[0] == key {
+			filtered = append(filtered, l)
+		}
+	}
+	listeners.Items = filtered
+	return nil
 }

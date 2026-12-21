@@ -25,7 +25,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
-	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/ibm"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/utils"
 	pkgcommon "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/pkg/common"
@@ -38,19 +37,8 @@ func (s *Server) mutateIngress(ingress, oldIngress *networkextensionv1.Ingress, 
 		_, err := s.ingressConverter.GetIngressCleanupTargets(ingress)
 		return nil, err
 	}
-
-	// Ingress name is used as Listener label key; k8s label keys are limited to 63 chars.
-	// Reject CREATE of overlong names to fail fast. UPDATE of already-existing overlong
-	// Ingress is allowed so ops can still patch/delete; reconcile uses hashed label keys.
-	if operation == v1.Create {
-		if ok, msg := checkIngressNameLength(ingress); !ok {
-			return nil, errors.New(msg)
-		}
-	}
-	if _, isIBM := s.ingressValidater.(*ibm.Validater); !isIBM && operation == v1.Update {
-		if ok, msg := checkSNINotDisabledOnUpdate(oldIngress, ingress); !ok {
-			return nil, errors.New(msg)
-		}
+	if err := s.checkIngressMutation(ingress, oldIngress, operation); err != nil {
+		return nil, err
 	}
 	if ok, msg := s.ingressValidater.IsIngressValid(ingress); !ok {
 		return nil, errors.New(msg)
@@ -71,6 +59,23 @@ func (s *Server) isIBMIngressFinalizerCleanup(ingress, oldIngress *networkextens
 		equality.Semantic.DeepEqual(oldIngress.Spec, ingress.Spec) &&
 		equality.Semantic.DeepEqual(oldIngress.Status, ingress.Status) &&
 		s.ingressConverter.GetCloud() == constant.CloudIBM
+}
+
+// checkIngressMutation runs name and provider-specific SNI checks before admission.
+func (s *Server) checkIngressMutation(ingress, oldIngress *networkextensionv1.Ingress, operation v1.Operation) error {
+	// Existing overlong names can still be updated so operators can patch and delete them.
+	if operation == v1.Create {
+		if ok, msg := checkIngressNameLength(ingress); !ok {
+			return errors.New(msg)
+		}
+	}
+	policy, ok := s.ingressValidater.(interface{ DisallowSNIDisable() bool })
+	if operation == v1.Update && ok && policy.DisallowSNIDisable() {
+		if ok, msg := checkSNINotDisabledOnUpdate(oldIngress, ingress); !ok {
+			return errors.New(msg)
+		}
+	}
+	return nil
 }
 
 func (s *Server) checkIngressTargets(ingress, oldIngress *networkextensionv1.Ingress, operation v1.Operation) error {

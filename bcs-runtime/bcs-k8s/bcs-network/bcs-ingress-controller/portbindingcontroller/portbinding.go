@@ -62,23 +62,13 @@ func newPortBindingHandler(
 	}
 }
 
-// the returned bool value indicates whether you need to retry
+// ensurePortBinding reconciles the binding and reports whether it needs another pass.
 func (pbh *portBindingHandler) ensurePortBinding(portBinding *networkextensionv1.PortBinding) (bool, error) {
 	var newBindingStatusList []*networkextensionv1.PortBindingStatusItem
 	for _, item := range portBinding.Spec.PortBindingList {
-		var curStatus *networkextensionv1.PortBindingStatusItem
-		// 找到和spec中item对应的status
-		for _, tmpStatus := range portBinding.Status.PortBindingStatusList {
-			if tmpStatus.PoolName == item.PoolName &&
-				tmpStatus.PoolNamespace == item.PoolNamespace &&
-				tmpStatus.PoolItemName == item.PoolItemName &&
-				tmpStatus.StartPort == item.StartPort &&
-				tmpStatus.EndPort == item.EndPort {
-				curStatus = tmpStatus
-			}
-		}
+		curStatus := priorItemStatus(item, portBinding.Status.PortBindingStatusList)
 		targetGroup := pbh.generateTargetGroup(portBinding, item)
-		itemStatus := pbh.itemHandler.ensureItem(portBinding, targetGroup, item, curStatus)
+		itemStatus := pbh.itemHandler.ensureItem(portBinding, targetGroup, item, curStatus, pbh.cloud == constant.CloudAliyun)
 		newBindingStatusList = append(newBindingStatusList, itemStatus)
 	}
 	portBinding.Status.PortBindingStatusList = newBindingStatusList
@@ -118,6 +108,22 @@ func (pbh *portBindingHandler) ensurePortBinding(portBinding *networkextensionv1
 	}
 
 	return retry, nil
+}
+
+// priorItemStatus finds the last status for the same pool item and allocated port range.
+func priorItemStatus(item *networkextensionv1.PortBindingItem,
+	statuses []*networkextensionv1.PortBindingStatusItem) *networkextensionv1.PortBindingStatusItem {
+	var current *networkextensionv1.PortBindingStatusItem
+	for _, status := range statuses {
+		if status.PoolName == item.PoolName &&
+			status.PoolNamespace == item.PoolNamespace &&
+			status.PoolItemName == item.PoolItemName &&
+			status.StartPort == item.StartPort &&
+			status.EndPort == item.EndPort {
+			current = status
+		}
+	}
+	return current
 }
 
 func (pbh *portBindingHandler) patchPodBindingAnnotation(

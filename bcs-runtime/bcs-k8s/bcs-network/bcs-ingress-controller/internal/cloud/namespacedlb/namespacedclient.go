@@ -114,8 +114,20 @@ func (nc *NamespacedLB) isExempt(ns string) bool {
 	return ok
 }
 
+// ScopedMetadataLB provides credential-scoped metadata and UID-based cleanup.
+type ScopedMetadataLB struct {
+	*NamespacedLB
+	cloud.UptimeProbeTargets
+}
+
+// HandlesListenerDeletion reports that listener deletion handles missing load balancers.
+func (*ScopedMetadataLB) HandlesListenerDeletion() bool { return true }
+
+// BackendHealthScopedByNamespace reports that each namespace contributes its own listener health.
+func (*ScopedMetadataLB) BackendHealthScopedByNamespace() bool { return true }
+
 // LBCacheNamespace returns the namespace identity of the client serving the request.
-func (nc *NamespacedLB) LBCacheNamespace(ns string) string {
+func (nc *ScopedMetadataLB) LBCacheNamespace(ns string) string {
 	if nc.isExempt(ns) {
 		return ""
 	}
@@ -235,6 +247,19 @@ func (nc *NamespacedLB) getNsClient(ns string) (cloud.LoadBalance, error) {
 	nc.nsClientSet[ns] = newClient
 	nc.ncClientResourceVersionMap[ns] = resourceVersion
 	return newClient, nil
+}
+
+// DescribeCertificateExpiry uses the same scoped cloud identity as the namespace's load balancer.
+func (nc *ScopedMetadataLB) DescribeCertificateExpiry(ns string, ids []string) (map[string]int64, error) {
+	lb, err := nc.getNsClient(ns)
+	if err != nil {
+		return nil, err
+	}
+	reader, ok := lb.(cloud.CertificateExpiryReader)
+	if !ok {
+		return nil, fmt.Errorf("namespace %s does not support cloud certificate expiry checks", ns)
+	}
+	return reader.DescribeCertificateExpiry(ns, ids)
 }
 
 // DescribeLoadBalancerWithNs describe loadbalances with ns

@@ -8,6 +8,8 @@
 package aliyun
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -22,6 +24,7 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 	albsdk "github.com/alibabacloud-go/alb-20200616/v2/client"
+	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
 	"github.com/alibabacloud-go/darabonba-openapi/v2/models"
 	nlbsdk "github.com/alibabacloud-go/nlb-20220430/v4/client"
 	"github.com/alibabacloud-go/tea/dara"
@@ -51,21 +54,26 @@ var errWaitTimeout = errors.New("timed out")
 
 // aliyun implements cloud.LoadBalance for both Aliyun load balancer products.
 type aliyun struct {
+	ProbeTargets
 	// kubeClient fetches parent Ingress resources for segment listener lifecycle tracking.
 	kubeClient      client.Client
 	defaultRegion   string
 	accessKeyID     string
 	accessKeySecret string
 	// testEndpoint and testHTTPClient are populated only in unit tests.
-	testEndpoint   string
-	testHTTPClient dara.HttpClient
-	throttler      throttle.RateLimiter
-	pollInterval   time.Duration
+	testEndpoint                 string
+	testHTTPClient               dara.HttpClient
+	throttler                    throttle.RateLimiter
+	requestBuckets               map[string]throttle.RateLimiter
+	rateLimitQPS, rateLimitBurst int64
+	pollInterval                 time.Duration
 
 	// mu protects lazy initialization of regional SDK clients under the same identity.
 	mu         sync.Mutex
 	nlbClients map[string]*nlbsdk.Client
 	albClients map[string]*albsdk.Client
+	vpcClients map[string]*openapi.Client
+	casClients map[string]*openapi.Client
 
 	albVPCCIDRCache *gocache.Cache
 }
@@ -84,15 +92,48 @@ func parsePositiveEnvInt64(name string, fallback int64) int64 {
 	return parsed
 }
 
-// acceptRequest acquires a token from the per-provider rate limiter and logs slow waits.
-func (a *aliyun) acceptRequest(action string) {
-	if a.throttler == nil {
-		return
-	}
+// acceptRequest acquires a token from the provider's bucket for the product and action.
+func (a *aliyun) acceptRequest(product, action string, write bool) {
 	start := time.Now()
-	a.throttler.Accept()
+	key := product + "." + action
+	a.requestBucket(key, product, action, write).Accept()
 	if waited := time.Since(start); waited > maxThrottleLatency {
-		blog.Warnf("aliyun api %s throttled for %s", action, waited)
+		blog.Warnf("aliyun api %s throttled for %s", key, waited)
+	}
+}
+
+func (a *aliyun) requestBucket(key, product, action string, write bool) throttle.RateLimiter {
+	if a.throttler != nil {
+		return a.throttler
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if bucket := a.requestBuckets[key]; bucket != nil {
+		return bucket
+	}
+	count, seconds := aliyunActionQuota(product, action, write)
+	// Round QPS down to respect the window quota (200/60 yields 3 QPS) and use the remaining allowance for burst.
+	qps := min(a.rateLimitQPS, count/seconds)
+	burst := min(a.rateLimitBurst, max(1, count-qps*seconds+1))
+	bucket := throttle.NewTokenBucket(qps, burst)
+	a.requestBuckets[key] = bucket
+	return bucket
+}
+
+func aliyunActionQuota(product, action string, write bool) (count, seconds int64) {
+	switch {
+	case write:
+		return 200, 60
+	case product == "ALB" && action == "ListServerGroupServers":
+		return 150, 3
+	case product == "ALB":
+		return 100, 3
+	case product == "VPC":
+		return 360, 60
+	case product == "CAS" || action == "GetListenerHealthStatus":
+		return 10, 1
+	default:
+		return 20, 1
 	}
 }
 
@@ -134,9 +175,13 @@ func newAliyun(accessKeyID, accessKeySecret string, kubeClient client.Client, de
 		defaultRegion:   defaultRegion,
 		accessKeyID:     accessKeyID,
 		accessKeySecret: accessKeySecret,
-		throttler:       throttle.NewTokenBucket(qps, bucketSize),
+		requestBuckets:  make(map[string]throttle.RateLimiter),
+		rateLimitQPS:    qps,
+		rateLimitBurst:  bucketSize,
 		nlbClients:      make(map[string]*nlbsdk.Client),
 		albClients:      make(map[string]*albsdk.Client),
+		vpcClients:      make(map[string]*openapi.Client),
+		casClients:      make(map[string]*openapi.Client),
 		pollInterval:    listenerTaskWaitInterval,
 		albVPCCIDRCache: gocache.New(albVPCCIDRCacheTTL, albVPCCIDRCacheTTL),
 	}, nil
@@ -171,7 +216,7 @@ func (a *aliyun) findALBByName(region, name string) (string, error) {
 		func(c *albsdk.Client, token string) (*albsdk.ListLoadBalancersResponse, error) {
 			return c.ListLoadBalancers(&albsdk.ListLoadBalancersRequest{
 				LoadBalancerNames: []*string{dara.String(name)}, MaxResults: dara.Int32(nlbPageSize),
-				NextToken: optionalPageToken(token),
+				NextToken: optionalString(token),
 			})
 		})
 }
@@ -183,7 +228,7 @@ func (a *aliyun) findNLBByName(region, name string) (string, error) {
 			return c.ListLoadBalancers(&nlbsdk.ListLoadBalancersRequest{
 				RegionId: dara.String(region), LoadBalancerNames: []*string{dara.String(name)},
 				LoadBalancerType: dara.String("network"), MaxResults: dara.Int32(nlbPageSize),
-				NextToken: optionalPageToken(token),
+				NextToken: optionalString(token),
 			})
 		})
 }
@@ -203,11 +248,11 @@ func findRegionalLB[Client, Item any, LB interface {
 	err := pageSDK(a, region, product, "ListLoadBalancers", open, list, func(response Response) string {
 		body := response.GetBody()
 		for _, item := range body.GetLoadBalancers() {
-			if item != nil && value(item.GetLoadBalancerName()) == name {
-				matches = append(matches, value(item.GetLoadBalancerId()))
+			if item != nil && dara.StringValue(item.GetLoadBalancerName()) == name {
+				matches = append(matches, dara.StringValue(item.GetLoadBalancerId()))
 			}
 		}
-		return value(body.GetNextToken())
+		return dara.StringValue(body.GetNextToken())
 	})
 	if err != nil {
 		return "", fmt.Errorf("list %ss in %s named %q: %w", product, region, name, err)
@@ -222,12 +267,12 @@ func findRegionalLB[Client, Item any, LB interface {
 	}
 }
 
-// optionalPageToken omits the continuation token from the initial request.
-func optionalPageToken(token string) *string {
-	if token == "" {
+// optionalString leaves an empty SDK parameter unset.
+func optionalString(input string) *string {
+	if input == "" {
 		return nil
 	}
-	return dara.String(token)
+	return dara.String(input)
 }
 
 // DescribeLoadBalancerWithNs describes a load balancer for the NamespacedLB interface.
@@ -238,6 +283,93 @@ func (a *aliyun) DescribeLoadBalancerWithNs(_ string, region, lbID, name, protoc
 
 // IsNamespaced reports whether this provider instance is wrapped per Namespace.
 func (a *aliyun) IsNamespaced() bool { return false }
+
+// DescribeCertificateExpiry obtains end times from CAS metadata without requesting certificate contents.
+func (a *aliyun) DescribeCertificateExpiry(_ string, ids []string) (map[string]int64, error) {
+	bySite := make(map[string]map[string]bool)
+	for _, id := range ids {
+		region := "cn-hangzhou"
+		// Unsuffixed numeric CAS certificate IDs use the Hangzhou site unless the controller defaults to Singapore.
+		if strings.HasSuffix(id, "-ap-southeast-1") ||
+			a.defaultRegion == "ap-southeast-1" && strings.Trim(id, "0123456789") == "" {
+			region = "ap-southeast-1"
+		}
+		if bySite[region] == nil {
+			bySite[region] = make(map[string]bool)
+		}
+		bySite[region][id] = true
+	}
+	expiry := make(map[string]int64, len(ids))
+	var errs []error
+	for region, wanted := range bySite {
+		if err := a.listCertExpiry(region, wanted, expiry); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return expiry, errors.Join(errs...)
+}
+
+type casCertificatePage struct {
+	CertificateList []struct {
+		CertIdentifier string
+		CertificateId  json.Number
+		NotAfter       int64
+	}
+	ShowSize, TotalCount int
+}
+
+func (a *aliyun) listCertExpiry(region string, wanted map[string]bool, expiry map[string]int64) error {
+	c, err := a.casClient(region)
+	if err != nil {
+		return err
+	}
+	for page := 1; len(wanted) != 0; page++ {
+		got, err := a.readCertExpiryPage(c, page)
+		if err != nil {
+			return err
+		}
+		got.applyExpirations(wanted, expiry)
+		if len(got.CertificateList) == 0 || (got.TotalCount > 0 && page*got.ShowSize >= got.TotalCount) {
+			break
+		}
+	}
+	return nil
+}
+
+func (p casCertificatePage) applyExpirations(wanted map[string]bool, expiry map[string]int64) {
+	for _, cert := range p.CertificateList {
+		if cert.NotAfter <= 0 {
+			continue
+		}
+		for _, id := range []string{cert.CertIdentifier, cert.CertificateId.String()} {
+			if wanted[id] {
+				expiry[id] = cert.NotAfter / 1000
+				delete(wanted, id)
+			}
+		}
+	}
+}
+
+func casSiteEndpoint(region string) string {
+	if region == "ap-southeast-1" {
+		return "cas.ap-southeast-1.aliyuncs.com"
+	}
+	return "cas.aliyuncs.com"
+}
+
+func (a *aliyun) readCertExpiryPage(c *openapi.Client, page int) (casCertificatePage, error) {
+	body, err := a.readOpenAPIRPC(c, "CAS", "ListCertificates", "2020-04-07", map[string]*string{
+		"CurrentPage": dara.String(strconv.Itoa(page)), "ShowSize": dara.String("50"),
+	})
+	var got casCertificatePage
+	if err != nil {
+		return got, fmt.Errorf("list CAS certificate metadata: %w", err)
+	}
+	if err := dara.Convert(body, &got); err != nil {
+		return got, fmt.Errorf("decode CAS certificate metadata: %w", err)
+	}
+	return got, nil
+}
 
 // sdkConfig builds the OpenAPI client configuration for a specific Aliyun region.
 func (a *aliyun) sdkConfig(region string) *models.Config {
@@ -266,6 +398,37 @@ func (a *aliyun) albClient(region string) (*albsdk.Client, error) {
 	return cachedSDKClient(a, region, "ALB", a.albClients, albsdk.NewClient)
 }
 
+func (a *aliyun) vpcClient(region string) (*openapi.Client, error) {
+	return cachedSDKClient(a, region, "VPC", a.vpcClients, func(config *models.Config) (*openapi.Client, error) {
+		if a.testEndpoint == "" {
+			config.Endpoint = dara.String("vpc." + region + ".aliyuncs.com")
+		}
+		return openapi.NewClient(config)
+	})
+}
+
+func (a *aliyun) casClient(region string) (*openapi.Client, error) {
+	return cachedSDKClient(a, region, "CAS", a.casClients, func(config *models.Config) (*openapi.Client, error) {
+		if a.testEndpoint == "" {
+			config.Endpoint = dara.String(casSiteEndpoint(region))
+		}
+		return openapi.NewClient(config)
+	})
+}
+
+func (a *aliyun) readOpenAPIRPC(c *openapi.Client, product, action, version string, query map[string]*string) (interface{}, error) {
+	params := &models.Params{
+		Action: dara.String(action), Version: dara.String(version), Method: dara.String("POST"),
+		Pathname: dara.String("/"), Protocol: dara.String("HTTPS"), Style: dara.String("RPC"),
+		AuthType: dara.String("AK"), BodyType: dara.String("json"), ReqBodyType: dara.String("formData"),
+	}
+	a.acceptRequest(product, action, false)
+	start := time.Now()
+	response, err := c.CallApi(params, &models.OpenApiRequest{Query: query}, &dara.RuntimeOptions{})
+	reportRequest(product+"."+action, start, err)
+	return response["body"], err
+}
+
 // cachedSDKClient reuses a regional client within the selected product's cache.
 // A failed initialization leaves the region eligible for another attempt.
 func cachedSDKClient[Client any](a *aliyun, region, product string, clients map[string]*Client,
@@ -290,7 +453,7 @@ func (a *aliyun) getALB(region, id string) (*cloud.LoadBalanceObject, error) {
 		return nil, err
 	}
 	const action = "GetLoadBalancerAttribute"
-	a.acceptRequest(action)
+	a.acceptRequest("ALB", action, false)
 	start := time.Now()
 	response, err := c.GetLoadBalancerAttribute(&albsdk.GetLoadBalancerAttributeRequest{LoadBalancerId: dara.String(id)})
 	reportRequest("ALB."+action, start, err)
@@ -301,8 +464,8 @@ func (a *aliyun) getALB(region, id string) (*cloud.LoadBalanceObject, error) {
 		return nil, fmt.Errorf("query ALB %s: %w", id, err)
 	}
 	body := response.Body
-	lb, err := aliyunLoadBalancer(region, id, "ALB", value(body.LoadBalancerName), value(body.VpcId),
-		value(body.DNSName), value(body.AddressType))
+	lb, err := aliyunLoadBalancer(region, id, "ALB", dara.StringValue(body.LoadBalancerName), dara.StringValue(body.VpcId),
+		dara.StringValue(body.DNSName), dara.StringValue(body.AddressType))
 	if err != nil {
 		return nil, err
 	}
@@ -317,11 +480,11 @@ func collectALBZoneIPs(body *albsdk.GetLoadBalancerAttributeResponseBody, intern
 	seen := make(map[string]bool)
 	for _, zone := range body.ZoneMappings {
 		for _, address := range zone.LoadBalancerAddresses {
-			primary := value(address.Address)
-			if ip := value(address.IntranetAddress); internal && ip != "" {
+			primary := dara.StringValue(address.Address)
+			if ip := dara.StringValue(address.IntranetAddress); internal && ip != "" {
 				primary = ip
 			}
-			for _, ip := range []string{primary, value(address.Ipv6Address)} {
+			for _, ip := range []string{primary, dara.StringValue(address.Ipv6Address)} {
 				if ip != "" && !seen[ip] {
 					seen[ip] = true
 					ips = append(ips, ip)
@@ -338,7 +501,7 @@ func (a *aliyun) getNLB(region, id string) (*cloud.LoadBalanceObject, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.acceptRequest("GetLoadBalancerAttribute")
+	a.acceptRequest("NLB", "GetLoadBalancerAttribute", false)
 	start := time.Now()
 	response, err := c.GetLoadBalancerAttribute(&nlbsdk.GetLoadBalancerAttributeRequest{
 		LoadBalancerId: dara.String(id),
@@ -353,8 +516,8 @@ func (a *aliyun) getNLB(region, id string) (*cloud.LoadBalanceObject, error) {
 		return nil, fmt.Errorf("query NLB %s: %w", id, err)
 	}
 	body := response.Body
-	lb, err := aliyunLoadBalancer(region, id, "NLB", value(body.LoadBalancerName), value(body.VpcId),
-		value(body.DNSName), value(body.AddressType))
+	lb, err := aliyunLoadBalancer(region, id, "NLB", dara.StringValue(body.LoadBalancerName), dara.StringValue(body.VpcId),
+		dara.StringValue(body.DNSName), dara.StringValue(body.AddressType))
 	if err != nil {
 		return nil, err
 	}
@@ -382,8 +545,8 @@ func aliyunLoadBalancer(region, id, product, name, vpc, dns, addressType string)
 // collectNLBZoneIPs gathers public or private IPv4 addresses (and matching IPv6) from NLB zone mappings.
 func collectNLBZoneIPs(body *nlbsdk.GetLoadBalancerAttributeResponseBody) []string {
 	ips := make([]string, 0)
-	addressType := value(body.AddressType)
-	includeIPv6 := addressType == "Intranet" || value(body.Ipv6AddressType) == "Internet"
+	addressType := dara.StringValue(body.AddressType)
+	includeIPv6 := addressType == "Intranet" || dara.StringValue(body.Ipv6AddressType) == "Internet"
 	for _, zone := range body.ZoneMappings {
 		if zone == nil {
 			continue
@@ -396,22 +559,15 @@ func collectNLBZoneIPs(body *nlbsdk.GetLoadBalancerAttributeResponseBody) []stri
 			if addressType == "Internet" {
 				ipv4 = address.PublicIPv4Address
 			}
-			if ip := value(ipv4); ip != "" {
+			if ip := dara.StringValue(ipv4); ip != "" {
 				ips = append(ips, ip)
 			}
-			if ip := value(address.Ipv6Address); includeIPv6 && ip != "" {
+			if ip := dara.StringValue(address.Ipv6Address); includeIPv6 && ip != "" {
 				ips = append(ips, ip)
 			}
 		}
 	}
 	return ips
-}
-
-func value(input *string) string {
-	if input == nil {
-		return ""
-	}
-	return *input
 }
 
 func reportRequest(name string, start time.Time, err error) {
@@ -420,10 +576,6 @@ func reportRequest(name string, start time.Time, err error) {
 		status = cloud.MetricAPIFailed
 	}
 	cloud.StatRequest(name, status, start, time.Now())
-}
-
-func unsupported(operation string) error {
-	return fmt.Errorf("Aliyun %s is unsupported", operation)
 }
 
 type listenerTask struct {
@@ -465,11 +617,8 @@ func (a *aliyun) ensureListenerTask(region string, l *networkextensionv1.Listene
 			return a.ensureALB(region, l, want)
 		}}
 	}
-	want, err := normalizeNLBEnsure(l)
+	want := normalizeNLBEnsure(l)
 	return listenerTask{owner: owner, product: "NLB", run: func() (string, error) {
-		if err != nil {
-			return "", err
-		}
 		return a.ensureNLB(region, l, want)
 	}}
 }
@@ -484,10 +633,6 @@ func (a *aliyun) deleteListenerTask(region string, l *networkextensionv1.Listene
 			return "", a.deleteALB(region, l)
 		}}
 	}
-	// Require a UID so NLB deletion only targets owned resources.
-	if l.UID == "" {
-		return listenerTask{run: func() (string, error) { return "", errors.New("a listener UID is required for NLB deletion") }}
-	}
 	return listenerTask{owner: owner, product: "NLB", run: func() (string, error) {
 		return "", a.deleteNLB(region, l)
 	}}
@@ -501,6 +646,9 @@ func (a *aliyun) EnsureListener(region string, listener *networkextensionv1.List
 	result := a.waitTaskDone("ensure", []listenerTask{a.ensureListenerTask(region, listener)})[0]
 	return result.Res, result.Err
 }
+
+// HandlesListenerDeletion reports that Aliyun cleans up owned resources even if the load balancer was deleted.
+func (*aliyun) HandlesListenerDeletion() bool { return true }
 
 // DeleteListener deletes and waits for the owned cloud listener and server groups.
 func (a *aliyun) DeleteListener(region string, listener *networkextensionv1.Listener) error {
@@ -555,7 +703,85 @@ func (a *aliyun) DeleteSegmentListener(region string, l *networkextensionv1.List
 	return a.DeleteListener(region, l)
 }
 
-// DescribeBackendStatus reports that cloud backend health collection is unsupported.
-func (a *aliyun) DescribeBackendStatus(_, _ string, _ []string) (map[string][]*cloud.BackendHealthStatus, error) {
-	return nil, unsupported("DescribeBackendStatus")
+// BackendHealthScopedByNamespace reports that health only covers the requested namespace's listeners.
+func (*aliyun) BackendHealthScopedByNamespace() bool { return true }
+
+// DescribeBackendStatus reports health for the namespace's controller-managed listeners.
+func (a *aliyun) DescribeBackendStatus(region, ns string, lbIDs []string) (map[string][]*cloud.BackendHealthStatus, error) {
+	var listeners networkextensionv1.ListenerList
+	if err := a.kubeClient.List(context.Background(), &listeners, client.InNamespace(ns),
+		client.MatchingLabels{networkextensionv1.LabelKeyForLoadbalanceRegion: region}); err != nil {
+		return nil, fmt.Errorf("list Aliyun listeners for backend health: %w", err)
+	}
+	managed := healthListenerOwners(listeners.Items)
+	result := make(map[string][]*cloud.BackendHealthStatus, len(lbIDs))
+	for _, id := range lbIDs {
+		if len(managed[id]) == 0 {
+			continue
+		}
+		statuses, err := a.backendHealth(region, id, managed[id])
+		if err != nil {
+			return nil, err
+		}
+		result[id] = uniqueHealthStatuses(statuses)
+	}
+	return result, nil
+}
+
+// healthListenerOwners indexes IDs already observed by the Listener reconciler, including segments.
+func healthListenerOwners(listeners []networkextensionv1.Listener) map[string]map[string]*networkextensionv1.Listener {
+	result := make(map[string]map[string]*networkextensionv1.Listener)
+	for i := range listeners {
+		l := &listeners[i]
+		lb := l.Spec.LoadbalancerID
+		for _, id := range strings.Split(l.Status.ListenerID, ",") {
+			if id == "" {
+				continue
+			}
+			if result[lb] == nil {
+				result[lb] = make(map[string]*networkextensionv1.Listener)
+			}
+			result[lb][id] = l
+		}
+	}
+	return result
+}
+
+func (a *aliyun) backendHealth(region, lb string, managed map[string]*networkextensionv1.Listener) (
+	[]*cloud.BackendHealthStatus, error) {
+	switch {
+	case isALBID(lb):
+		return a.albBackendHealth(region, lb, managed)
+	case isNLBID(lb):
+		return a.nlbBackendHealth(region, lb, managed)
+	default:
+		return nil, nil
+	}
+}
+
+// ProbeTargets resolves protocols and zone IP targets for Aliyun uptime probes.
+type ProbeTargets struct{}
+
+// DefaultProbeProtocol maps a listener protocol to the monitor protocol.
+func (ProbeTargets) DefaultProbeProtocol(protocol string) string {
+	switch strings.ToUpper(protocol) {
+	case constant.ProtocolHTTPS:
+		return constant.ProtocolHTTP
+	case constant.ProtocolTCPSSL:
+		return constant.ProtocolTCP
+	case constant.ProtocolQUIC:
+		return constant.ProtocolUDP
+	default:
+		return protocol
+	}
+}
+
+// UseLBProbeIPs reports whether a probe uses the load balancer's zone IPs.
+func (ProbeTargets) UseLBProbeIPs(protocol string) bool {
+	switch strings.ToUpper(protocol) {
+	case constant.ProtocolTCP, constant.ProtocolUDP, "ICMP":
+		return true
+	default:
+		return false
+	}
 }

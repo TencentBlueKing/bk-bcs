@@ -91,7 +91,7 @@ func TestIngressSNIAdmission(t *testing.T) {
 		{name: "aws disable", validater: aws.NewELbValidater(), operation: v1.Update, oldSNI: 1, wantError: "cannot disable SNI"},
 		{name: "gcp disable", validater: gcp.NewGclbValidater(), operation: v1.Update, oldSNI: 1, wantError: "cannot disable SNI"},
 		{name: "azure disable", validater: azure.NewAlbValidater(), operation: v1.Update, oldSNI: 1, wantError: "cannot disable SNI"},
-		{name: "unspecified disable", operation: v1.Update, oldSNI: 1, wantError: "cannot disable SNI"},
+		{name: "unspecified converter cloud", validater: tencentcloud.NewClbValidater(), operation: v1.Update, oldSNI: 1, wantError: "cannot disable SNI"},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -722,5 +722,42 @@ func TestAliyunMappedHTTPSDefault(t *testing.T) {
 	s.ingressValidater = tencentcloud.NewClbValidater()
 	if got := s.ingressDefaults(ingress); len(got) != 0 {
 		t.Fatalf("Tencent Cloud produced Aliyun defaults %+v", got)
+	}
+}
+
+// TestAliyunSNIOffUpdate contrasts the same certificate change on Aliyun and Tencent Cloud.
+func TestAliyunSNIOffUpdate(t *testing.T) {
+	old := webhookLBIngress("example", webhookLBNamespace, "alb-test")
+	cert := &networkextensionv1.IngressListenerCertificate{Mode: "UNIDIRECTIONAL", CertID: "cert-test"}
+	old.Spec.Rules[0] = networkextensionv1.IngressRule{
+		Port: 443, Protocol: constant.ProtocolHTTPS,
+		ListenerAttribute: &networkextensionv1.IngressListenerAttribute{SniSwitch: 1},
+		Routes:            []networkextensionv1.Layer7Route{{Domain: "web.example.invalid", Certificate: cert}},
+	}
+	next := old.DeepCopy()
+	next.Spec.Rules[0].ListenerAttribute.SniSwitch = 0
+	next.Spec.Rules[0].Certificate = cert
+	next.Spec.Rules[0].Routes[0].Certificate = nil
+	for _, provider := range []string{constant.CloudAliyun, constant.CloudTencent} {
+		t.Run(provider, func(t *testing.T) {
+			lb := cloudmock.NewMockLoadBalance(gomock.NewController(t))
+			lb.EXPECT().IsNamespaced().Return(false).AnyTimes()
+			if provider == constant.CloudAliyun {
+				lb.EXPECT().DescribeLoadBalancer(webhookLBRegion, "alb-test", "", constant.ProtocolLayerApplication).
+					Return(&cloud.LoadBalanceObject{LbID: "alb-test", Region: webhookLBRegion}, nil)
+				s := newWebhookLBServer(t, lb, true)
+				_, err := s.mutateIngress(next, old, v1.Update)
+				require.NoError(t, err)
+				return
+			}
+			validator := tencentcloud.NewClbValidater()
+			conv, err := generator.NewIngressConverter(&generator.IngressConverterOpt{
+				Cloud: provider, DefaultRegion: webhookLBRegion,
+			}, nil, validator, lb, nil, nil, nil, nil)
+			require.NoError(t, err)
+			s := &Server{ingressValidater: validator, ingressConverter: conv}
+			_, err = s.mutateIngress(next, old, v1.Update)
+			require.ErrorContains(t, err, "sniSwitch")
+		})
 	}
 }

@@ -34,7 +34,6 @@ type IngressChecker struct {
 	cli              client.Client
 	lbClient         cloud.LoadBalance
 	ingressValidater cloud.Validater
-	provider         string
 
 	// cache for cloud loadbalance id
 	lbIDCache *gocache.Cache
@@ -47,15 +46,10 @@ type IngressChecker struct {
 // NewIngressChecker return new ingress checker
 func NewIngressChecker(cli client.Client, lbClient cloud.LoadBalance, lbIDCache, lbNameCache *gocache.Cache,
 	lbCacheExpiration int, validater cloud.Validater) *IngressChecker {
-	var provider string
-	if identified, ok := validater.(interface{ CloudName() string }); ok {
-		provider = identified.CloudName()
-	}
 	return &IngressChecker{
 		cli:               cli,
 		lbClient:          lbClient,
 		ingressValidater:  validater,
-		provider:          provider,
 		lbIDCache:         lbIDCache,
 		lbNameCache:       lbNameCache,
 		lbCacheExpiration: lbCacheExpiration,
@@ -118,15 +112,15 @@ func (ic *IngressChecker) Run() {
 
 // queueRefresh schedules a near-expiry target once and counts immediate refreshes.
 func (ic *IngressChecker) queueRefresh(queue *minHeap, seen sets.String, info lbInfo) int {
-	key := cloud.LBCacheKey(ic.provider, ic.lbClient, info.EntityNamespace, info.Region, info.LoadBalancerID)
+	key := cloud.LBCacheKey(ic.lbClient, info.EntityNamespace, info.Region, info.LoadBalancerID)
 	cached, expiration, exist := ic.lbIDCache.GetWithExpiration(key)
 	if !exist || seen.Has(key) {
 		return 0
 	}
 	seen.Insert(key)
 	info.ExpireTime = int(time.Until(expiration).Minutes())
-	// Use the cached name to identify the old Aliyun name key even for ID-only references.
-	if lb, ok := cached.(*cloud.LoadBalanceObject); ok && ic.provider == constant.CloudAliyun {
+	// Use the cached name to identify the old name key even for ID-only references.
+	if lb, ok := cached.(*cloud.LoadBalanceObject); ok && lb.Name != "" {
 		info.LoadBalancerName = lb.Name
 	}
 	if info.ExpireTime < 5 {
@@ -159,13 +153,13 @@ func (ic *IngressChecker) renewCache(info lbInfo) {
 			info.ProtocolLayer)
 	}
 
-	idKey := cloud.LBCacheKey(ic.provider, ic.lbClient, info.EntityNamespace, info.Region, info.LoadBalancerID)
-	oldNameKey := cloud.LBCacheKey(ic.provider, ic.lbClient, info.EntityNamespace, info.Region, info.LoadBalancerName)
+	idKey := cloud.LBCacheKey(ic.lbClient, info.EntityNamespace, info.Region, info.LoadBalancerID)
+	oldNameKey := cloud.LBCacheKey(ic.lbClient, info.EntityNamespace, info.Region, info.LoadBalancerName)
 	if err != nil {
 		if errors.Is(err, cloud.ErrLoadbalancerNotFound) {
 			blog.Warnf("%s/%s lb '%s' not found", info.EntityNamespace, info.EntityName, info.LoadBalancerID)
 			ic.lbIDCache.Delete(idKey)
-			if ic.provider != constant.CloudAliyun || info.LoadBalancerName != "" {
+			if info.LoadBalancerName != "" {
 				ic.lbNameCache.Delete(oldNameKey)
 			}
 		} else {
@@ -176,16 +170,12 @@ func (ic *IngressChecker) renewCache(info lbInfo) {
 	}
 
 	ic.lbIDCache.SetDefault(idKey, lbObj)
-	if ic.provider != constant.CloudAliyun {
-		ic.lbNameCache.SetDefault(oldNameKey, lbObj)
-		return
-	}
 	// Evict the previous name after a rename so it cannot resolve to the same load balancer.
 	if info.LoadBalancerName != lbObj.Name && info.LoadBalancerName != "" {
 		ic.lbNameCache.Delete(oldNameKey)
 	}
 	if lbObj.Name != "" {
-		nameKey := cloud.LBCacheKey(ic.provider, ic.lbClient, info.EntityNamespace, lbObj.Region, lbObj.Name)
+		nameKey := cloud.LBCacheKey(ic.lbClient, info.EntityNamespace, lbObj.Region, lbObj.Name)
 		ic.lbNameCache.SetDefault(nameKey, lbObj)
 	}
 }

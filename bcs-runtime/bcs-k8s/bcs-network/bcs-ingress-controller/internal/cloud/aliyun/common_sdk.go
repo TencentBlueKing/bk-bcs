@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 	nlbsdk "github.com/alibabacloud-go/nlb-20220430/v4/client"
 	"github.com/alibabacloud-go/tea/dara"
@@ -202,7 +203,7 @@ func execMemberWrite[Resp any](call func() (Resp, error), getJob func(Resp) *str
 	if err != nil {
 		return "", err
 	}
-	return value(getJob(response)), nil
+	return dara.StringValue(getJob(response)), nil
 }
 
 // pageNLB iterates through NextToken-paginated NLB read APIs with rate limiting and metric reporting.
@@ -223,7 +224,7 @@ func pageSDK[Client, Resp any](a *aliyun, region, product, action string, open f
 		return err
 	}
 	for nextToken := ""; ; {
-		a.acceptRequest(action)
+		a.acceptRequest(product, action, false)
 		start := time.Now()
 		response, err := call(c, nextToken)
 		reportRequest(product+"."+action, start, err)
@@ -244,7 +245,7 @@ func sdkWrite[Client any](a *aliyun, region, product, owner, action, target stri
 	if err != nil {
 		return err
 	}
-	a.acceptRequest(action)
+	a.acceptRequest(product, action, true)
 	if product == "NLB" {
 		blog.Infof("aliyun nlb write begin: action=%s listener=%s target=%s", action, owner, target)
 	}
@@ -270,8 +271,8 @@ func collectTags[T any](items []T, kv func(T) (*string, *string)) map[string]str
 	tags := make(map[string]string, len(items))
 	for _, item := range items {
 		k, v := kv(item)
-		if key := value(k); key != "" {
-			tags[key] = value(v)
+		if key := dara.StringValue(k); key != "" {
+			tags[key] = dara.StringValue(v)
 		}
 	}
 	return tags
@@ -281,11 +282,11 @@ func collectTags[T any](items []T, kv func(T) (*string, *string)) map[string]str
 func nlbErrorCode(err error) string {
 	var teaErr *tea.SDKError
 	if errors.As(err, &teaErr) {
-		return value(teaErr.Code)
+		return dara.StringValue(teaErr.Code)
 	}
 	var daraErr *dara.SDKError
 	if errors.As(err, &daraErr) {
-		return value(daraErr.Code)
+		return dara.StringValue(daraErr.Code)
 	}
 	return ""
 }
@@ -361,4 +362,58 @@ func pendingErr(action, target, status string) error {
 	return &pendingError{
 		message: fmt.Sprintf("%s %s is %s", action, target, status),
 	}
+}
+
+// groupHealth describes a health API's exceptional members. Normal members come from membership readback.
+type groupHealth struct {
+	enabled  bool
+	abnormal map[memberKey]string
+}
+
+type healthMember interface {
+	GetServerIp() *string
+	GetPort() *int32
+	GetStatus() *string
+}
+
+func collectAbnormal[T healthMember](into map[memberKey]string, items []T) {
+	for _, item := range items {
+		key := memberKey{dara.StringValue(item.GetServerIp()), int(dara.Int32Value(item.GetPort()))}
+		into[key] = dara.StringValue(item.GetStatus())
+	}
+}
+
+func (h groupHealth) memberStatus(server *nlbServer) string {
+	status, abnormal := h.abnormal[memberKey{server.IP, server.Port}]
+	switch {
+	case !h.enabled:
+		return cloud.BackendHealthStatusUnknown
+	case !abnormal:
+		return cloud.BackendHealthStatusHealthy
+	case strings.EqualFold(status, "Unhealthy"):
+		return cloud.BackendHealthStatusUnhealthy
+	default:
+		return cloud.BackendHealthStatusUnknown
+	}
+}
+
+// uniqueHealthStatuses keeps a single metric per label set and gives unhealthy observations precedence.
+func uniqueHealthStatuses(statuses []*cloud.BackendHealthStatus) []*cloud.BackendHealthStatus {
+	positions := make(map[cloud.BackendHealthStatus]*cloud.BackendHealthStatus, len(statuses))
+	out := statuses[:0]
+	rank := map[string]int{cloud.BackendHealthStatusHealthy: 0, cloud.BackendHealthStatusUnknown: 1,
+		cloud.BackendHealthStatusUnhealthy: 2}
+	for _, status := range statuses {
+		key := *status
+		key.Status = ""
+		if known := positions[key]; known != nil {
+			if rank[status.Status] > rank[known.Status] {
+				known.Status = status.Status
+			}
+			continue
+		}
+		positions[key] = status
+		out = append(out, status)
+	}
+	return out
 }

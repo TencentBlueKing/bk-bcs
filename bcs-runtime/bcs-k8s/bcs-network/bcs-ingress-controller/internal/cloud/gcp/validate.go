@@ -256,3 +256,6 @@ func (g *GclbValidater) validateProtocol(protocol string) (bool, string) {
 	}
 	return true, ""
 }
+
+// DisallowSNIDisable preserves admission enforcement for updates that disable SNI.
+func (*GclbValidater) DisallowSNIDisable() bool { return true }

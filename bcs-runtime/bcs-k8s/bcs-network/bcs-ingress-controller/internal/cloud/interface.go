@@ -22,24 +22,24 @@ import (
 	k8scorev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// LBCacheKey scopes Aliyun metadata to the credential identity used for lookup.
-func LBCacheKey(provider string, lb LoadBalance, namespace, region, target string) string {
+// CertificateExpiryReader lists expiration times for certificates visible to the namespace's cloud identity.
+type CertificateExpiryReader interface {
+	DescribeCertificateExpiry(namespace string, ids []string) (map[string]int64, error)
+}
+
+// LBCacheKey scopes metadata to the credential identity when the client declares one.
+func LBCacheKey(lb LoadBalance, namespace, region, target string) string {
 	key := region + ":" + target
-	if provider != constant.CloudAliyun || lb == nil || !lb.IsNamespaced() {
-		return key
-	}
 	if scoped, ok := lb.(interface{ LBCacheNamespace(string) string }); ok {
-		namespace = scoped.LBCacheNamespace(namespace)
+		if identity := scoped.LBCacheNamespace(namespace); identity != "" {
+			return identity + "/" + key
+		}
 	}
-	if namespace == "" {
-		return key
-	}
-	return namespace + "/" + key
+	return key
 }
 
 var (
@@ -152,6 +152,22 @@ const (
 		"delete the rule/listener and recreate with sniSwitch:0"
 )
 
+// PendingError marks an operation that is still in progress.
+type PendingError struct {
+	Message string
+	Cause   error
+}
+
+// Error returns the pending progress message.
+func (e *PendingError) Error() string {
+	return e.Message
+}
+
+// Unwrap returns the underlying provider error, when present.
+func (e *PendingError) Unwrap() error {
+	return e.Cause
+}
+
 // ListenerEnsureWarning indicates EnsureListener succeeded but a non-fatal
 // configuration drift should be surfaced via warning event and listener status.
 type ListenerEnsureWarning struct {
@@ -163,15 +179,9 @@ func (e *ListenerEnsureWarning) Error() string {
 	return e.Message
 }
 
-// PendingError reports normal asynchronous cloud progress.
-type PendingError string
-
-// Error returns the progress message.
-func (e PendingError) Error() string { return string(e) }
-
 // IsPending reports whether an error represents normal asynchronous progress.
 func IsPending(err error) bool {
-	var pending PendingError
+	var pending *PendingError
 	return errors.As(err, &pending)
 }
 
@@ -226,6 +236,11 @@ type LoadBalance interface {
 	DescribeBackendStatus(region, ns string, lbIDs []string) (map[string][]*BackendHealthStatus, error)
 }
 
+// BackendHealthNamespaceScope reports whether backend health results are scoped to the requested namespace.
+type BackendHealthNamespaceScope interface {
+	BackendHealthScopedByNamespace() bool
+}
+
 // Validater validate parameter for cloud loadbalancer
 type Validater interface {
 	// IsIngressValid check bcs ingress parameter
@@ -270,17 +285,7 @@ type PodPortValidater interface {
 	ValidatePodPortEntry(pod *k8scorev1.Pod, protocol string, containerPort int, hostPort bool, portLabel string) error
 
 	// ValidatePodHostPortRange validates that Pod exposes a contiguous positive hostPort range.
-	ValidatePodHostPortRange(pod *k8scorev1.Pod, startPort, segmentLen int, protocol string) error
-}
-
-// PortPoolItemValidater validates provider-specific port pool items.
-type PortPoolItemValidater interface {
-	IsPortPoolItemValid(pool *networkextensionv1.PortPool, item *networkextensionv1.PortPoolItem, target string) (bool, string)
-}
-
-// PodPortRangeValidater validates a backend declaration against the allocated port range.
-type PodPortRangeValidater interface {
-	ValidatePodPort(pod *k8scorev1.Pod, port int, hostPort bool, start, end int) error
+	ValidatePodHostPortRange(pod *k8scorev1.Pod, startPort, segmentLen int, protocol string, hostPort bool) error
 }
 
 // LoadBalancerIDMatcher validates a provider-specific load balancer ID.
@@ -296,4 +301,15 @@ type IngressLayerSelector interface {
 // MissingLBUpdatePolicy uses the lookup error cause to decide whether an Ingress update can proceed.
 type MissingLBUpdatePolicy interface {
 	AllowUpdateWithMissingLB(oldIngress, newIngress *networkextensionv1.Ingress, lookupErr error) bool
+}
+
+// ListenerDeletionHandler declares that the provider handles missing load balancers during listener deletion.
+type ListenerDeletionHandler interface {
+	HandlesListenerDeletion() bool
+}
+
+// UptimeProbeTargets selects a default protocol and load balancer targets for probes.
+type UptimeProbeTargets interface {
+	DefaultProbeProtocol(frontend string) string
+	UseLBProbeIPs(protocol string) bool
 }

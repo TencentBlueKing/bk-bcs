@@ -135,6 +135,8 @@ func (cc *CloudCollector) update() {
 	}
 	lbMap := cc.getLbMap(ingressList, poolList)
 
+	scope, ok := cc.cloudClient.(cloud.BackendHealthNamespaceScope)
+	namespaceScoped := ok && scope.BackendHealthScopedByNamespace()
 	totalStatusMap := make(map[string][]*cloud.BackendHealthStatus)
 	for region, nsMap := range lbMap {
 		for ns, idMap := range nsMap {
@@ -147,7 +149,12 @@ func (cc *CloudCollector) update() {
 			}
 			fetchBackendStatusMetric.Set(0)
 			for k, v := range statusMap {
-				totalStatusMap[k] = v
+				if namespaceScoped {
+					// Namespace-scoped results contribute distinct metric series for the same LB.
+					totalStatusMap[k] = append(totalStatusMap[k], v...)
+				} else {
+					totalStatusMap[k] = v
+				}
 			}
 		}
 	}

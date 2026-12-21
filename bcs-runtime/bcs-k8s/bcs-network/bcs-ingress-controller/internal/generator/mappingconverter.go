@@ -30,7 +30,6 @@ import (
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
-	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/ibm"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/utils"
@@ -407,8 +406,8 @@ func (slc *segmentListenerConverter) generateListenerTargetGroup(rsPort int) *ne
 }
 
 func (slc *segmentListenerConverter) lookupHostPort(rsPort int32) int32 {
-	if slc.cloud == constant.CloudIBM {
-		return ibm.FindPodHostPort(slc.pod, intstr.FromInt(int(rsPort)), slc.protocol)
+	if slc.cloud == constant.CloudIBM || slc.cloud == constant.CloudAliyun {
+		return common.FindPodHostPort(slc.pod, intstr.FromInt(int(rsPort)), slc.protocol)
 	}
 	return GetPodHostPortByPort(slc.pod, rsPort)
 }

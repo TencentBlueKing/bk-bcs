@@ -49,7 +49,7 @@ func TestItemKeepsOtherItemBackend(t *testing.T) {
 	target := listener.Spec.TargetGroup.DeepCopy()
 	target.Backends[0].IP = "198.18.10.1"
 
-	status := handler.ensureItem(testBinding(item, nil), target, item, &netext.PortBindingStatusItem{})
+	status := handler.ensureItem(testBinding(item, nil), target, item, &netext.PortBindingStatusItem{}, true)
 	require.Equal(t, constant.PortBindingItemStatusInitializing, status.Status)
 	require.NoError(t, cli.Get(ctx, key, stored))
 	require.Equal(t, listener.Spec.TargetGroup, stored.Spec.TargetGroup)

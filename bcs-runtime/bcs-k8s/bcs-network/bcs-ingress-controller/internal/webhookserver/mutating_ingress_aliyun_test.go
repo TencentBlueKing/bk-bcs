@@ -24,6 +24,7 @@ import (
 	"github.com/alibabacloud-go/tea/dara"
 	"github.com/golang/mock/gomock"
 	gocache "github.com/patrickmn/go-cache"
+	"github.com/stretchr/testify/require"
 	admissionv1 "k8s.io/api/admission/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -178,7 +179,7 @@ func newWebhookLBServer(t *testing.T, lbClient cloud.LoadBalance, withCache bool
 	}
 	validater := aliyuncloud.NewAliyunValidater(false)
 	converter, err := generator.NewIngressConverter(
-		&generator.IngressConverterOpt{DefaultRegion: webhookLBRegion, Cloud: constant.CloudAliyun}, cli, validater, lbClient, nil,
+		&generator.IngressConverterOpt{DefaultRegion: webhookLBRegion, Cloud: constant.CloudAliyun}, cli, validater, webhookScopedLB{lbClient}, nil,
 		idCache, nameCache, nil,
 	)
 	if err != nil {
@@ -188,5 +189,69 @@ func newWebhookLBServer(t *testing.T, lbClient cloud.LoadBalance, withCache bool
 		ingressValidater: validater,
 		ingressConverter: converter,
 		conflictHandler:  conflicthandler.NewConflictHandler(true, false, webhookLBRegion, cli, converter, nil),
+	}
+}
+
+type webhookScopedLB struct{ cloud.LoadBalance }
+
+func (lb webhookScopedLB) LBCacheNamespace(ns string) string {
+	if lb.IsNamespaced() {
+		return ns
+	}
+	return ""
+}
+
+// TestAliyunIngressProbeURL requires an explicit URL at admission for HTTP probes.
+func TestAliyunIngressProbeURL(t *testing.T) {
+	for _, tc := range []struct{ frontend, probe, target string }{
+		{"HTTP", "", "alb-example"},
+		{"HTTPS", "", "alb-example"},
+		{"TCP", "http", "nlb-example"},
+	} {
+		t.Run(tc.frontend, func(t *testing.T) {
+			lb := mock.NewMockLoadBalance(gomock.NewController(t))
+			lb.EXPECT().IsNamespaced().Return(false).AnyTimes()
+			server := newWebhookLBServer(t, lb, true)
+			ing := &networkextensionv1.Ingress{
+				ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: "default",
+					Annotations: map[string]string{networkextensionv1.AnnotationKeyForLoadbalanceIDs: tc.target}},
+				Spec: networkextensionv1.IngressSpec{Rules: []networkextensionv1.IngressRule{{
+					Port: 443, Protocol: tc.frontend,
+					ListenerAttribute: &networkextensionv1.IngressListenerAttribute{
+						UptimeCheck: &networkextensionv1.UptimeCheckConfig{Enabled: true, Protocol: tc.probe},
+					},
+				}}},
+			}
+			if tc.frontend == "HTTPS" {
+				ing.Spec.Rules[0].Certificate = &networkextensionv1.IngressListenerCertificate{Mode: "UNIDIRECTIONAL", CertID: "example"}
+			}
+			_, err := server.mutateIngress(ing, nil, admissionv1.Create)
+			require.ErrorContains(t, err, "url_list")
+		})
+	}
+}
+
+// TestAliyunPoolProbeURL covers the pool-wide Listener and per-binding probe declarations.
+func TestAliyunPoolProbeURL(t *testing.T) {
+	for _, level := range []string{"listener", "binding"} {
+		t.Run(level, func(t *testing.T) {
+			server := &Server{ingressValidater: aliyuncloud.NewAliyunValidater(false)}
+			cfg := &networkextensionv1.UptimeCheckConfig{Enabled: true, Protocol: "http"}
+			item := &networkextensionv1.PortPoolItem{
+				ItemName: "item", Protocol: "TCP", LoadBalancerIDs: []string{"nlb-example"},
+				StartPort: 30000, EndPort: 30001,
+			}
+			pool := &networkextensionv1.PortPool{Spec: networkextensionv1.PortPoolSpec{
+				PoolItems: []*networkextensionv1.PortPoolItem{item},
+			}}
+			if level == "listener" {
+				pool.Spec.ListenerAttribute = &networkextensionv1.IngressListenerAttribute{UptimeCheck: cfg}
+			} else {
+				item.UptimeCheck = cfg
+			}
+			require.ErrorContains(t, server.checkPortPool(pool), "url_list")
+			cfg.URLList = []string{"https://example.invalid/health"}
+			require.NoError(t, server.checkPortPool(pool))
+		})
 	}
 }

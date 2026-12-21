@@ -188,6 +188,9 @@ func TestBindingHostPortProtocol(t *testing.T) {
 	}{
 		{"ibm tcp", constant.CloudIBM, constant.ProtocolTCP, 38080},
 		{"ibm udp", constant.CloudIBM, constant.ProtocolUDP, 38081},
+		{"aliyun tcp", constant.CloudAliyun, constant.ProtocolTCP, 38080},
+		{"aliyun udp", constant.CloudAliyun, constant.ProtocolUDP, 38081},
+		{"aliyun tcp_ssl", constant.CloudAliyun, constant.ProtocolTCPSSL, 38080},
 		{"aws tcp", constant.CloudAWS, constant.ProtocolTCP, 38081},
 		{"aws udp", constant.CloudAWS, constant.ProtocolUDP, 38081},
 	} {

@@ -115,6 +115,7 @@ func NewIngressConverter(opt *IngressConverterOpt,
 			Eventer:           eventer,
 			ExemptNamespaces:  opt.ExemptNamespaces,
 			Cloud:             opt.Cloud,
+			Validater:         ingressValidater,
 		},
 	}, nil
 }
@@ -199,7 +200,7 @@ func (g *IngressConverter) readLoadBalancer(cache *gocache.Cache, ns, region, id
 		if target == "" {
 			target = name
 		}
-		if cached, found := cache.Get(cloud.LBCacheKey(g.cloud, g.lbClient, ns, region, target)); found {
+		if cached, found := cache.Get(cloud.LBCacheKey(g.lbClient, ns, region, target)); found {
 			lb, ok := cached.(*cloud.LoadBalanceObject)
 			if !ok {
 				return nil, fmt.Errorf("get obj from lb cache is not LoadBalanceObject")
@@ -226,10 +227,10 @@ func (g *IngressConverter) targetLookupError(target string, err error) error {
 
 func (g *IngressConverter) cacheLoadBalancer(ns string, lb *cloud.LoadBalanceObject) {
 	if g.lbIDCache != nil {
-		g.lbIDCache.SetDefault(cloud.LBCacheKey(g.cloud, g.lbClient, ns, lb.Region, lb.LbID), lb)
+		g.lbIDCache.SetDefault(cloud.LBCacheKey(g.lbClient, ns, lb.Region, lb.LbID), lb)
 	}
 	if g.lbNameCache != nil {
-		g.lbNameCache.SetDefault(cloud.LBCacheKey(g.cloud, g.lbClient, ns, lb.Region, lb.Name), lb)
+		g.lbNameCache.SetDefault(cloud.LBCacheKey(g.lbClient, ns, lb.Region, lb.Name), lb)
 	}
 }
 

@@ -39,6 +39,37 @@ type fakeSSLClient struct {
 	calls  int
 }
 
+type fakeScopedExpiry map[string]map[string]int64
+
+// DescribeCertificateExpiry reads metadata visible in one namespace.
+func (f fakeScopedExpiry) DescribeCertificateExpiry(ns string, _ []string) (map[string]int64, error) {
+	return f[ns], nil
+}
+
+// TestCASCheckerNamespaceScope keeps identical certificate references isolated.
+func TestCASCheckerNamespaceScope(t *testing.T) {
+	certID := "cert-example"
+	one := makeHTTPSIngress("tenant-a", "cert-example", certID, false)
+	two := makeHTTPSIngress("tenant-b", "cert-example", certID, false)
+	cli := k8sfake.NewFakeClientWithScheme(newCertCheckScheme(), one, two)
+	checker := NewCertificateExpiryChecker(cli, fakeScopedExpiry{"tenant-a": {certID: 1_800_000_000}})
+	checker.Run()
+	for _, tc := range []struct {
+		ingress *networkextensionv1.Ingress
+		success float64
+	}{{one, 1}, {two, 0}} {
+		binding := expandIngressBindings(tc.ingress)[0]
+		labels := binding.LabelValues()
+		t.Cleanup(func() {
+			metrics.DeleteCertificateMetrics(labels[0], labels[1], labels[2], labels[3],
+				labels[4], labels[5], labels[6], labels[7], labels[8])
+		})
+		if got := testutil.ToFloat64(metrics.CertificateQuerySuccess.WithLabelValues(labels...)); got != tc.success {
+			t.Fatalf("namespace %s query_success = %v, want %v", tc.ingress.Namespace, got, tc.success)
+		}
+	}
+}
+
 func (f *fakeSSLClient) DescribeCertificates(certIDs []string) (map[string]int64, error) {
 	f.calls++
 	if f.err != nil {

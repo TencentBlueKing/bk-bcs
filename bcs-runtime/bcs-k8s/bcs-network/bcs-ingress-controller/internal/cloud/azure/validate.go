@@ -331,3 +331,6 @@ func (a *AlbValidater) validateCertificate(certs *networkextensionv1.IngressList
 	}
 	return true, ""
 }
+
+// DisallowSNIDisable preserves admission enforcement for updates that disable SNI.
+func (*AlbValidater) DisallowSNIDisable() bool { return true }

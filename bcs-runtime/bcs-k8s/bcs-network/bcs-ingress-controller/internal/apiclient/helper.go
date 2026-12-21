@@ -14,10 +14,12 @@
 package apiclient
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -31,24 +33,25 @@ import (
 
 // MonitorHelper helper func for monitor client
 type MonitorHelper struct {
-	apiCli        IMonitorApiClient
-	lbIDCache     *gocache.Cache
-	lbClient      cloud.LoadBalance
-	bcsClusterID  string
-	cloudProvider string
+	apiCli       IMonitorApiClient
+	lbIDCache    *gocache.Cache
+	lbClient     cloud.LoadBalance
+	bcsClusterID string
+	probeTargets cloud.UptimeProbeTargets
 
 	IndependentDataID bool
 	Disabled          bool
 }
 
 // NewMonitorHelper return new monitor helper
-func NewMonitorHelper(lbIDCache *gocache.Cache, lbClient cloud.LoadBalance, disabled bool, cloudProvider string) *MonitorHelper {
+func NewMonitorHelper(lbIDCache *gocache.Cache, lbClient cloud.LoadBalance, disabled bool) *MonitorHelper {
+	probeTargets, _ := lbClient.(cloud.UptimeProbeTargets)
 	return &MonitorHelper{
-		apiCli:        NewBkmApiClient(),
-		lbIDCache:     lbIDCache,
-		lbClient:      lbClient,
-		bcsClusterID:  os.Getenv(constant.EnvNameBkBCSClusterID),
-		cloudProvider: cloudProvider,
+		apiCli:       NewBkmApiClient(),
+		lbIDCache:    lbIDCache,
+		lbClient:     lbClient,
+		bcsClusterID: os.Getenv(constant.EnvNameBkBCSClusterID),
+		probeTargets: probeTargets,
 
 		IndependentDataID: true,
 		Disabled:          disabled,
@@ -98,7 +101,10 @@ func (m *MonitorHelper) ensureProbeTask(ctx context.Context, cloudTask *UptimeCh
 	req *CreateOrUpdateUptimeCheckTaskRequest) (int64, error) {
 	if cloudTask != nil {
 		if !m.compareUptimeCheckTask(cloudTask, req) {
-			return cloudTask.ID, nil
+			if cloudTask.Status == "running" {
+				return cloudTask.ID, nil
+			}
+			return cloudTask.ID, deployUptimeProbe(ctx, m.apiCli, cloudTask.ID)
 		}
 		if err := m.apiCli.DeleteUptimeCheckTask(ctx, cloudTask.ID); err != nil {
 			return 0, fmt.Errorf("delete uptime check task failed, err: %v", err)
@@ -108,13 +114,23 @@ func (m *MonitorHelper) ensureProbeTask(ctx context.Context, cloudTask *UptimeCh
 	if err != nil {
 		return 0, fmt.Errorf("create uptime check task failed, err: %v", err)
 	}
-	// Legacy fixed probes only report deployment failures on initial creation.
-	// Aliyun also reports replacement deployment failures so reconciliation can retry them.
-	if err := m.apiCli.DeployUptimeCheckTask(ctx, resp.Data.ID); err != nil &&
-		(cloudTask == nil || m.cloudProvider == constant.CloudAliyun) {
-		return 0, fmt.Errorf("deploy uptime check task failed, err: %v", err)
+	if err := deployUptimeProbe(ctx, m.apiCli, resp.Data.ID); err != nil {
+		if m.probeTargets != nil {
+			// Keep the created ID for retry and cleanup before the probe starts.
+			return resp.Data.ID, err
+		}
+		if cloudTask == nil {
+			return 0, err
+		}
 	}
 	return resp.Data.ID, nil
+}
+
+func deployUptimeProbe(ctx context.Context, cli IMonitorApiClient, id int64) error {
+	if err := cli.DeployUptimeCheckTask(ctx, id); err != nil {
+		return fmt.Errorf("deploy uptime check task failed, err: %v", err)
+	}
+	return nil
 }
 
 // DeleteUptimeCheckTask delete uptime check task
@@ -161,11 +177,16 @@ func (m *MonitorHelper) transUptimeCheckTask(ctx context.Context, listener *netw
 		GroupIDList: []int64{},
 	}
 	if m.IndependentDataID {
+		// Preserve the owner fields on existing probes from providers using the legacy policy.
+		ownerMetadata := listener.Annotations
+		if m.probeTargets != nil {
+			ownerMetadata = listener.Labels
+		}
 		req.IndependentDataID = true
 		req.Labels = map[string]string{
 			"bcs_cluster_id":       m.bcsClusterID,
-			"bcs_owner_name":       listener.Annotations[networkextensionv1.LabelKeyForOwnerName],
-			"bcs_owner_kind":       listener.Annotations[networkextensionv1.LabelKeyForOwnerKind],
+			"bcs_owner_name":       ownerMetadata[networkextensionv1.LabelKeyForOwnerName],
+			"bcs_owner_kind":       ownerMetadata[networkextensionv1.LabelKeyForOwnerKind],
 			"bcs_owner_namespace":  listener.GetNamespace(),
 			"bcs_source_namespace": listener.GetListenerSourceNamespace(),
 			"bcs_source_name":      listener.GetListenerSourceName(),
@@ -190,26 +211,40 @@ func (m *MonitorHelper) setUptimeCheckTarget(req *CreateOrUpdateUptimeCheckTaskR
 		req.Config.TargetIPType = 4
 		return nil
 	}
-	var lbObj *cloud.LoadBalanceObject
-	// Use the same namespace scope as the load balancer lookup that populated the cache.
-	key := cloud.LBCacheKey(m.cloudProvider, m.lbClient, listener.Namespace, listener.GetRegion(), listener.Spec.LoadbalancerID)
-	obj, ok := m.lbIDCache.Get(key)
-	if !ok {
-		// The cache may still be warming up after a controller restart.
-		return fmt.Errorf("wait for listener's lb[%s/%s] be cached", listener.GetRegion(), listener.Spec.LoadbalancerID)
-	}
-	lbObj, ok = obj.(*cloud.LoadBalanceObject)
-	if !ok {
-		return fmt.Errorf("get obj from lb id cache is not LoadBalanceObject")
+	lbObj, err := m.uptimeCheckLB(listener)
+	if err != nil {
+		return err
 	}
 	return m.setProbeTargetFromLB(req, listener, lbObj)
 }
 
+func (m *MonitorHelper) uptimeCheckLB(listener *networkextensionv1.Listener) (*cloud.LoadBalanceObject, error) {
+	// Use the same namespace scope as the load balancer lookup that populated the cache.
+	region, id := listener.GetRegion(), listener.Spec.LoadbalancerID
+	key := cloud.LBCacheKey(m.lbClient, listener.Namespace, region, id)
+	if m.lbIDCache != nil {
+		if obj, found := m.lbIDCache.Get(key); found {
+			lb, ok := obj.(*cloud.LoadBalanceObject)
+			if !ok {
+				return nil, fmt.Errorf("get obj from lb id cache is not LoadBalanceObject")
+			}
+			return lb, nil
+		}
+	}
+	if m.probeTargets == nil || m.lbClient == nil {
+		return nil, fmt.Errorf("wait for listener's lb[%s/%s] be cached", region, id)
+	}
+	lb, err := m.lbClient.DescribeLoadBalancerWithNs(listener.Namespace, region, id, "", "")
+	if err == nil && m.lbIDCache != nil {
+		m.lbIDCache.SetDefault(key, lb)
+	}
+	return lb, err
+}
+
 func (m *MonitorHelper) setProbeTargetFromLB(req *CreateOrUpdateUptimeCheckTaskRequest,
 	listener *networkextensionv1.Listener, lbObj *cloud.LoadBalanceObject) error {
-	// NLB advertises both DNS and zone IPs. TCP and UDP probes require IP targets.
-	requiresIP := m.cloudProvider == constant.CloudAliyun &&
-		(strings.EqualFold(req.Protocol, constant.ProtocolTCP) || strings.EqualFold(req.Protocol, constant.ProtocolUDP))
+	// Use zone IPs for TCP, UDP and ICMP probes even when the load balancer publishes DNS.
+	requiresIP := m.probeTargets != nil && m.probeTargets.UseLBProbeIPs(req.Protocol)
 	if requiresIP || lbObj.DNSName == "" {
 		if len(lbObj.IPs) == 0 {
 			return fmt.Errorf("no IP available for listener's lb[%s/%s]", listener.GetRegion(), listener.Spec.LoadbalancerID)
@@ -231,7 +266,14 @@ func (m *MonitorHelper) setProbeTargetFromLB(req *CreateOrUpdateUptimeCheckTaskR
 func (m *MonitorHelper) fillCreateOrUpdateReqDefault(req *CreateOrUpdateUptimeCheckTaskRequest,
 	listener *networkextensionv1.Listener) {
 	uptimeCheckConfig := listener.Spec.ListenerAttribute.UptimeCheck
-	// set default
+	if req.Protocol == "" {
+		req.Protocol = m.defaultProbeProtocol(listener.Spec.Protocol)
+	}
+	fillProbeDefaults(req, uptimeCheckConfig, listener.Spec.Port, listener.Spec.EndPort)
+}
+
+func fillProbeDefaults(req *CreateOrUpdateUptimeCheckTaskRequest, uptimeCheckConfig *networkextensionv1.UptimeCheckConfig,
+	start, end int) {
 	if req.Config.Period == 0 {
 		req.Config.Period = 60
 	}
@@ -244,17 +286,10 @@ func (m *MonitorHelper) fillCreateOrUpdateReqDefault(req *CreateOrUpdateUptimeCh
 	if req.Config.ResponseFormat == "" {
 		req.Config.ResponseFormat = uptimeCheckFormatRaw
 	}
-	if req.Protocol == "" {
-		if strings.ToUpper(listener.Spec.Protocol) == constant.ProtocolHTTPS {
-			req.Protocol = constant.ProtocolHTTP
-		} else {
-			req.Protocol = listener.Spec.Protocol
-		}
-	}
 	if req.Config.Port == "" || req.Config.Port == "0" {
-		req.Config.Port = strconv.Itoa(listener.Spec.Port)
-		if uptimeCheckConfig.GetPortDefine() == networkextensionv1.PortDefineLast && listener.Spec.EndPort != 0 {
-			req.Config.Port = strconv.Itoa(listener.Spec.EndPort)
+		req.Config.Port = strconv.Itoa(start)
+		if uptimeCheckConfig.GetPortDefine() == networkextensionv1.PortDefineLast && end != 0 {
+			req.Config.Port = strconv.Itoa(end)
 		}
 	}
 
@@ -262,7 +297,20 @@ func (m *MonitorHelper) fillCreateOrUpdateReqDefault(req *CreateOrUpdateUptimeCh
 	if req.Config.Method == "" {
 		req.Config.Method = httpMethodGet
 	}
+	fillHTTPProbeOptions(req, uptimeCheckConfig)
+}
 
+func (m *MonitorHelper) defaultProbeProtocol(protocol string) string {
+	if m.probeTargets != nil {
+		return m.probeTargets.DefaultProbeProtocol(protocol)
+	}
+	if strings.EqualFold(protocol, constant.ProtocolHTTPS) {
+		return constant.ProtocolHTTP
+	}
+	return protocol
+}
+
+func fillHTTPProbeOptions(req *CreateOrUpdateUptimeCheckTaskRequest, uptimeCheckConfig *networkextensionv1.UptimeCheckConfig) {
 	if uptimeCheckConfig.Authorize != nil {
 		req.Config.Authorize = &Authorize{
 			AuthType: uptimeCheckConfig.Authorize.AuthType,
@@ -291,26 +339,22 @@ func (m *MonitorHelper) fillCreateOrUpdateReqDefault(req *CreateOrUpdateUptimeCh
 		}
 	}
 
-	if len(uptimeCheckConfig.QueryParams) != 0 {
-		for _, param := range uptimeCheckConfig.QueryParams {
-			req.Config.QueryParams = append(req.Config.QueryParams, &Params{
-				IsEnabled: param.IsEnabled,
-				Key:       param.Key,
-				Value:     param.Value,
-				Desc:      param.Desc,
-			})
-		}
+	for _, param := range uptimeCheckConfig.QueryParams {
+		req.Config.QueryParams = append(req.Config.QueryParams, &Params{
+			IsEnabled: param.IsEnabled,
+			Key:       param.Key,
+			Value:     param.Value,
+			Desc:      param.Desc,
+		})
 	}
 
-	if len(uptimeCheckConfig.Headers) != 0 {
-		for _, param := range uptimeCheckConfig.Headers {
-			req.Config.Headers = append(req.Config.Headers, &Params{
-				IsEnabled: param.IsEnabled,
-				Key:       param.Key,
-				Value:     param.Value,
-				Desc:      param.Desc,
-			})
-		}
+	for _, param := range uptimeCheckConfig.Headers {
+		req.Config.Headers = append(req.Config.Headers, &Params{
+			IsEnabled: param.IsEnabled,
+			Key:       param.Key,
+			Value:     param.Value,
+			Desc:      param.Desc,
+		})
 	}
 
 	if uptimeCheckConfig.ResponseCode != "" {
@@ -353,22 +397,12 @@ func (m *MonitorHelper) compareUptimeCheckTask(cloudTask *UptimeCheckTask, creat
 	if cloudTask.Name != createReq.Name {
 		return true
 	}
-	if len(cloudTask.Nodes) != len(createReq.NodeIDList) {
+	if m.probeTargets != nil && aliyunProbeConfigChanged(cloudTask.Protocol, createReq.Protocol,
+		cloudTask.Config, createReq.Config) {
 		return true
 	}
-
-	for _, node := range cloudTask.Nodes {
-		found := false
-		for _, nodeID := range createReq.NodeIDList {
-			if node.ID == nodeID {
-				found = true
-				break
-			}
-		}
-
-		if !found {
-			return true
-		}
+	if probeNodesChanged(cloudTask.Nodes, createReq.NodeIDList) {
+		return true
 	}
 
 	if m.IndependentDataID {
@@ -378,11 +412,113 @@ func (m *MonitorHelper) compareUptimeCheckTask(cloudTask *UptimeCheckTask, creat
 		}
 	}
 
-	if cloudTask.Status != "running" {
+	// Aliyun can deploy a stopped task again when the configuration still matches.
+	return m.probeTargets == nil && cloudTask.Status != "running"
+}
+
+func probeNodesChanged(nodes []Node, ids []int64) bool {
+	if len(nodes) != len(ids) {
 		return true
 	}
-
+	for _, node := range nodes {
+		if !slices.Contains(ids, node.ID) {
+			return true
+		}
+	}
 	return false
+}
+
+func aliyunProbeConfigChanged(taskProtocol, reqProtocol string, task, req Config) bool {
+	if !strings.EqualFold(taskProtocol, reqProtocol) ||
+		task.Port != req.Port || task.Period != req.Period || task.Timeout != req.Timeout ||
+		!slices.Equal(slices.Sorted(slices.Values(task.IPList)), slices.Sorted(slices.Values(req.IPList))) ||
+		probeURLsChanged(task.URLList, req.URLList) {
+		return true
+	}
+	return protocolProbeConfigChanged(reqProtocol, task, req)
+}
+
+func protocolProbeConfigChanged(protocol string, task, req Config) bool {
+	switch strings.ToUpper(protocol) {
+	case constant.ProtocolHTTP:
+		return httpProbeConfigChanged(task, req)
+	case constant.ProtocolTCP:
+		return probePayloadChanged(task.Response, task.ResponseFormat, req.Response, req.ResponseFormat)
+	case constant.ProtocolUDP:
+		return probePayloadChanged(task.Request, task.RequestFormat, req.Request, req.RequestFormat) ||
+			probePayloadChanged(task.Response, task.ResponseFormat, req.Response, req.ResponseFormat)
+	default:
+		return false
+	}
+}
+
+func probePayloadChanged(task, taskFormat, req, reqFormat string) bool {
+	return task != req || task != "" && cmp.Or(taskFormat, uptimeCheckFormatRaw) != cmp.Or(reqFormat, uptimeCheckFormatRaw)
+}
+
+func probeURLsChanged(task, req []string) bool {
+	return !slices.Equal(slices.Compact(slices.Sorted(slices.Values(task))),
+		slices.Compact(slices.Sorted(slices.Values(req))))
+}
+
+func httpProbeConfigChanged(task, req Config) bool {
+	taskAuthType, taskAuth := effectiveProbeAuth(task.Authorize)
+	reqAuthType, reqAuth := effectiveProbeAuth(req.Authorize)
+	taskBody, reqBody := effectiveProbeBody(task.Body), effectiveProbeBody(req.Body)
+	return cmp.Or(task.Method, httpMethodGet) != cmp.Or(req.Method, httpMethodGet) ||
+		cmp.Or(task.ResponseCode, "200") != cmp.Or(req.ResponseCode, "200") ||
+		taskAuthType != reqAuthType || taskAuth != reqAuth ||
+		taskBody.DataType != reqBody.DataType || taskBody.Content != reqBody.Content ||
+		taskBody.ContentType != reqBody.ContentType || !equalProbeParams(taskBody.Params, reqBody.Params) ||
+		!equalProbeParams(task.QueryParams, req.QueryParams) || !equalProbeParams(task.Headers, req.Headers)
+}
+
+func effectiveProbeAuth(auth *Authorize) (string, AuthConfig) {
+	if auth == nil {
+		return "", AuthConfig{}
+	}
+	var config AuthConfig
+	if auth.AuthConfig != nil {
+		config = *auth.AuthConfig
+	}
+	switch auth.AuthType {
+	case "basic_auth":
+		return auth.AuthType, AuthConfig{UserName: config.UserName, PassWord: config.PassWord}
+	case "bearer_token":
+		return auth.AuthType, AuthConfig{Token: config.Token}
+	default:
+		return "", AuthConfig{}
+	}
+}
+
+func effectiveProbeBody(body *Body) Body {
+	if body == nil {
+		return Body{}
+	}
+	switch body.DataType {
+	case "raw":
+		return Body{DataType: body.DataType, Content: body.Content, ContentType: body.ContentType}
+	case "form_data", "x_www_form_urlencoded":
+		return Body{DataType: body.DataType, Params: body.Params}
+	default:
+		return Body{}
+	}
+}
+
+// equalProbeParams compares enabled key/value pairs in order, preserving repeated keys.
+func equalProbeParams(task, req []*Params) bool {
+	enabled := func(param *Params) bool { return param != nil && param.IsEnabled }
+	for _, param := range task {
+		if !enabled(param) {
+			continue
+		}
+		next := slices.IndexFunc(req, enabled)
+		if next < 0 || param.Key != req[next].Key || param.Value != req[next].Value {
+			return false
+		}
+		req = req[next+1:]
+	}
+	return !slices.ContainsFunc(req, enabled)
 }
 
 func (m *MonitorHelper) genUptimeCheckTaskName(listener *networkextensionv1.Listener, bcsClusterID string) string {

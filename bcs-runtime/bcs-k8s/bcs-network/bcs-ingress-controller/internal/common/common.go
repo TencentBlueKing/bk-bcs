@@ -21,6 +21,8 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
@@ -117,6 +119,17 @@ func GetPortPoolListenerLabelKey(portPoolName, itemName string) string {
 // else return default layer
 // Now it only used for azure sdk
 func GetIngressProtocolLayer(ingress *networkextensionv1.Ingress) string {
+	transportCnt, applicationCnt := countIngressProtocols(ingress)
+	if transportCnt == 0 && (applicationCnt != 0 || len(ingress.Spec.PortMappings) == 0) {
+		return constant.ProtocolLayerApplication
+	}
+	if applicationCnt == 0 {
+		return constant.ProtocolLayerTransport
+	}
+	return constant.ProtocolLayerDefault
+}
+
+func countIngressProtocols(ingress *networkextensionv1.Ingress) (int, int) {
 	transportCnt := 0
 	applicationCnt := 0
 	for _, rule := range ingress.Spec.Rules {
@@ -135,15 +148,7 @@ func GetIngressProtocolLayer(ingress *networkextensionv1.Ingress) string {
 			applicationCnt++
 		}
 	}
-
-	// portMapping only support tcp&udp
-	if transportCnt == 0 && len(ingress.Spec.PortMappings) == 0 {
-		return constant.ProtocolLayerApplication
-	}
-	if applicationCnt == 0 {
-		return constant.ProtocolLayerTransport
-	}
-	return constant.ProtocolLayerDefault
+	return transportCnt, applicationCnt
 }
 
 // GetPortPoolItemProtocols return protocol list of portpool item.protocol
@@ -199,4 +204,44 @@ func InLayer7Protocol(protocol string) bool {
 	}
 
 	return false
+}
+
+// GetIngressPortMappingRange returns the half-open port range claimed by mapping.
+func GetIngressPortMappingRange(mapping networkextensionv1.IngressPortMapping) (int, int) {
+	segmentLength := mapping.SegmentLength
+	if segmentLength == 0 {
+		segmentLength = 1
+	}
+	return mapping.StartPort + mapping.StartIndex*segmentLength,
+		mapping.StartPort + mapping.EndIndex*segmentLength
+}
+
+// FindPodHostPort returns a positive host port matching the target port and transport protocol.
+func FindPodHostPort(pod *corev1.Pod, target intstr.IntOrString, protocol string) int32 {
+	if pod == nil {
+		return 0
+	}
+	for _, container := range pod.Spec.Containers {
+		for _, cp := range container.Ports {
+			matchesTarget := cp.ContainerPort == int32(target.IntValue())
+			if target.Type == intstr.String {
+				matchesTarget = cp.Name == target.StrVal
+			}
+			if matchesTarget && PodHostPortMatches(cp, protocol) {
+				return cp.HostPort
+			}
+		}
+	}
+	return 0
+}
+
+// PodHostPortMatches requires a positive HostPort and treats omitted protocol and TCP_SSL as TCP.
+func PodHostPortMatches(port corev1.ContainerPort, protocol string) bool {
+	if port.HostPort <= 0 {
+		return false
+	}
+	if strings.EqualFold(protocol, constant.ProtocolUDP) {
+		return strings.EqualFold(string(port.Protocol), constant.ProtocolUDP)
+	}
+	return port.Protocol == "" || strings.EqualFold(string(port.Protocol), constant.ProtocolTCP)
 }

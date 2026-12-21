@@ -144,15 +144,15 @@ func (cpl *CachePortList) GetAllocatedPortNum() int {
 
 // IsPortFree to see if port is free with given start port and end port
 func (cpl *CachePortList) IsPortFree(startPort, endPort int) bool {
-	for _, port := range cpl.Ports {
-		if port.IsMatched(startPort, endPort) {
-			if !port.IsUsed() {
-				return true
-			}
-			return false
-		}
+	if len(cpl.Ports) == 0 {
+		return false
 	}
-	return false
+	index := (startPort - cpl.StartPort) / cpl.SegmentLength
+	if index < 0 || index >= len(cpl.Ports) {
+		return false
+	}
+	port := cpl.Ports[index]
+	return port.IsMatched(startPort, endPort) && !port.IsUsed()
 }
 
 // Allocate allocate one cache port by start port and end port

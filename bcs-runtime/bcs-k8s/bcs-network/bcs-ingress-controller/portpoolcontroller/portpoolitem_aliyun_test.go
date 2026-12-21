@@ -255,6 +255,12 @@ func TestAliyunPoolListenerOwnership(t *testing.T) {
 			now := metav1.Now()
 			li.DeletionTimestamp = &now
 		}, msg: "is being deleted"},
+		{name: "foreign owner name", change: func(li *netextv1.Listener) {
+			li.Labels[netextv1.LabelKeyForOwnerName] = "another-pool"
+		}, msg: "owned by another resource"},
+		{name: "foreign owner kind", change: func(li *netextv1.Listener) {
+			li.Labels[netextv1.LabelKeyForOwnerKind] = constant.KindIngress
+		}, msg: "owned by another resource"},
 		{name: "missing owner name", change: func(li *netextv1.Listener) {
 			delete(li.Labels, netextv1.LabelKeyForOwnerName)
 		}, msg: "owned by another resource"},

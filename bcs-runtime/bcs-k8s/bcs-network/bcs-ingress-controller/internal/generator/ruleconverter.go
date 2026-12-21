@@ -32,7 +32,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
-	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/ibm"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/metrics"
@@ -62,9 +61,11 @@ type RuleConverter struct {
 	// eventer send event
 	eventer record.EventRecorder
 
-	ingress      *networkextensionv1.Ingress
-	cloud        string
-	tcpSNIRoutes bool
+	ingress              *networkextensionv1.Ingress
+	cloud                string
+	tcpSNIRoutes         bool
+	protocolListenerName bool
+	requiresHostPort     bool
 }
 
 // NewRuleConverter create rule converter
@@ -223,11 +224,7 @@ func (rc *RuleConverter) generateListenerRule(l7Routes []networkextensionv1.Laye
 func (rc *RuleConverter) generate4LayerListener(region, lbID string) (*networkextensionv1.Listener, error) {
 	li := &networkextensionv1.Listener{}
 
-	if rc.isTCPUDPPortReuse {
-		li.SetName(common.GetListenerNameWithProtocol(lbID, rc.rule.Protocol, rc.rule.Port, 0))
-	} else {
-		li.SetName(common.GetListenerName(lbID, rc.rule.Port))
-	}
+	li.SetName(rc.layer4ListenerName(lbID))
 	li.SetNamespace(rc.ingressNamespace)
 	// set ingress name in labels
 	// the ingress name in labels is used for checking conficts
@@ -274,6 +271,14 @@ func (rc *RuleConverter) generate4LayerListener(region, lbID string) (*networkex
 	}
 	li.Spec.TargetGroup = targetGroup
 	return li, nil
+}
+
+func (rc *RuleConverter) layer4ListenerName(lbID string) string {
+	if rc.isTCPUDPPortReuse ||
+		rc.protocolListenerName {
+		return common.GetListenerNameWithProtocol(lbID, rc.rule.Protocol, rc.rule.Port, 0)
+	}
+	return common.GetListenerName(lbID, rc.rule.Port)
 }
 
 // generate target group info
@@ -470,12 +475,12 @@ func (rc *RuleConverter) generateBackends(matchedEps []federationv1.MultiCluster
 				}
 				var newBackend networkextensionv1.ListenerBackend
 				if svcRoute.HostPort {
-					if port.HostPort == nil {
+					if port.HostPort == nil || (rc.requiresHostPort && *port.HostPort == 0) {
 						blog.Warnf("hostPort is true, but not found related definition in port [%s]",
-							*port.Name)
+							svcPort.TargetPort.String())
 						rc.eventf(rc.ingress, k8scorev1.EventTypeWarning, constant.EventIngressBindFailed,
 							fmt.Sprintf("hostPort is true, but not found related definition in port [%s]",
-								*port.Name))
+								svcPort.TargetPort.String()))
 						continue
 					}
 					newBackend = networkextensionv1.ListenerBackend{
@@ -546,7 +551,7 @@ func (rc *RuleConverter) getSubsetBackends(
 		subset.GetWeight(), svcRoute)
 }
 
-func matchPodBackend(pod *k8scorev1.Pod, svcPort *k8scorev1.ServicePort, weight int,
+func (rc *RuleConverter) matchPodBackend(pod *k8scorev1.Pod, svcPort *k8scorev1.ServicePort, weight int,
 	hostPortMode bool) (networkextensionv1.ListenerBackend, bool) {
 	targetInt := int32(svcPort.TargetPort.IntValue())
 	targetStr := svcPort.TargetPort.String()
@@ -584,7 +589,11 @@ func (rc *RuleConverter) emitMissingPodPort(pod *k8scorev1.Pod, svcPort *k8score
 func (rc *RuleConverter) appendPodPortBackend(backends []networkextensionv1.ListenerBackend, pod *k8scorev1.Pod,
 	svcPort *k8scorev1.ServicePort, backendWeight int, hostPortMode, requireHostPort bool) []networkextensionv1.ListenerBackend {
 	if requireHostPort {
-		hostPort := ibm.FindPodHostPort(pod, svcPort.TargetPort, string(svcPort.Protocol))
+		var hostPort int32
+		// The shared lookup treats non-UDP protocols as TCP.
+		if !rc.requiresHostPort || svcPort.Protocol != k8scorev1.ProtocolSCTP {
+			hostPort = common.FindPodHostPort(pod, svcPort.TargetPort, string(svcPort.Protocol))
+		}
 		if hostPort == 0 {
 			rc.emitMissingPodPort(pod, svcPort, true)
 			return backends
@@ -603,7 +612,7 @@ func (rc *RuleConverter) appendPodPortBackend(backends []networkextensionv1.List
 			Weight: backendWeight,
 		})
 	}
-	if backend, ok := matchPodBackend(pod, svcPort, backendWeight, hostPortMode); ok {
+	if backend, ok := rc.matchPodBackend(pod, svcPort, backendWeight, hostPortMode); ok {
 		return append(backends, backend)
 	}
 	rc.emitMissingPodPort(pod, svcPort, false)
@@ -623,9 +632,10 @@ func (rc *RuleConverter) getServiceBackendsFromPods(
 	}
 
 	var retBackends []networkextensionv1.ListenerBackend
-	requireHostPort := rc.cloud == constant.CloudIBM
+	isIBM := rc.cloud == constant.CloudIBM
+	requireHostPort := (isIBM || rc.requiresHostPort) && svcRoute.HostPort
 	for _, pod := range podList {
-		if requireHostPort && (!svcRoute.HostPort || pod.Status.HostIP == "") {
+		if (isIBM && !svcRoute.HostPort) || (requireHostPort && pod.Status.HostIP == "") {
 			continue
 		}
 		if !rc.checkPodNeedHandle(pod) {

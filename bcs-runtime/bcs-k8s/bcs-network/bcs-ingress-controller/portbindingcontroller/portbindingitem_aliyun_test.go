@@ -18,9 +18,11 @@ import (
 	"time"
 
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
+	"github.com/stretchr/testify/require"
 	k8scorev1 "k8s.io/api/core/v1"
 	k8smetav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	k8sfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -216,4 +218,68 @@ func TestNoReleaseBeforeConfirmed(t *testing.T) {
 		t.Fatalf("release count %d", before-got)
 	}
 	assertNextPort(t, cache, item, false)
+}
+
+// TestBindAfterListenerReplacement verifies an existing binding keeps retrying through Listener replacement.
+func TestBindAfterListenerReplacement(t *testing.T) {
+	ctx := context.Background()
+	item := testItem()
+	item.RsStartPort = 8080
+	item.PoolItemLoadBalancers = append(item.PoolItemLoadBalancers,
+		&networkextensionv1.IngressLoadBalancer{LoadbalancerID: "lb-2"})
+	binding := testBinding(item, nil)
+	binding.DeletionTimestamp = nil
+	binding.Status.Status = constant.PortBindingStatusReady
+	binding.Status.PortBindingStatusList = []*networkextensionv1.PortBindingStatusItem{{
+		PoolName: item.PoolName, PoolNamespace: item.PoolNamespace, PoolItemName: item.PoolItemName,
+		StartPort: item.StartPort, Status: constant.PortBindingItemStatusReady,
+	}}
+	first := listenerFor(item, "lb-1", true, true, "")
+	deleting := listenerFor(item, "lb-2", true, true, "")
+	now := k8smetav1.Now()
+	deleting.DeletionTimestamp = &now
+	deleting.Finalizers = []string{constant.FinalizerNameBcsIngressController}
+	pod := &k8scorev1.Pod{
+		ObjectMeta: k8smetav1.ObjectMeta{
+			Name: binding.Name, Namespace: binding.Namespace,
+			Annotations: map[string]string{constant.AnnotationForPortPool: item.PoolName},
+		},
+		Status: k8scorev1.PodStatus{PodIP: first.Spec.TargetGroup.Backends[0].IP},
+	}
+	pool := &networkextensionv1.PortPool{ObjectMeta: k8smetav1.ObjectMeta{Name: item.PoolName, Namespace: item.PoolNamespace}}
+	cli := testClient(t, pool, binding, pod, first, deleting)
+	reconciler := testReconciler(cli, testCache(t, item))
+	req := ctrl.Request{NamespacedName: client.ObjectKey{Namespace: binding.Namespace, Name: binding.Name}}
+	listenerKey := client.ObjectKey{Namespace: deleting.Namespace, Name: deleting.Name}
+
+	result, err := reconciler.Reconcile(req)
+	require.NoError(t, err)
+	require.True(t, result.Requeue)
+	require.NoError(t, cli.Get(ctx, req.NamespacedName, binding))
+	require.Equal(t, constant.PortBindingItemStatusNotReady, binding.Status.PortBindingStatusList[0].Status)
+	stored := &networkextensionv1.Listener{}
+	require.NoError(t, cli.Get(ctx, listenerKey, stored))
+	require.Equal(t, deleting.Spec, stored.Spec)
+	require.Equal(t, deleting.Status, stored.Status)
+
+	// The replacement can sync its empty target before the binding reattaches its backend.
+	require.NoError(t, cli.Delete(ctx, stored))
+	replacement := listenerFor(item, "lb-2", true, false, "")
+	replacement.Labels = nil
+	require.NoError(t, cli.Create(ctx, replacement))
+	result, err = reconciler.Reconcile(req)
+	require.NoError(t, err)
+	require.True(t, result.Requeue)
+	require.NoError(t, cli.Get(ctx, listenerKey, replacement))
+	require.Equal(t, first.Spec.TargetGroup, replacement.Spec.TargetGroup)
+	require.Equal(t, networkextensionv1.ListenerStatusNotSynced, replacement.Status.Status)
+	require.Equal(t, binding.Name, replacement.Labels[networkextensionv1.LabelKeyForSourceName])
+
+	replacement.Status.Status = networkextensionv1.ListenerStatusSynced
+	require.NoError(t, cli.Update(ctx, replacement))
+	result, err = reconciler.Reconcile(req)
+	require.NoError(t, err)
+	require.False(t, result.Requeue)
+	require.NoError(t, cli.Get(ctx, req.NamespacedName, binding))
+	require.Equal(t, constant.PortBindingItemStatusReady, binding.Status.PortBindingStatusList[0].Status)
 }

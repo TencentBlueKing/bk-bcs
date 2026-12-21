@@ -125,13 +125,7 @@ func getTestConflictIngress() *networkextensionv1.Ingress {
 // TestValidatePortPool test validate port pool
 func TestValidatePortPool(t *testing.T) {
 	newScheme := runtime.NewScheme()
-	newScheme.AddKnownTypes(
-		networkextensionv1.GroupVersion,
-		&networkextensionv1.PortPool{},
-		&networkextensionv1.PortPoolList{},
-		&networkextensionv1.Ingress{},
-		&networkextensionv1.IngressList{},
-	)
+	require.NoError(t, networkextensionv1.AddToScheme(newScheme))
 	cli := k8sfake.NewFakeClientWithScheme(newScheme)
 	mockCloud := cloudmock.NewMockLoadBalance(gomock.NewController(t))
 	mockCloud.EXPECT().IsNamespaced().Return(false).AnyTimes()
@@ -141,22 +135,16 @@ func TestValidatePortPool(t *testing.T) {
 	converter, err := generator.NewIngressConverter(
 		&generator.IngressConverterOpt{DefaultRegion: "test-region", Cloud: constant.CloudTencent},
 		cli, nil, mockCloud, nil, gocache.New(time.Minute, 0), gocache.New(time.Minute, 0), eventer)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	server := &Server{
 		k8sClient:        cli,
 		ingressConverter: converter,
 		conflictHandler:  conflicthandler.NewConflictHandler(true, false, "test-region", cli, converter, eventer),
 	}
 	for _, pool := range getTestExistedPortPools() {
-		if err := cli.Create(context.Background(), &pool); err != nil {
-			t.Fatalf("create %v failed, err %s", pool, err.Error())
-		}
+		require.NoError(t, cli.Create(context.Background(), &pool), "create %v", pool)
 	}
-	if err := cli.Create(context.Background(), getTestConflictIngress()); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, cli.Create(context.Background(), getTestConflictIngress()))
 	// The declaring pool owns its generated listener ports and is skipped during an update.
 	ownPool := &networkextensionv1.PortPool{
 		ObjectMeta: k8smetav1.ObjectMeta{Name: "pool1234", Namespace: "ns2"},
@@ -164,9 +152,7 @@ func TestValidatePortPool(t *testing.T) {
 			{ItemName: "item1234", LoadBalancerIDs: []string{"lb-test2"}, StartPort: 20000, EndPort: 20001},
 		}},
 	}
-	if err := cli.Create(context.Background(), ownPool); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, cli.Create(context.Background(), ownPool))
 
 	testCases := []struct {
 		title   string
@@ -389,15 +375,12 @@ func TestValidatePortPool(t *testing.T) {
 	}
 	for _, test := range testCases {
 		t.Run(test.title, func(t *testing.T) {
-			if err := server.validatePortPool(test.newPool, v1.Update); err != nil {
-				if !test.hasErr {
-					t.Fatalf("expect no err, but get err %s", err.Error())
-				}
-			} else {
-				if test.hasErr {
-					t.Fatalf("expect err, but get no err")
-				}
+			err := server.validatePortPool(test.newPool, v1.Update)
+			if test.hasErr {
+				require.Error(t, err)
+				return
 			}
+			require.NoError(t, err)
 		})
 	}
 	for _, provider := range []struct {
@@ -415,12 +398,15 @@ func TestValidatePortPool(t *testing.T) {
 				converter, err := generator.NewIngressConverter(
 					&generator.IngressConverterOpt{DefaultRegion: "test-region", Cloud: provider.cloud},
 					cli, nil, mockCloud, nil, gocache.New(time.Minute, 0), gocache.New(time.Minute, 0), eventer)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				var validater cloud.Validater
-				if provider.cloud == constant.CloudIBM {
+				var wantErr bool
+				switch provider.cloud {
+				case constant.CloudIBM:
 					validater = ibm.NewValidater()
+					wantErr = protocol != "" && protocol != constant.ProtocolTCP
+				case constant.CloudAWS:
+					wantErr = protocol != constant.ProtocolTCP && protocol != constant.ProtocolUDP
 				}
 				server := &Server{ingressConverter: converter, ingressValidater: validater}
 				pool := &networkextensionv1.PortPool{Spec: networkextensionv1.PortPoolSpec{
@@ -429,11 +415,8 @@ func TestValidatePortPool(t *testing.T) {
 						StartPort: 30000, EndPort: 30001, Protocol: protocol,
 					}},
 				}}
-				wantErr := provider.cloud == constant.CloudIBM && protocol != "" && protocol != constant.ProtocolTCP ||
-					provider.cloud == constant.CloudAWS && protocol != constant.ProtocolTCP && protocol != constant.ProtocolUDP
-				if err := server.checkPortPool(pool); (err != nil) != wantErr {
-					t.Fatalf("checkPortPool() = %v, want error %t", err, wantErr)
-				}
+				err = server.checkPortPool(pool)
+				require.Equal(t, wantErr, err != nil, "checkPortPool() = %v", err)
 			})
 		}
 	}
@@ -670,4 +653,38 @@ func TestValidatePortPoolNilConverter(t *testing.T) {
 	require.NotPanics(t, func() {
 		require.NoError(t, server.validatePortPool(pool, v1.Create))
 	})
+}
+
+// TestAliyunPortPoolTCPSSL checks that a TLS Pod request can use a single-port item with a certificate.
+func TestAliyunPortPoolTCPSSL(t *testing.T) {
+	ports, err := parserAnnotation("pool/tls TCP_SSL 8080")
+	require.NoError(t, err)
+	require.Len(t, ports, 1)
+	require.Equal(t, "tls", ports[0].itemName)
+	s := &Server{ingressValidater: aliyun.NewAliyunValidater(false)}
+	for _, tc := range []struct {
+		name, mode, ca, want string
+		segment              uint32
+	}{
+		{"single one-way", "UNIDIRECTIONAL", "", "", 0},
+		{"single mutual", "MUTUAL", "ca-id", "", 1},
+		{"missing CA", "MUTUAL", "", "certCaID", 1},
+		{"port segment", "UNIDIRECTIONAL", "", "single port", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := &networkextensionv1.PortPoolItem{
+				ItemName: "tls", LoadBalancerIDs: []string{"cn-example:nlb-example"},
+				Protocol: ports[0].protocol, StartPort: 30000, EndPort: 30010, SegmentLength: tc.segment,
+				Certificate: &networkextensionv1.IngressListenerCertificate{Mode: tc.mode, CertID: "server-id", CertCaID: tc.ca},
+			}
+			err := s.checkPortPool(&networkextensionv1.PortPool{Spec: networkextensionv1.PortPoolSpec{
+				PoolItems: []*networkextensionv1.PortPoolItem{item},
+			}})
+			if tc.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.want)
+			}
+		})
+	}
 }

@@ -102,6 +102,21 @@ func TestGetIngressProtocolLayer(t *testing.T) {
 			want: constant.ProtocolLayerTransport,
 		},
 		{
+			title: "https port mapping uses application layer",
+			spec: networkextensionv1.IngressSpec{PortMappings: []networkextensionv1.IngressPortMapping{
+				{StartPort: 443, Protocol: constant.ProtocolHTTPS},
+			}},
+			want: constant.ProtocolLayerApplication,
+		},
+		{
+			title: "https mapping with tcp rule uses default layer",
+			spec: networkextensionv1.IngressSpec{
+				Rules:        []networkextensionv1.IngressRule{{Port: 9000, Protocol: constant.ProtocolTCP}},
+				PortMappings: []networkextensionv1.IngressPortMapping{{StartPort: 443, Protocol: constant.ProtocolHTTPS}},
+			},
+			want: constant.ProtocolLayerDefault,
+		},
+		{
 			title: "empty rules without port mappings use application layer",
 			spec:  networkextensionv1.IngressSpec{},
 			want:  constant.ProtocolLayerApplication,

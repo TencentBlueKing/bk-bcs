@@ -16,6 +16,7 @@ package portbindingcontroller
 import (
 	"context"
 	"fmt"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	"reflect"
 	"runtime/debug"
 	"time"
@@ -50,12 +51,12 @@ type PortBindingByPassReconciler struct {
 
 // NewPortBindingByPassReconciler create PortBindingByPassReconciler
 func NewPortBindingByPassReconciler(ctx context.Context, k8sClient client.Client,
-	eventer record.EventRecorder, opts *option.ControllerOption) *PortBindingByPassReconciler {
+	eventer record.EventRecorder, opts *option.ControllerOption, lbClient cloud.LoadBalance) *PortBindingByPassReconciler {
 	return &PortBindingByPassReconciler{
 		ctx:       ctx,
 		k8sClient: k8sClient,
 		monitorHelper: apiclient.NewPortBindingItemMonitorHelper(
-			opts.UptimeCheckDisabled, opts.Cloud,
+			opts.UptimeCheckDisabled, opts.Cloud, lbClient,
 		),
 		opts:    opts,
 		eventer: eventer,

@@ -23,8 +23,10 @@ import (
 	"testing"
 
 	"github.com/golang/mock/gomock"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -240,6 +242,61 @@ func TestUpdateNamespaceBatches(t *testing.T) {
 	cc := NewCloudCollector(lb, k8s, 30)
 	cc.update()
 	assert.Equal(t, map[string]int{"r1/first": 1, "r1/second": 1, "r1/third": 1, "r2/first": 1}, calls)
+	require.Len(t, cc.cache.Get()["lb-r1"], 1)
 	assert.Contains(t, []string{"first", "second", "third"}, cc.cache.Get()["lb-r1"][0].Namespace)
 	assert.Equal(t, "first", cc.cache.Get()["lb-r2"][0].Namespace)
+}
+
+type namespaceHealthMock struct{ cloud.LoadBalance }
+
+// BackendHealthScopedByNamespace marks health results in this fake as namespace-specific.
+func (namespaceHealthMock) BackendHealthScopedByNamespace() bool { return true }
+
+// TestAliyunSharedLBMetrics checks that both namespaces survive one scrape of a shared LB.
+func TestAliyunSharedLBMetrics(t *testing.T) {
+	first, second := newIngress("region"), newIngress("region")
+	first.Namespace, second.Namespace = "first", "second"
+	scheme := runtime.NewScheme()
+	assert.NoError(t, networkextensionv1.AddToScheme(scheme))
+	lb := mockcloud.NewMockLoadBalance(gomock.NewController(t))
+	fail := false
+	lb.EXPECT().DescribeBackendStatus("region", gomock.Any(), []string{"lb-region"}).AnyTimes().DoAndReturn(
+		func(_ string, ns string, _ []string) (map[string][]*cloud.BackendHealthStatus, error) {
+			if fail {
+				return nil, errors.New("health query failed")
+			}
+			status := cloud.BackendHealthStatusHealthy
+			if ns == "first" {
+				status = cloud.BackendHealthStatusUnhealthy
+			}
+			return map[string][]*cloud.BackendHealthStatus{
+				"lb-region": {{ListenerID: "listener", Namespace: ns, Status: status}},
+			}, nil
+		})
+	cc := NewCloudCollector(namespaceHealthMock{lb}, fake.NewFakeClientWithScheme(scheme, first, second), 30)
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(cc)
+	cc.update()
+	assertAliyunSharedLBScrape(t, registry)
+	fail = true
+	cc.update()
+	assertAliyunSharedLBScrape(t, registry)
+}
+
+// assertAliyunSharedLBScrape checks unique Prometheus labels and conservative health.
+func assertAliyunSharedLBScrape(t *testing.T, registry *prometheus.Registry) {
+	t.Helper()
+	metrics, err := registry.Gather()
+	if !assert.NoError(t, err) || !assert.Len(t, metrics, 1) {
+		return
+	}
+	values := make(map[string]float64)
+	for _, metric := range metrics[0].GetMetric() {
+		for _, label := range metric.GetLabel() {
+			if label.GetName() == "namespace" {
+				values[label.GetValue()] = metric.GetGauge().GetValue()
+			}
+		}
+	}
+	assert.Equal(t, map[string]float64{"first": 0, "second": 1}, values)
 }

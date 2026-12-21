@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/mock"
@@ -54,7 +56,7 @@ func TestItemListenerReadiness(t *testing.T) {
 					Protocol: config.protocol,
 				}
 				ln := h.generateListener("region", "lb", constant.ProtocolTCP, "item", 38080, 0, nil)
-				ln.Status = netextv1.ListenerStatus{ListenerID: tc.id, Status: tc.status, Msg: tc.message}
+				ln.Status.ListenerID, ln.Status.Status, ln.Status.Msg = tc.id, tc.status, tc.message
 				h.K8sClient = newPoolFake(t, ln)
 				got, retry := h.ensurePortPoolItem(item, nil)
 				ready := tc.id != "" && (config.cloud != constant.CloudIBM || tc.ready)
@@ -167,7 +169,7 @@ func TestItemBoundListenerReadiness(t *testing.T) {
 				require.NoError(t, h.K8sClient.Create(context.Background(), first))
 			}
 			err := h.ensureListeners("region", "lb", item)
-			require.Equal(t, tc.ready, err == nil)
+			require.Equal(t, tc.ready, err == nil, err)
 			if tc.missing {
 				created := &netextv1.Listener{}
 				require.NoError(t, h.K8sClient.Get(context.Background(),
@@ -192,6 +194,61 @@ func TestItemBindingReadFailure(t *testing.T) {
 				require.NoError(t, err)
 			}
 		})
+	}
+}
+
+// TestAliyunPoolCertResync checks that updated certificates are queued for sync.
+func TestAliyunPoolCertResync(t *testing.T) {
+	h := &PortPoolItemHandler{Cloud: constant.CloudAliyun, PortPoolName: "pool", Namespace: "default"}
+	item := &netextv1.PortPoolItem{ItemName: "item", Protocol: constant.ProtocolTCPSSL, StartPort: 38080, EndPort: 38081,
+		Certificate: &netextv1.IngressListenerCertificate{CertID: "cert-new"}}
+	old := h.generateListener("region", "nlb-test", item.Protocol, item.ItemName, item.StartPort, 0,
+		&netextv1.IngressListenerCertificate{CertID: "cert-old"})
+	old.Status.ListenerID, old.Status.Status = "lsn-test", netextv1.ListenerStatusSynced
+	h.K8sClient = newPoolFake(t, old)
+	require.NoError(t, h.ensureListeners("region", "nlb-test", item))
+	var found netextv1.Listener
+	require.NoError(t, h.K8sClient.Get(context.Background(), types.NamespacedName{Namespace: old.Namespace, Name: old.Name}, &found))
+	require.Equal(t, netextv1.ListenerStatusNotSynced, found.Status.Status)
+	require.Equal(t, "lsn-test", found.Status.ListenerID)
+	require.Equal(t, item.Certificate, found.Spec.Certificate)
+}
+
+// TestPoolListenerWithoutStatusPool repairs labels on the existing Listener.
+func TestPoolListenerWithoutStatusPool(t *testing.T) {
+	for _, provider := range []string{constant.CloudTencent, constant.CloudAliyun} {
+		t.Run(provider, func(t *testing.T) {
+			h := &PortPoolItemHandler{Cloud: provider, PortPoolName: "pool", Namespace: "default"}
+			item := &netextv1.PortPoolItem{ItemName: "item", Protocol: constant.ProtocolTCP, StartPort: 38080, EndPort: 38081}
+			li := h.generateListener("region", "lb-test", item.Protocol, item.ItemName, item.StartPort, 0, nil)
+			li.Status = netextv1.ListenerStatus{ListenerID: "lsn-test", Status: netextv1.ListenerStatusSynced}
+			itemLabel := common.GetPortPoolListenerLabelKey(h.PortPoolName, item.ItemName)
+			delete(li.Labels, itemLabel)
+			if provider != constant.CloudAliyun {
+				delete(li.Labels, netextv1.LabelKeyForOwnerKind)
+				delete(li.Labels, netextv1.LabelKeyForOwnerName)
+			}
+			h.K8sClient = newPoolFake(t, li)
+
+			require.NoError(t, h.ensureListeners("region", "lb-test", item))
+			require.NoError(t, h.ensureListeners("region", "lb-test", item))
+			var found netextv1.Listener
+			key := types.NamespacedName{Namespace: li.Namespace, Name: li.Name}
+			require.NoError(t, h.K8sClient.Get(context.Background(), key, &found))
+			require.Equal(t, li.Status, found.Status)
+			require.Equal(t, netextv1.LabelValueForPortPoolItemName, found.Labels[itemLabel])
+			require.Equal(t, constant.KindPortPool, found.Labels[netextv1.LabelKeyForOwnerKind])
+			require.Equal(t, h.PortPoolName, found.Labels[netextv1.LabelKeyForOwnerName])
+		})
+	}
+}
+
+// TestPoolMessageLimit keeps multibyte status messages valid within the byte limit.
+func TestPoolMessageLimit(t *testing.T) {
+	for _, msg := range []string{strings.Repeat("a", 1024), strings.Repeat("待", 400)} {
+		got := poolItemMessage(msg)
+		require.LessOrEqual(t, len(got), 1024)
+		require.True(t, utf8.ValidString(got))
 	}
 }
 
@@ -273,4 +330,9 @@ func assertAliyunPoolDetach(t *testing.T, h *PortPoolItemHandler, keep, detach, 
 		&netextv1.Listener{}); !k8serrors.IsNotFound(err) {
 		t.Fatalf("removed listener lookup error = %v, want not found", err)
 	}
+}
+
+// TestPoolMessageInvalidUTF8 checks truncation even if no leading byte starts a rune.
+func TestPoolMessageInvalidUTF8(t *testing.T) {
+	require.Equal(t, "...", poolItemMessage(strings.Repeat("\x80", 1100)))
 }

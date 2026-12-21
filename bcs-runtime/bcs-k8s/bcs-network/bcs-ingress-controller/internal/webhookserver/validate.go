@@ -80,8 +80,7 @@ func (s *Server) checkPortPool(newPool *networkextensionv1.PortPool) error {
 		return fmt.Errorf("only support allocate policy in ['default', 'average', ''], " +
 			"empty policy is regarded as default")
 	}
-	// key: lbID-port, value: itemName
-	lbPortMap := make(map[string]string)
+	lbItems := make(map[string][]*networkextensionv1.PortPoolItem)
 	itemNameMap := make(map[string]struct{})
 	for _, item := range newPool.Spec.PoolItems {
 		if err := item.Validate(); err != nil {
@@ -93,19 +92,12 @@ func (s *Server) checkPortPool(newPool *networkextensionv1.PortPool) error {
 			}
 			return fmt.Errorf("too many port segment for item %s", item.ItemName)
 		}
-		isARN, err := checkPoolItemLBs(s.ingressValidater, newPool, item, lbPortMap, itemNameMap)
+		isARN, err := checkPoolItemLBs(item, lbItems, itemNameMap)
 		if err != nil {
 			return err
 		}
 		if err := checkPoolItemProtocol(item, isARN); err != nil {
 			return err
-		}
-	}
-	if len(newPool.Spec.PoolItems) == 0 {
-		if validator, ok := s.ingressValidater.(cloud.PortPoolItemValidater); ok {
-			if ok, msg := validator.IsPortPoolItemValid(newPool, nil, ""); !ok {
-				return fmt.Errorf("%s", msg)
-			}
 		}
 	}
 	if pv, ok := s.ingressValidater.(cloud.PortPoolValidater); ok {
@@ -116,35 +108,29 @@ func (s *Server) checkPortPool(newPool *networkextensionv1.PortPool) error {
 	return nil
 }
 
-func checkPoolItemLBs(validater cloud.Validater, newPool *networkextensionv1.PortPool,
-	item *networkextensionv1.PortPoolItem, lbPortMap map[string]string,
+func checkPoolItemLBs(item *networkextensionv1.PortPoolItem, lbItems map[string][]*networkextensionv1.PortPoolItem,
 	itemNameMap map[string]struct{}) (bool, error) {
 	if _, ok := itemNameMap[item.ItemName]; ok {
 		return false, fmt.Errorf("duplicated item name %s", item.ItemName)
 	}
 	itemNameMap[item.ItemName] = struct{}{}
-	validator, hasProviderValidation := validater.(cloud.PortPoolItemValidater)
 	isARN := false
 	for _, lbIDStr := range item.LoadBalancerIDs {
 		lbID, err := getLbIDFromRegionID(lbIDStr)
 		if err != nil {
 			return false, fmt.Errorf("lbIDStr %s of item %s is invalid", lbIDStr, item.ItemName)
 		}
-		if hasProviderValidation {
-			if ok, msg := validator.IsPortPoolItemValid(newPool, item, lbIDStr); !ok {
-				return false, fmt.Errorf("%s", msg)
+		if item.StartPort >= item.EndPort {
+			continue
+		}
+		key := common.GetListenerName(lbID, 0)
+		for _, previous := range lbItems[key] {
+			if item.StartPort < previous.EndPort && previous.StartPort < item.EndPort {
+				return false, fmt.Errorf("lbID %s of item %s conflicts with id of item %s", lbID, item.ItemName, previous.ItemName)
 			}
 		}
-		for port := item.StartPort; port < item.EndPort; port++ {
-			lbPort := common.GetListenerName(lbID, int(port))
-			if itemName, ok := lbPortMap[lbPort]; ok {
-				return false, fmt.Errorf("lbID %s of item %s conflicts with id of item %s", lbID, item.ItemName, itemName)
-			}
-			if arn.IsARN(lbID) {
-				isARN = true
-			}
-			lbPortMap[lbPort] = item.ItemName
-		}
+		isARN = isARN || arn.IsARN(lbID)
+		lbItems[key] = append(lbItems[key], item)
 	}
 	return isARN, nil
 }

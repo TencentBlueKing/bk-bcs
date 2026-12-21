@@ -21,6 +21,8 @@ import (
 	"testing"
 
 	"github.com/emicklei/go-restful"
+	"github.com/golang/mock/gomock"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,6 +31,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/aliyun"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/mock"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/generator"
@@ -164,6 +169,79 @@ func TestCheckBindStatus(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestCheckBindStatusAliyunQUIC compares HTTP status with reconciled HTTPS and QUIC listeners.
+func TestCheckBindStatusAliyunQUIC(t *testing.T) {
+	const (
+		lbID, region = "alb-example", "region"
+		namespace    = "default"
+		servicePort  = 80
+	)
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	require.NoError(t, corev1.AddToScheme(scheme))
+	labels := map[string]string{"app": "backend"}
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "backend", Namespace: namespace},
+		Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeNodePort, Selector: labels,
+			Ports: []corev1.ServicePort{{Port: servicePort, NodePort: 30080}}},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "backend-0", Namespace: namespace, Labels: labels},
+		Status:     corev1.PodStatus{HostIP: "192.0.2.1"},
+	}
+	cert := &v1.IngressListenerCertificate{Mode: "UNIDIRECTIONAL", CertID: "cert-example"}
+	ingress := &v1.Ingress{
+		ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: namespace,
+			Annotations: map[string]string{v1.AnnotationKeyForLoadbalanceIDs: lbID}},
+		Spec: v1.IngressSpec{Rules: []v1.IngressRule{
+			{Port: 443, Protocol: constant.ProtocolHTTPS, Certificate: cert},
+			{Port: 443, Protocol: constant.ProtocolQUIC, Certificate: cert, Services: []v1.ServiceRoute{{
+				ServiceName: service.Name, ServiceNamespace: service.Namespace, ServicePort: servicePort,
+			}}},
+		}},
+	}
+	validater := aliyun.NewAliyunValidater(false)
+	ok, msg := validater.IsIngressValid(ingress)
+	require.True(t, ok, msg)
+	ok, msg = validater.CheckNoConflictsInIngress(ingress)
+	require.True(t, ok, msg)
+	cli := fake.NewFakeClientWithScheme(scheme, ingress, service, pod)
+	lbClient := mock.NewMockLoadBalance(gomock.NewController(t))
+	lbClient.EXPECT().IsNamespaced().Return(false).AnyTimes()
+	lbClient.EXPECT().DescribeLoadBalancer(region, lbID, "", constant.ProtocolLayerApplication).
+		Return(&cloud.LoadBalanceObject{LbID: lbID, Region: region}, nil)
+	reconciler, err := generator.NewIngressConverter(&generator.IngressConverterOpt{
+		DefaultRegion: region, Cloud: constant.CloudAliyun,
+	}, cli, validater, lbClient, nil, nil, nil, nil)
+	require.NoError(t, err)
+	_, err = reconciler.ProcessUpdateIngress(ingress)
+	require.NoError(t, err)
+	listeners := &v1.ListenerList{}
+	require.NoError(t, cli.List(ctx, listeners))
+	require.Len(t, listeners.Items, 2)
+	require.ElementsMatch(t, []string{constant.ProtocolHTTPS, constant.ProtocolQUIC},
+		[]string{listeners.Items[0].Spec.Protocol, listeners.Items[1].Spec.Protocol})
+	for i := range listeners.Items {
+		listeners.Items[i].Status.Status = v1.ListenerStatusSynced
+		require.NoError(t, cli.Update(ctx, &listeners.Items[i]))
+	}
+
+	ws := new(restful.WebService).Path("/ingresscontroller")
+	InitRouters(ws, &HttpServerClient{
+		Mgr:                bindStatusManager{cli: cli},
+		IngressLiConverter: NewBindStatusConverter(cli, constant.CloudAliyun, false, false, "", validater),
+	})
+	container := restful.NewContainer()
+	container.Add(ws)
+	req := httptest.NewRequest(http.MethodGet,
+		fmt.Sprintf("/ingresscontroller/api/v1/check_bind_status?ingress_name=%s&ingress_namespace=%s",
+			ingress.Name, ingress.Namespace), nil)
+	rec := httptest.NewRecorder()
+	container.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }
 
 func syncedBindStatusListener(ingress *v1.Ingress, lbID string, port, backendPort int) *v1.Listener {

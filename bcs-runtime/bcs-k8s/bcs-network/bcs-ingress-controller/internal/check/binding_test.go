@@ -169,3 +169,15 @@ func TestCollectUniqueCertIDs(t *testing.T) {
 		t.Fatalf("expected 2 unique cert IDs, got %d", len(ids))
 	}
 }
+
+// TestSSLBindingProtocolCase retains the declared case in certificate metric labels.
+func TestSSLBindingProtocolCase(t *testing.T) {
+	for _, protocol := range []string{"hTtPs", "tcp_ssl", "Quic"} {
+		ingress := &networkextensionv1.Ingress{Spec: networkextensionv1.IngressSpec{
+			Rules: []networkextensionv1.IngressRule{{Protocol: protocol, Certificate: certBlock("cert", "", "")}},
+		}}
+		if got := expandIngressBindings(ingress); len(got) != 1 || got[0].Protocol != protocol {
+			t.Errorf("bindings for %q = %+v", protocol, got)
+		}
+	}
+}

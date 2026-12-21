@@ -192,38 +192,19 @@ func isPodOwner(kind, name string, pod *k8scorev1.Pod) bool {
 // MatchLbStrWithID check region info format
 func MatchLbStrWithID(cloud string, lbID string) bool {
 	// should not include space and newline
-	if strings.Contains(lbID, "\n") || strings.Contains(lbID, " ") || len(lbID) == 0 {
+	if lbID == "" || strings.ContainsAny(lbID, " \n") {
 		return false
 	}
 	switch cloud {
 	case constant.CloudTencent:
 		// match ap-xxxxx:lb-xxxxx or lb-xxxxx
-		splits := strings.Split(lbID, ":")
-		if len(splits) > 2 {
-			return false
-		}
-		if strings.HasPrefix(splits[len(splits)-1], "lb-") {
-			return true
-		}
-
-		// // match ap-xxxxx:lb-xxxxx
-		// match, _ := regexp.MatchString(constant.LoadBalanceCheckFormatWithApLbID, lbID)
-		// if match {
-		// 	return true
-		// }
-		//
-		// // match lb-xxxxx
-		// match, _ = regexp.MatchString(constant.LoadBalanceCheckFormat, lbID)
-		// if match {
-		// 	return true
-		// }
+		parts := strings.Split(lbID, ":")
+		return len(parts) <= 2 && strings.HasPrefix(parts[len(parts)-1], "lb-")
 	case constant.CloudAWS:
 		return arn.IsARN(lbID)
 	case constant.CloudGCP:
 		// match gcp region:addressName
-		if len(strings.Split(lbID, ":")) == 2 {
-			return true
-		}
+		return strings.Count(lbID, ":") == 1
 	case constant.CloudAzure:
 		return true
 	case constant.CloudIBM:

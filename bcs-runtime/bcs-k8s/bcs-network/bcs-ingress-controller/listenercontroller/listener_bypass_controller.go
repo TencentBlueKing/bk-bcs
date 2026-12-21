@@ -13,6 +13,7 @@
 package listenercontroller
 
 import (
+	"cmp"
 	"context"
 	"reflect"
 	"runtime/debug"
@@ -55,7 +56,7 @@ func NewListenerBypassReconciler(ctx context.Context, client client.Client, lbID
 	return &ListenerBypassReconciler{
 		Ctx:           ctx,
 		Client:        client,
-		monitorHelper: apiclient.NewMonitorHelper(lbIDCache, lbClient, options.UptimeCheckDisabled, options.Cloud),
+		monitorHelper: apiclient.NewMonitorHelper(lbIDCache, lbClient, options.UptimeCheckDisabled),
 		Option:        options,
 	}
 }
@@ -119,31 +120,37 @@ func (lc *ListenerBypassReconciler) Reconcile(req ctrl.Request) (ctrl.Result, er
 		return ctrl.Result{}, nil
 	}
 
+	return ctrl.Result{}, lc.ensureListenerProbe(req.NamespacedName, listener)
+}
+
+// ensureListenerProbe reconciles an enabled probe and persists its latest task ID.
+func (lc *ListenerBypassReconciler) ensureListenerProbe(key k8stypes.NamespacedName, listener *networkextensionv1.Listener) error {
 	if err := lc.ensureFinalizer(listener); err != nil {
 		blog.Errorf("ensure finalizer for listeners '%s/%s' failed, err: %s", listener.GetNamespace(),
 			listener.GetNamespace(), err.Error())
-		return ctrl.Result{}, err
+		return err
 	}
 
 	taskID, err := lc.monitorHelper.EnsureUptimeCheck(lc.Ctx, listener)
 	if err != nil {
 		blog.Errorf("ensure uptime check for listener '%s/%s' failed, err: %s", listener.GetNamespace(),
 			listener.GetName(), err.Error())
-		// 这里仍保留拨测任务ID， 避免删除错误等原因， 清理了拨测任务ID
-		_ = lc.updateListenerStatus(req.NamespacedName, listener.GetUptimeCheckTaskStatus().ID, networkextensionv1.ListenerStatusNotSynced, err.Error())
-		return ctrl.Result{}, err
+		// Cleanup uses the created ID even if the first deployment failed.
+		taskID = cmp.Or(taskID, listener.GetUptimeCheckTaskStatus().ID)
+		_ = lc.updateListenerStatus(key, taskID, networkextensionv1.ListenerStatusNotSynced, err.Error())
+		return err
 	}
 
-	if err = lc.updateListenerStatus(req.NamespacedName, taskID, networkextensionv1.ListenerStatusSynced,
+	if err = lc.updateListenerStatus(key, taskID, networkextensionv1.ListenerStatusSynced,
 		""); err != nil {
 		blog.Errorf("update uptime check status for listeners '%s/%s' failed, err: %s", listener.GetNamespace(),
 			listener.GetName(), err.Error())
-		return ctrl.Result{}, err
+		return err
 	}
 
 	blog.V(3).Infof("ensure listeners '%s/%s' uptime check status success", listener.GetNamespace(), listener.GetName())
 
-	return ctrl.Result{}, nil
+	return nil
 }
 
 func (lc *ListenerBypassReconciler) ensureFinalizer(listener *networkextensionv1.Listener) error {

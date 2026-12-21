@@ -18,6 +18,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	netextv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
@@ -93,7 +94,7 @@ func (ppih *PortPoolItemHandler) ensurePortPoolItem(
 		blog.Warnf("port pool item %s become %s, err %s",
 			item.ItemName, constant.PortPoolItemStatusNotReady, err.Error())
 		retItemStatus.Status = constant.PortPoolItemStatusNotReady
-		retItemStatus.Message = err.Error()
+		retItemStatus.Message = poolItemMessage(err.Error())
 		return retItemStatus, true
 	}
 	retItemStatus.PoolItemLoadBalancers = lbObjList
@@ -112,13 +113,25 @@ func (ppih *PortPoolItemHandler) reconcileAllSlots(item *netextv1.PortPoolItem, 
 	}
 	// Report every failing load balancer so readiness covers the entire pool item.
 	if len(errMsgs) != 0 {
-		retItemStatus.Message = strings.Join(errMsgs, ";")
+		retItemStatus.Message = poolItemMessage(strings.Join(errMsgs, ";"))
 		retItemStatus.Status = constant.PortPoolItemStatusNotReady
 		return retItemStatus, true
 	}
 	retItemStatus.Message = constant.PortPoolItemMessageReady
 	retItemStatus.Status = constant.PortPoolItemStatusReady
 	return retItemStatus, false
+}
+
+func poolItemMessage(message string) string {
+	const limit = 1024
+	if len(message) <= limit {
+		return message
+	}
+	end := limit - len("...")
+	for end > 0 && !utf8.RuneStart(message[end]) {
+		end--
+	}
+	return message[:end] + "..."
 }
 
 // waitRemovedPoolLBs keeps the previous LB locations until their listeners and finalizers are gone.
@@ -150,7 +163,7 @@ func (ppih *PortPoolItemHandler) waitRemovedPoolLBs(item *netextv1.PortPoolItem,
 	}
 	previous := old.DeepCopy()
 	previous.Status = constant.PortPoolItemStatusNotReady
-	previous.Message = strings.Join(wait, "; ")
+	previous.Message = poolItemMessage(strings.Join(wait, "; "))
 	return previous
 }
 
@@ -275,7 +288,7 @@ func (ppih *PortPoolItemHandler) getCloudListenersByRegionIDs(regionIDs []string
 			return nil, err
 		}
 		if cache != nil {
-			if obj, ok := cache.Get(cloud.LBCacheKey(ppih.Cloud, ppih.LbClient, ppih.Namespace, tmpRegion, tmpID)); ok {
+			if obj, ok := cache.Get(cloud.LBCacheKey(ppih.LbClient, ppih.Namespace, tmpRegion, tmpID)); ok {
 				if lbObj, ok = obj.(*cloud.LoadBalanceObject); !ok {
 					return nil, fmt.Errorf("get obj from lb id cache is not LoadBalanceObject")
 				}
@@ -315,10 +328,10 @@ func (ppih *PortPoolItemHandler) poolLBRegionID(lbID string) (region, id string,
 func (ppih *PortPoolItemHandler) cacheLoadBalancers(lbs ...*cloud.LoadBalanceObject) {
 	for _, lb := range lbs {
 		if ppih.lbIDCache != nil {
-			ppih.lbIDCache.SetDefault(cloud.LBCacheKey(ppih.Cloud, ppih.LbClient, ppih.Namespace, lb.Region, lb.LbID), lb)
+			ppih.lbIDCache.SetDefault(cloud.LBCacheKey(ppih.LbClient, ppih.Namespace, lb.Region, lb.LbID), lb)
 		}
 		if ppih.lbNameCache != nil {
-			ppih.lbNameCache.SetDefault(cloud.LBCacheKey(ppih.Cloud, ppih.LbClient, ppih.Namespace, lb.Region, lb.Name), lb)
+			ppih.lbNameCache.SetDefault(cloud.LBCacheKey(ppih.LbClient, ppih.Namespace, lb.Region, lb.Name), lb)
 		}
 	}
 }

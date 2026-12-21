@@ -12,6 +12,8 @@
 
 package conflicthandler
 
+type protocolConflict func([]string, []string) bool
+
 // portSegment [start,end)
 type portSegment struct {
 	Start     int
@@ -20,9 +22,9 @@ type portSegment struct {
 }
 
 // return true if conflict
-func (ps *portSegment) isConflictWithPort(isTCPUDPReuse bool, p portStruct) bool {
+func (ps *portSegment) isConflictWithPort(compare protocolConflict, p portStruct) bool {
 	if p.val >= ps.Start && p.val < ps.End {
-		if isProtocolConflict(isTCPUDPReuse, ps.Protocols, p.Protocols) {
+		if compare(ps.Protocols, p.Protocols) {
 			return true
 		}
 	}
@@ -31,9 +33,9 @@ func (ps *portSegment) isConflictWithPort(isTCPUDPReuse bool, p portStruct) bool
 }
 
 // return true if conflict
-func (ps *portSegment) isConflictWithPortSeg(isTCPUDPReuse bool, newPs portSegment) bool {
+func (ps *portSegment) isConflictWithPortSeg(compare protocolConflict, newPs portSegment) bool {
 	if max(ps.Start, newPs.Start) < min(ps.End, newPs.End) {
-		if isProtocolConflict(isTCPUDPReuse, ps.Protocols, newPs.Protocols) {
+		if compare(ps.Protocols, newPs.Protocols) {
 			return true
 		}
 	}
@@ -47,9 +49,9 @@ type portStruct struct {
 }
 
 // return true if conflict
-func (p *portStruct) isConflictWithPort(isTCPUDPReuse bool, newPort portStruct) bool {
+func (p *portStruct) isConflictWithPort(compare protocolConflict, newPort portStruct) bool {
 	if p.val == newPort.val {
-		if isProtocolConflict(isTCPUDPReuse, p.Protocols, newPort.Protocols) {
+		if compare(p.Protocols, newPort.Protocols) {
 			return true
 		}
 	}
@@ -58,20 +60,25 @@ func (p *portStruct) isConflictWithPort(isTCPUDPReuse bool, newPort portStruct) 
 }
 
 // return true if conflict
-func (p *portStruct) isConflictWithPortSeg(isTCPUDPReuse bool, ps portSegment) bool {
-	return ps.isConflictWithPort(isTCPUDPReuse, *p)
+func (p *portStruct) isConflictWithPortSeg(compare protocolConflict, ps portSegment) bool {
+	return ps.isConflictWithPort(compare, *p)
 }
 
 type resource struct {
+	sharePort       func(string, string) bool
 	usedPort        map[int]portStruct
 	usedPortSegment []portSegment
 }
 
-func newResource() *resource {
-	return &resource{
+func (h *ConflictHandler) newResource() *resource {
+	res := &resource{
 		usedPort:        make(map[int]portStruct),
 		usedPortSegment: make([]portSegment, 0),
 	}
+	if sharing, ok := h.ingressConverter.GetValidater().(interface{ ProtocolsSharePort(string, string) bool }); ok {
+		res.sharePort = sharing.ProtocolsSharePort
+	}
+	return res
 }
 
 // IsConflict return true if conflict with otherRes
@@ -80,33 +87,65 @@ func (r *resource) IsConflict(isTCPUDPReuse bool, otherRes *resource) bool {
 		return false
 	}
 
+	compare := func(first, second []string) bool {
+		return isProtocolConflict(isTCPUDPReuse, first, second)
+	}
+	sharePort := r.sharePort
+	if sharePort == nil {
+		sharePort = otherRes.sharePort
+	}
+	if sharePort != nil {
+		compare = func(first, second []string) bool { return claimedPortConflict(first, second, sharePort) }
+	}
+	return r.overlaps(otherRes, compare)
+}
+
+func (r *resource) overlaps(otherRes *resource, compare protocolConflict) bool {
 	for portVal, port := range r.usedPort {
 		if otherPort, ok := otherRes.usedPort[portVal]; ok {
-			if port.isConflictWithPort(isTCPUDPReuse, otherPort) {
+			if port.isConflictWithPort(compare, otherPort) {
 				return true
 			}
 		}
 
 		for _, otherPortSeg := range otherRes.usedPortSegment {
-			if port.isConflictWithPortSeg(isTCPUDPReuse, otherPortSeg) {
+			if port.isConflictWithPortSeg(compare, otherPortSeg) {
 				return true
 			}
 		}
 	}
+	return r.segmentsOverlap(otherRes, compare)
+}
 
+func (r *resource) segmentsOverlap(otherRes *resource, compare protocolConflict) bool {
 	for _, portSeg := range r.usedPortSegment {
 		for _, port := range otherRes.usedPort {
-			if portSeg.isConflictWithPort(isTCPUDPReuse, port) {
+			if portSeg.isConflictWithPort(compare, port) {
 				return true
 			}
 		}
 
 		for _, otherPortSeg := range otherRes.usedPortSegment {
-			if portSeg.isConflictWithPortSeg(isTCPUDPReuse, otherPortSeg) {
+			if portSeg.isConflictWithPortSeg(compare, otherPortSeg) {
 				return true
 			}
 		}
 	}
 
 	return false
+}
+
+func claimedPortConflict(first, second []string, sharePort func(string, string) bool) bool {
+	for _, a := range first {
+		for _, b := range second {
+			if !sharePort(a, b) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (r *resource) addPort(port int, protocol string) {
+	r.usedPort[port] = portStruct{val: port, Protocols: append(r.usedPort[port].Protocols, protocol)}
 }

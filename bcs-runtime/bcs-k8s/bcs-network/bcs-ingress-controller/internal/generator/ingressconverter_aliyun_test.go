@@ -26,6 +26,39 @@ import (
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
 
+// TestAliyunGenerateSharedALBPort checks admission and distinct HTTPS and QUIC Listener names.
+func TestAliyunGenerateSharedALBPort(t *testing.T) {
+	ingress := &networkextensionv1.Ingress{
+		ObjectMeta: k8smetav1.ObjectMeta{Name: "web", Namespace: "default", Annotations: map[string]string{
+			networkextensionv1.AnnotationKeyForLoadbalanceIDs: "alb-example",
+		}},
+	}
+	svc, pod, scheme := newRuleHTTPFixture(t, constant.CloudAliyun)
+	cert := &networkextensionv1.IngressListenerCertificate{Mode: "UNIDIRECTIONAL", CertID: "cert-example"}
+	attr := &networkextensionv1.IngressListenerAttribute{LbPolicy: "WRR", KeepAliveEnable: 1}
+	ingress.Spec.Rules = []networkextensionv1.IngressRule{
+		{Port: 443, Protocol: "HTTPS", Certificate: cert},
+		{Port: 443, Protocol: "QUIC", Certificate: cert, ListenerAttribute: attr, Services: []networkextensionv1.ServiceRoute{
+			{ServiceName: svc.Name, ServicePort: 80, IsDirectConnect: true},
+		}},
+	}
+	validater := aliyun.NewAliyunValidater(false)
+	if ok, msg := validater.IsIngressValid(ingress); !ok {
+		t.Fatal(msg)
+	}
+	if ok, msg := validater.CheckNoConflictsInIngress(ingress); !ok {
+		t.Fatal(msg)
+	}
+	gen := &IngressListenerConverter{Cli: k8sfake.NewFakeClientWithScheme(scheme, svc, pod), Cloud: constant.CloudAliyun, Validater: validater}
+	listeners, segments, err := gen.GenerateListeners(ingress, []*cloud.LoadBalanceObject{{LbID: "alb-example", Region: "region"}})
+	if err != nil || len(listeners) != 2 || len(segments) != 0 {
+		t.Fatalf("generated %d listeners and %d segments: %v", len(listeners), len(segments), err)
+	}
+	if listeners[0].Name == listeners[1].Name || listeners[1].Spec.ListenerAttribute.KeepAliveEnable != 1 {
+		t.Fatalf("unexpected HTTPS/QUIC conversion: %+v", listeners)
+	}
+}
+
 func TestAliyunSegmentMappings(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, protocol string
@@ -33,7 +66,7 @@ func TestAliyunSegmentMappings(t *testing.T) {
 	}{
 		{"TCP segment", "StatefulSet", constant.ProtocolTCP, false},
 		{"UDP segment", "GameStatefulSet", constant.ProtocolUDP, false},
-		{"explicit HostPort", "StatefulSet", constant.ProtocolTCP, true},
+		{"explicit TCP HostPort", "StatefulSet", constant.ProtocolTCP, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -158,6 +191,7 @@ func newAliyunMappingTestClient(t *testing.T, ingress *networkextensionv1.Ingres
 		ObjectMeta: k8smetav1.ObjectMeta{Name: "backend-0", Namespace: "test", Labels: labels,
 			OwnerReferences: []k8smetav1.OwnerReference{{Kind: kind, Name: "backend"}}},
 		Spec: k8scorev1.PodSpec{Containers: []k8scorev1.Container{{Name: "server", Ports: []k8scorev1.ContainerPort{
+			{ContainerPort: 4000, HostPort: 34000, Protocol: k8scorev1.ProtocolUDP},
 			{ContainerPort: 4000, HostPort: 24000}, {ContainerPort: 4001, HostPort: 24010},
 			{ContainerPort: 4002, HostPort: 24020},
 		}}}},
@@ -194,6 +228,42 @@ func TestAliyunNamedTargets(t *testing.T) {
 	got, err := converter.GetIngressLoadBalancers(ingress)
 	if err != nil || len(got) != 2 {
 		t.Fatalf("GetIngressLoadBalancers = %v, %v", got, err)
+	}
+}
+
+// TestAliyunIDTargets checks that the converter validates IDs before describing the load balancer.
+func TestAliyunIDTargets(t *testing.T) {
+	for _, tt := range []struct{ target, region, id string }{
+		{"nlb-local", "cn-local", "nlb-local"},
+		{"cn-other:nlb-other", "cn-other", "nlb-other"},
+		{"cn-other:lb-invalid", "", ""},
+	} {
+		t.Run(tt.target, func(t *testing.T) {
+			lb := mock.NewMockLoadBalance(gomock.NewController(t))
+			lb.EXPECT().IsNamespaced().Return(false).AnyTimes()
+			want := &cloud.LoadBalanceObject{Region: tt.region, LbID: tt.id}
+			if tt.id != "" {
+				lb.EXPECT().DescribeLoadBalancer(tt.region, tt.id, "", constant.ProtocolLayerTransport).Return(want, nil)
+			}
+			converter, err := NewIngressConverter(&IngressConverterOpt{DefaultRegion: "cn-local", Cloud: constant.CloudAliyun},
+				nil, aliyun.NewAliyunValidater(false), lb, nil, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ingress := &networkextensionv1.Ingress{ObjectMeta: k8smetav1.ObjectMeta{Annotations: map[string]string{
+				networkextensionv1.AnnotationKeyForLoadbalanceIDs: tt.target,
+			}}}
+			got, err := converter.GetIngressLoadBalancers(ingress)
+			if tt.id == "" {
+				if err == nil || err.Error() != "lbid "+tt.target+" invalid" {
+					t.Fatalf("GetIngressLoadBalancers = %v, %v; expected invalid ID", got, err)
+				}
+				return
+			}
+			if err != nil || len(got) != 1 || got[0] != want {
+				t.Fatalf("GetIngressLoadBalancers = %v, %v; want %v", got, err, want)
+			}
+		})
 	}
 }
 

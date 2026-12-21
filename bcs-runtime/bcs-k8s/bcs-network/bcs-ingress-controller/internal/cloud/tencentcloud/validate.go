@@ -294,3 +294,6 @@ func (cv *ClbValidater) CheckNoConflictsInIngress(ingress *networkextensionv1.In
 	}
 	return true, ""
 }
+
+// DisallowSNIDisable reports that an active CLB SNI listener cannot disable SNI in place.
+func (*ClbValidater) DisallowSNIDisable() bool { return true }

@@ -402,6 +402,53 @@ func TestIBMPartialRuleBackends(t *testing.T) {
 	}
 }
 
+// TestRulePodHostPortPolicy verifies Pod backend resolution for cloud hostPort policies.
+func TestRulePodHostPortPolicy(t *testing.T) {
+	const hostIP = "192.0.2.10"
+	const podIP = "192.0.2.20"
+	for _, tc := range []struct {
+		name, cloud, hostIP string
+		hostPortMode        bool
+		protocol, container k8scorev1.Protocol
+		target              intstr.IntOrString
+		hostPort            int32
+		wantIP              string
+		wantPort            int
+	}{
+		{"named default TCP", constant.CloudAliyun, hostIP, true, k8scorev1.ProtocolTCP, "", intstr.FromString("http"), 38080, hostIP, 38080},
+		{"protocol mismatch", constant.CloudAliyun, hostIP, true, k8scorev1.ProtocolUDP, k8scorev1.ProtocolTCP, intstr.FromInt(8080), 38080, "", 0},
+		{"SCTP service with TCP container", constant.CloudAliyun, hostIP, true, k8scorev1.ProtocolSCTP, k8scorev1.ProtocolTCP, intstr.FromInt(8080), 38080, "", 0},
+		{"missing hostPort", constant.CloudAliyun, hostIP, true, k8scorev1.ProtocolTCP, k8scorev1.ProtocolTCP, intstr.FromInt(8080), 0, "", 0},
+		{"host IP pending", constant.CloudAliyun, "", true, k8scorev1.ProtocolTCP, k8scorev1.ProtocolTCP, intstr.FromInt(8080), 38080, "", 0},
+		{"Pod direct connect", constant.CloudAliyun, "", false, k8scorev1.ProtocolTCP, k8scorev1.ProtocolTCP, intstr.FromInt(8080), 0, podIP, 8080},
+		{"IBM without hostPort", constant.CloudIBM, hostIP, false, k8scorev1.ProtocolTCP, k8scorev1.ProtocolTCP, intstr.FromInt(8080), 38080, "", 0},
+		{"AWS zero hostPort", constant.CloudAWS, hostIP, true, k8scorev1.ProtocolTCP, k8scorev1.ProtocolTCP, intstr.FromInt(8080), 0, hostIP, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, pod, scheme := newRuleHTTPFixture(t, tc.cloud)
+			pod.Status.PodIP = podIP
+			pod.Status.HostIP = tc.hostIP
+			pod.Spec.Containers = []k8scorev1.Container{{Ports: []k8scorev1.ContainerPort{
+				{Name: "http", ContainerPort: 8080, HostPort: tc.hostPort, Protocol: tc.container},
+			}}}
+			ingress := &networkextensionv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "ingress", Namespace: "default"}}
+			rc := NewRuleConverter(fake.NewFakeClientWithScheme(scheme, pod), nil, ingress, ingress.Name, ingress.Namespace,
+				&networkextensionv1.IngressRule{Protocol: "TCP", Port: 80}, nil)
+			rc.SetCloud(tc.cloud)
+			rc.requiresHostPort = tc.cloud == constant.CloudAliyun
+			backends, err := rc.getServiceBackendsFromPods(pod.Namespace, pod.Labels,
+				&k8scorev1.ServicePort{TargetPort: tc.target, Protocol: tc.protocol}, 10,
+				&networkextensionv1.ServiceRoute{HostPort: tc.hostPortMode})
+			require.NoError(t, err)
+			if tc.wantIP == "" {
+				require.Empty(t, backends)
+				return
+			}
+			require.Equal(t, []networkextensionv1.ListenerBackend{{IP: tc.wantIP, Port: tc.wantPort, Weight: 10}}, backends)
+		})
+	}
+}
+
 func newRuleHTTPFixture(t *testing.T, cloudName string) (*k8scorev1.Service, *k8scorev1.Pod, *runtime.Scheme) {
 	t.Helper()
 	scheme := runtime.NewScheme()

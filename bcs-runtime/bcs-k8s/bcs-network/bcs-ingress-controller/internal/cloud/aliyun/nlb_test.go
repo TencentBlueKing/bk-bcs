@@ -8,7 +8,9 @@ package aliyun
 
 import (
 	"errors"
+	"maps"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,6 +33,44 @@ const (
 
 var sdkTestTCPWant = nlbEnsureWant{
 	ListenerProtocol: constant.ProtocolTCP, ServerGroupProtocol: constant.ProtocolTCP,
+}
+
+// TestNLBReplacesOwnedTCPProtocol checks that a TLS protocol switch releases the port first.
+func TestNLBReplacesOwnedTCPProtocol(t *testing.T) {
+	for _, previous := range []string{constant.ProtocolTCP, nlbProtocolTCPSSL} {
+		t.Run(previous, func(t *testing.T) {
+			l := &v1.Listener{ObjectMeta: metav1.ObjectMeta{UID: sdkTestUID},
+				Spec: v1.ListenerSpec{LoadbalancerID: sdkTestLB, Protocol: constant.ProtocolTCP, Port: 443}}
+			if previous == constant.ProtocolTCP {
+				l.Spec.Protocol = constant.ProtocolTCPSSL
+				l.Spec.Certificate = &v1.IngressListenerCertificate{Mode: certSingle, CertID: "cert-example"}
+			}
+			var writes []string
+			lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				p := parseRequest(t, r)
+				switch action := p.Get("Action"); action {
+				case "ListServerGroups", "GetLoadBalancerAttribute":
+					writeJSON(t, w, nlbReply{"VpcId": "vpc-example", "AddressType": "Intranet", "LoadBalancerName": "test"})
+				case "ListListeners":
+					writeJSON(t, w, nlbReply{"Listeners": []nlbReply{
+						{"LoadBalancerId": sdkTestLB, "ListenerId": "lsn-old", "ListenerProtocol": previous,
+							"ListenerStatus": aliyunRunning, "ListenerPort": 443, "Tags": albTestTags(sdkTestUID)},
+						{"LoadBalancerId": sdkTestLB, "ListenerId": "lsn-udp", "ListenerProtocol": "UDP",
+							"ListenerStatus": aliyunRunning, "ListenerPort": 443, "Tags": albTestTags("foreign")},
+					}})
+				default:
+					writes = append(writes, action)
+					if action == "DeleteListener" {
+						expectParams(t, action, p, map[string]string{"ListenerId": "lsn-old"})
+					}
+					writeJSON(t, w, nlbReply{"ServerGroupId": "sgp-test"})
+				}
+			})
+			_, err := lb.ensureListenerTask(sdkTestRegion, l).run()
+			assertALBPending(t, err)
+			require.Equal(t, []string{"DeleteListener"}, writes)
+		})
+	}
 }
 
 func expectParams(t *testing.T, name string, got map[string][]string, want map[string]string) {
@@ -67,16 +107,9 @@ func TestNLBWriteRequestShape(t *testing.T) {
 		"Servers.1.ServerIp": server.IP, "Servers.1.Port": "8080", "Servers.1.Weight": "0",
 	}
 
-	removeFields := make(map[string]string, len(serverFields)-1)
-	for key, value := range serverFields {
-		if key != "Servers.1.Weight" {
-			removeFields[key] = value
-		}
-	}
-	updateFields := make(map[string]string, len(serverFields))
-	for key, value := range serverFields {
-		updateFields[key] = value
-	}
+	removeFields := maps.Clone(serverFields)
+	delete(removeFields, "Servers.1.Weight")
+	updateFields := maps.Clone(serverFields)
 	updateFields["Servers.1.Weight"] = "5"
 	requests := []request{
 		{nlbActionCreateServerGroup, map[string]string{
@@ -110,68 +143,69 @@ func TestNLBWriteRequestShape(t *testing.T) {
 				if limiter.accepts != calls {
 					t.Fatalf("request %d (%s), limiter accepts = %d", calls, want.action, limiter.accepts)
 				}
-				switch want.action {
-				case nlbActionCreateServerGroup:
-					expectParams(t, want.action, p, uidTag)
-					expectParams(t, want.action, p, map[string]string{"Protocol": protocol})
-					if protocol == constant.ProtocolUDP {
-						expectParams(t, want.action, p, map[string]string{"HealthCheckConfig.HealthCheckType": "UDP"})
-					} else {
-						rejectParams(t, want.action, p, "HealthCheckConfig")
-					}
-				case nlbActionCreateListener:
-					expectParams(t, want.action, p, uidTag)
-					expectParams(t, want.action, p, map[string]string{"ListenerProtocol": protocol})
-				case nlbActionRemoveServers:
-					rejectParams(t, want.action, p, "Servers.1.Weight")
-				}
-				rejectParams(t, want.action, p, "Tag.2.", "DryRun", "PreserveClientIpEnabled",
-					"CertificateIds", "CaCertificateIds", "CaEnabled")
-				token := p.Get("ClientToken")
-				if token == "" || len(token) > 64 || strings.IndexFunc(token, func(r rune) bool { return r > 127 }) >= 0 || tokens[token] {
-					t.Errorf("%s: expected a unique token of 1 to 64 ASCII characters", want.action)
-				}
-				tokens[token] = true
+				assertNLBProtocolWrite(t, want.action, p, uidTag, protocol)
+				checkNLBWriteToken(t, want.action, p, tokens)
 				writeJSON(t, w, map[string]string{"ListenerId": listenerID, "ServerGroupId": groupID, "JobId": "job-1"})
 			})
 			a.throttler = limiter
-			want := nlbEnsureWant{ListenerProtocol: protocol, ServerGroupProtocol: protocol}
-			sg, err := a.createNLBServerGroup(sdkTestRegion, owner, sdkTestUID, "vpc-1", "bcs-"+sdkTestUID, want)
-			if err != nil || sg != groupID {
-				t.Fatalf("create group = %q, %v", sg, err)
-			}
-			if err := a.writeNLBServers(sdkTestRegion, owner, nlbActionAddServers, sg, []nlbServer{server}); err != nil {
-				t.Fatal(err)
-			}
-			id, err := a.createNLBListener(sdkTestRegion, owner, sdkTestLB, 80, sg, sdkTestUID, want)
-			if err != nil || id != listenerID {
-				t.Fatalf("create listener = %q, %v", id, err)
-			}
-			if err := a.updateNLBListener(sdkTestRegion, owner, id, sg); err != nil {
-				t.Fatal(err)
-			}
-			server.Weight = 5
-			if err := a.writeNLBServers(sdkTestRegion, owner, nlbActionUpdateServers, sg, []nlbServer{server}); err != nil {
-				t.Fatal(err)
-			}
-			if err := a.writeNLBServers(sdkTestRegion, owner, nlbActionRemoveServers, sg, []nlbServer{server}); err != nil {
-				t.Fatal(err)
-			}
-			if err := a.writeNLBAttr(sdkTestRegion, owner, sg, "Wrr"); err != nil {
-				t.Fatal(err)
-			}
-			server.Weight = 0
-			if err := a.deleteNLBListener(sdkTestRegion, owner, id); err != nil {
-				t.Fatal(err)
-			}
-			if err := a.deleteNLBServerGroup(sdkTestRegion, owner, sg); err != nil {
-				t.Fatal(err)
-			}
+			exerciseNLBWrites(t, a, owner, protocol, groupID, listenerID, server)
 			if calls != len(requests) || limiter.accepts != calls {
 				t.Fatalf("requests = %d, limiter accepts = %d, want %d of each", calls, limiter.accepts, len(requests))
 			}
 		})
 	}
+}
+
+// assertNLBProtocolWrite preserves MR1 wire shape, especially the default UDP probe.
+func assertNLBProtocolWrite(t *testing.T, action string, p url.Values, uidTag map[string]string, protocol string) {
+	t.Helper()
+	switch action {
+	case nlbActionCreateServerGroup:
+		expectParams(t, action, p, uidTag)
+		expectParams(t, action, p, map[string]string{"Protocol": protocol})
+		if protocol == constant.ProtocolUDP {
+			expectParams(t, action, p, map[string]string{"HealthCheckConfig.HealthCheckType": "UDP"})
+		} else {
+			rejectParams(t, action, p, "HealthCheckConfig")
+		}
+	case nlbActionCreateListener:
+		expectParams(t, action, p, uidTag)
+		expectParams(t, action, p, map[string]string{"ListenerProtocol": protocol})
+	case nlbActionRemoveServers:
+		rejectParams(t, action, p, "Servers.1.Weight")
+	}
+	rejectParams(t, action, p, "Tag.2.", "DryRun", "PreserveClientIpEnabled",
+		"CertificateIds", "CaCertificateIds", "CaEnabled")
+}
+
+// checkNLBWriteToken verifies each SDK write uses its own valid idempotency token.
+func checkNLBWriteToken(t *testing.T, action string, p url.Values, tokens map[string]bool) {
+	t.Helper()
+	token := p.Get("ClientToken")
+	if token == "" || len(token) > 64 || strings.IndexFunc(token, func(r rune) bool { return r > 127 }) >= 0 || tokens[token] {
+		t.Errorf("%s: expected a unique token of 1 to 64 ASCII characters", action)
+	}
+	tokens[token] = true
+}
+
+// exerciseNLBWrites checks the IDs and errors returned by each established SDK write path.
+func exerciseNLBWrites(t *testing.T, a *aliyun, owner, protocol, groupID, listenerID string, server nlbServer) {
+	t.Helper()
+	want := nlbEnsureWant{ListenerProtocol: protocol, ServerGroupProtocol: protocol}
+	sg, err := a.createNLBServerGroup(sdkTestRegion, owner, sdkTestUID, "vpc-1", "bcs-"+sdkTestUID, want)
+	require.NoError(t, err)
+	require.Equal(t, groupID, sg)
+	require.NoError(t, a.writeNLBServers(sdkTestRegion, owner, nlbActionAddServers, sg, []nlbServer{server}))
+	id, err := a.createNLBListener(sdkTestRegion, owner, sdkTestLB, 80, sg, sdkTestUID, want)
+	require.NoError(t, err)
+	require.Equal(t, listenerID, id)
+	require.NoError(t, a.updateNLBListener(sdkTestRegion, owner, id, sg, nil))
+	server.Weight = 5
+	require.NoError(t, a.writeNLBServers(sdkTestRegion, owner, nlbActionUpdateServers, sg, []nlbServer{server}))
+	require.NoError(t, a.writeNLBServers(sdkTestRegion, owner, nlbActionRemoveServers, sg, []nlbServer{server}))
+	require.NoError(t, a.writeNLBAttr(sdkTestRegion, owner, sg, "Wrr", nil, nil))
+	require.NoError(t, a.deleteNLBListener(sdkTestRegion, owner, id))
+	require.NoError(t, a.deleteNLBServerGroup(sdkTestRegion, owner, sg))
 }
 
 type nlbReply map[string]any
@@ -324,7 +358,7 @@ func TestNLBSequence(t *testing.T) {
 				}
 				writeJSON(t, w, step.reply)
 			})
-			for round := 0; round == 0 || round < tc.rounds; round++ {
+			for range max(1, tc.rounds) {
 				n = 0
 				id, err := runNLBSequenceStep(a, l, tc.wait, tc.deleting)
 				require.Equal(t, len(tc.steps), n, "API calls, err=%v", err)
@@ -525,38 +559,9 @@ func TestNLBPorts(t *testing.T) {
 				l.Labels = map[string]string{v1.LabelKeyForOwnerKind: constant.KindPortPool}
 			}
 
-			var groups, listeners, member [3]nlbReply
-			peer := listenerReply("lsn-peer", "peer-uid", "TCP", "sg-peer", "Running")
-			peer["ListenerProtocol"] = "UDP"
-			if tc.protocol == "UDP" {
-				peer["ListenerProtocol"] = "TCP"
-			}
-			for i, port := range tc.ports {
-				suffix := strconv.Itoa(80 + i)
-				sgID, listenerID := "sg-"+suffix, "lsn-"+suffix
-				group := groupReply(sgID, sdkTestUID, tc.protocol, "Wrr", "Available")
-				group["ServerGroupName"] = serverGroupName(sdkTestUID, suffix, tc.protocol)
-				groups[i] = group
-				listeners[i] = listenerReply(listenerID, sdkTestUID, tc.protocol, sgID, "Running")
-				listeners[i]["ListenerPort"] = 80 + i
-				ip := tc.backends[0].IP
-				member[i] = nlbReply{"ServerIp": ip, "Port": port, "Weight": 10, "Status": "Available"}
-			}
-			missing := groupReply("", sdkTestUID, tc.protocol, "Wrr", "Available")
-			missing["ServerGroupName"] = groups[1]["ServerGroupName"]
-			all := []nlbReply{listeners[2], peer, listeners[0], listeners[1]}
-			fixture := nlbPortFixture{
-				groups: [9][]nlbReply{
-					{groups[0], missing, groups[2]}, groups[:], groups[:], groups[:], groups[:],
-					groups[:2], groups[:2], groups[:2], nil,
-				},
-				listeners: [9][]nlbReply{
-					all, all, all, all, all[1:], all[1:], all[1:], {peer}, {peer},
-				},
-				member: member,
-			}
+			fixture := newNLBPortsFixture(tc.protocol, tc.backends[0].IP, tc.ports)
 			a := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-				fixture.serve(t, w, r)
+				fixture.serve(t, w, parseRequest(t, r))
 			})
 			tests := []struct {
 				end        int
@@ -585,40 +590,60 @@ func TestNLBPorts(t *testing.T) {
 				require.Equal(t, want.id, id, "round %d", i)
 				require.Equal(t, want.writes, strings.Join(fixture.deletes, ","), "round %d", i)
 			}
-			require.Equal(t, []string{"sg-80", "sg-82", "sg-81"}, fixture.adds)
+			require.Equal(t, "sg-80,sg-82,sg-81", strings.Join(fixture.adds, ","))
 		})
 	}
 }
 
-type nlbPortFixture struct {
-	groups, listeners [9][]nlbReply
-	member            [3]nlbReply
-	round             int
-	adds, deletes     []string
+type nlbPortsFixture struct {
+	groups, members [3]nlbReply
+	listeners       []nlbReply
+	peer            nlbReply
+	protocol        string
+	round           int
+	adds, deletes   []string
 }
 
-func (f *nlbPortFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
-	t.Helper()
-	p := parseRequest(t, r)
+func newNLBPortsFixture(protocol, ip string, ports [3]int) *nlbPortsFixture {
+	peerProto := "UDP"
+	if protocol == "UDP" {
+		peerProto = "TCP"
+	}
+	f := &nlbPortsFixture{protocol: protocol, peer: listenerReply("lsn-peer", "peer-uid", peerProto, "sg-peer", "Running")}
+	var listeners [3]nlbReply
+	for i, port := range ports {
+		suffix := strconv.Itoa(80 + i)
+		groupID, listenerID := "sg-"+suffix, "lsn-"+suffix
+		group := groupReply(groupID, sdkTestUID, protocol, "Wrr", "Available")
+		group["ServerGroupName"] = serverGroupName(sdkTestUID, suffix, protocol)
+		f.groups[i] = group
+		listeners[i] = listenerReply(listenerID, sdkTestUID, protocol, groupID, "Running")
+		listeners[i]["ListenerPort"] = 80 + i
+		f.members[i] = nlbReply{"ServerIp": ip, "Port": port, "Weight": 10, "Status": "Available"}
+	}
+	f.listeners = []nlbReply{listeners[2], f.peer, listeners[0], listeners[1]}
+	return f
+}
+
+func (f *nlbPortsFixture) serve(t *testing.T, w http.ResponseWriter, p url.Values) {
 	switch action := p.Get("Action"); action {
 	case "ListServerGroups":
-		writeJSON(t, w, nlbReply{"ServerGroups": f.groups[f.round]})
+		writeJSON(t, w, nlbReply{"ServerGroups": f.serverGroups()})
 	case "ListListeners":
-		writeJSON(t, w, nlbReply{"Listeners": f.listeners[f.round]})
+		writeJSON(t, w, nlbReply{"Listeners": f.availableListeners()})
 	case "ListServerGroupServers":
-		i, err := strconv.Atoi(strings.TrimPrefix(p.Get("ServerGroupId"), "sg-"))
+		group, err := strconv.Atoi(strings.TrimPrefix(p.Get("ServerGroupId"), "sg-"))
 		require.NoError(t, err)
-		require.GreaterOrEqual(t, i, 80)
-		require.LessOrEqual(t, i, 82)
-		var servers []nlbReply
-		if f.round > 0 && (f.round != 1 || i != 81) {
-			servers = []nlbReply{f.member[i-80]}
+		require.Contains(t, []int{80, 81, 82}, group)
+		servers := []nlbReply{f.members[group-80]}
+		if f.round == 0 || (f.round == 1 && group == 81) {
+			servers = nil
 		}
 		writeJSON(t, w, nlbReply{"Servers": servers})
 	case nlbActionAddServers:
 		group := p.Get("ServerGroupId")
 		i, _ := strconv.Atoi(strings.TrimPrefix(group, "sg-"))
-		expected := f.member[i-80]
+		expected := f.members[i-80]
 		expectParams(t, action, p, map[string]string{"Servers.1.ServerId": expected["ServerIp"].(string),
 			"Servers.1.Port": strconv.Itoa(expected["Port"].(int))})
 		rejectParams(t, action, p, "Servers.2.")
@@ -632,7 +657,33 @@ func (f *nlbPortFixture) serve(t *testing.T, w http.ResponseWriter, r *http.Requ
 	}
 }
 
-// TestNLBEdgeFixes checks deduplication and not-found responses.
+func (f *nlbPortsFixture) serverGroups() []nlbReply {
+	switch {
+	case f.round == 0:
+		missing := groupReply("", sdkTestUID, f.protocol, "Wrr", "Available")
+		missing["ServerGroupName"] = f.groups[1]["ServerGroupName"]
+		return []nlbReply{f.groups[0], missing, f.groups[2]}
+	case f.round == 8:
+		return nil
+	case f.round >= 5:
+		return f.groups[:2]
+	default:
+		return f.groups[:]
+	}
+}
+
+func (f *nlbPortsFixture) availableListeners() []nlbReply {
+	switch {
+	case f.round >= 7:
+		return []nlbReply{f.peer}
+	case f.round >= 4:
+		return f.listeners[1:]
+	default:
+		return f.listeners
+	}
+}
+
+// TestNLBEdgeFixes checks member deduplication and not-found responses.
 func TestNLBEdgeFixes(t *testing.T) {
 	t.Run("diffMembers deduplicates want", func(t *testing.T) {
 		want := []v1.ListenerBackend{
@@ -661,44 +712,6 @@ func TestNLBEdgeFixes(t *testing.T) {
 		}
 	})
 
-}
-
-// TestNLBOrphanSegment uses recorded listener IDs when the Ingress is gone.
-func TestNLBOrphanSegment(t *testing.T) {
-	var deletes []string
-	a := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		p := parseRequest(t, r)
-		switch action := p.Get("Action"); action {
-		case "ListListeners":
-			item := listenerReply("lsn-90", "ing-uid", "TCP", "sg-90", aliyunRunning)
-			item["ListenerPort"] = 90
-			writeJSON(t, w, nlbReply{"Listeners": []nlbReply{item}})
-		case nlbActionDeleteListener:
-			deletes = append(deletes, p.Get("ListenerId"))
-			writeJSON(t, w, nlbReply{"JobId": "job"})
-		default:
-			t.Fatalf("unexpected action %s", action)
-		}
-	})
-	scheme := runtime.NewScheme()
-	_ = v1.AddToScheme(scheme)
-	a.kubeClient = k8sfake.NewFakeClientWithScheme(scheme)
-
-	l := testBaseListener(sdkTestLB, constant.ProtocolTCP, 90)
-	l.UID, l.Spec.EndPort = sdkTestUID, 91
-	l.Labels = map[string]string{v1.LabelKeyForOwnerKind: constant.KindIngress}
-	l.Status.Ingress = "missing-ing"
-	l.Status.ListenerID = "lsn-90"
-
-	if _, err := a.deleteListenerTask(sdkTestRegion, l).run(); !isPending(err) || strings.Join(deletes, ",") != "lsn-90" {
-		t.Fatalf("orphan delete with ID: deletes=%v err=%v", deletes, err)
-	}
-
-	deletes = nil
-	l.Status.ListenerID = ""
-	if err := a.DeleteSegmentListener(sdkTestRegion, l); err != nil || len(deletes) != 0 {
-		t.Fatalf("orphan delete without ID: deletes=%v err=%v", deletes, err)
-	}
 }
 
 // TestNLBSegmentTargetRetirement keeps active TCP and UDP mappings on the current NLB.
@@ -786,6 +799,218 @@ func nlbRetirementClient(t *testing.T, deleted *[]string, listenersGone *bool) *
 		case nlbActionDeleteServerGroup:
 			*deleted = append(*deleted, p.Get("ServerGroupId"))
 			writeJSON(t, w, nlbReply{})
+		default:
+			t.Fatalf("unexpected action %s", action)
+		}
+	})
+}
+
+// TestNLBTLSReadback exercises one effective listener through creation, mTLS rotation, and restoration.
+func TestNLBTLSReadback(t *testing.T) {
+	l := testBaseListener(sdkTestLB, constant.ProtocolTCPSSL, 80)
+	l.UID = sdkTestUID
+	l.Spec.TargetGroup = nil
+	// The dynamic pool creates the identical shape, with an explicit one-port range and a copied certificate.
+	l.Spec.EndPort = 80
+	l.Labels = map[string]string{v1.LabelKeyForOwnerKind: constant.KindPortPool}
+	rounds := []struct {
+		name, mode, server, ca string
+		cloud                  *nlbReply
+		write                  string
+	}{
+		{"create single", certSingle, "server-one", "", nil, nlbActionCreateListener},
+		{"enable mutual", certMutual, "server-one", "ca-one", nlbTLSReply("server-one", "", false), nlbActionUpdateListener},
+		{"rotate both references", certMutual, "server-two", "ca-two", nlbTLSReply("server-one", "ca-one", true), nlbActionUpdateListener},
+		{"mutual readback matches", certMutual, "server-two", "ca-two", nlbTLSReply("server-two", "ca-two", true), ""},
+		{"restore single", certSingle, "server-two", "", nlbTLSReply("server-two", "ca-two", true), nlbActionUpdateListener},
+		{"disabled CA stays inactive", certSingle, "server-two", "", nlbTLSReply("server-two", "ca-two", false), ""},
+	}
+	for _, tc := range rounds {
+		t.Run(tc.name, func(t *testing.T) {
+			l.Spec.Certificate = &v1.IngressListenerCertificate{Mode: tc.mode, CertID: tc.server, CertCaID: tc.ca}
+			handler := nlbTLSSequence(t, tc.cloud, tc.write, tc.server, tc.ca)
+			id, err := handler.ensureListenerTask(sdkTestRegion, l).run()
+			if tc.write == "" {
+				require.NoError(t, err)
+				require.Equal(t, "lsn-tls", id)
+			} else {
+				assertALBPending(t, err)
+			}
+		})
+	}
+}
+
+func nlbTLSReply(server, ca string, enabled bool) *nlbReply {
+	reply := listenerReply("lsn-tls", sdkTestUID, "TCPSSL", "sg-tls", aliyunRunning)
+	reply["CertificateIds"], reply["CaEnabled"] = []string{server}, enabled
+	if ca != "" {
+		reply["CaCertificateIds"] = []string{ca}
+	}
+	return &reply
+}
+
+func nlbTLSSequence(t *testing.T, current *nlbReply, write, server, ca string) *aliyun {
+	t.Helper()
+	var writes []string
+	t.Cleanup(func() { require.Equal(t, write, strings.Join(writes, ",")) })
+	return newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		switch action := p.Get("Action"); action {
+		case "ListServerGroups":
+			writeJSON(t, w, nlbReply{"ServerGroups": []nlbReply{groupReply("sg-tls", sdkTestUID, "TCP", "Wrr", aliyunAvailable)}})
+		case "ListListeners":
+			reply := nlbReply{}
+			if current != nil {
+				reply["Listeners"] = []nlbReply{*current}
+			}
+			writeJSON(t, w, reply)
+		case "ListServerGroupServers":
+			expectParams(t, action, p, map[string]string{"ServerGroupId": "sg-tls"})
+			writeJSON(t, w, nlbReply{})
+		case nlbActionCreateListener, nlbActionUpdateListener:
+			writes = append(writes, action)
+			assertNLBTLSWrite(t, action, p, server, ca)
+			writeJSON(t, w, nlbReply{"ListenerId": "lsn-tls"})
+		default:
+			t.Fatalf("unexpected TLS action %s", action)
+		}
+	})
+}
+
+func assertNLBTLSWrite(t *testing.T, action string, p url.Values, server, ca string) {
+	t.Helper()
+	expectParams(t, action, p, map[string]string{"CertificateIds.1": server, "CaEnabled": strconv.FormatBool(ca != "")})
+	if action == nlbActionCreateListener {
+		expectParams(t, action, p, map[string]string{"ListenerProtocol": "TCPSSL", "ServerGroupId": "sg-tls"})
+	} else {
+		expectParams(t, action, p, map[string]string{"ListenerId": "lsn-tls"})
+	}
+	if ca != "" {
+		expectParams(t, action, p, map[string]string{"CaCertificateIds.1": ca})
+	} else {
+		rejectParams(t, action, p, "CaCertificateIds.")
+	}
+}
+
+// TestNLBTCPSSLGroupRequest checks that the TLS backend is a TCP group without source IP preservation.
+func TestNLBTCPSSLGroupRequest(t *testing.T) {
+	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		expectParams(t, "CreateServerGroup", p, map[string]string{
+			"Action": "CreateServerGroup", "Protocol": "TCP", "PreserveClientIpEnabled": "false",
+			"Scheduler": "Wlc", "HealthCheckConfig.HealthCheckEnabled": "true", "HealthCheckConfig.HealthCheckType": "TCP",
+		})
+		writeJSON(t, w, nlbReply{"ServerGroupId": "sg-tls"})
+	})
+	want := nlbEnsureWant{ListenerProtocol: "TCPSSL", ServerGroupProtocol: "TCP", Scheduler: "Wlc",
+		Health: normalizeProbe(&v1.ListenerHealthCheck{Enabled: true}, "TCP")}
+	id, err := lb.createNLBServerGroup(sdkTestRegion, "test", sdkTestUID, "vpc-test", "group", want)
+	require.NoError(t, err)
+	require.Equal(t, "sg-tls", id)
+}
+
+// TestNLBProbeSync verifies the exact probe update, stable readback, and disabling without resubmission.
+func TestNLBProbeSync(t *testing.T) {
+	h := &v1.ListenerHealthCheck{Enabled: true, HealthCheckProtocol: "HTTP", Timeout: 6, IntervalTime: 9,
+		HealthNum: 3, UnHealthNum: 4, HealthCheckPort: 8100, HTTPCheckMethod: "HEAD", HTTPCheckPath: "/health", HTTPCode: 6}
+	want := nlbEnsureWant{ListenerProtocol: "TCP", Scheduler: "sch", Health: normalizeProbe(h, "TCP")}
+	found := &nlbServerGroup{ID: "sg", Scheduler: "Wrr", Health: &probeConfig{}}
+	calls := 0
+	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		p := parseRequest(t, r)
+		expectParams(t, nlbActionUpdateGroup, p, map[string]string{
+			"Action": nlbActionUpdateGroup, "ServerGroupId": "sg", "HealthCheckConfig.HealthCheckEnabled": strconv.FormatBool(calls == 1),
+		})
+		if calls == 1 {
+			expectNLBProbeEnable(t, p)
+		} else {
+			rejectParams(t, "disable NLB probe", p, "Scheduler", "HealthCheckConfig.HealthCheckType", "HealthCheckConfig.HealthCheckUrl")
+		}
+		writeJSON(t, w, nlbReply{"JobId": "job"})
+	})
+	assertALBPending(t, lb.syncNLBGroupAttr(sdkTestRegion, "test", want, found))
+	found.Scheduler, found.Health = want.Scheduler, want.Health
+	require.NoError(t, lb.syncNLBGroupAttr(sdkTestRegion, "test", want, found))
+	want.Health = &probeConfig{}
+	assertALBPending(t, lb.syncNLBGroupAttr(sdkTestRegion, "test", want, found))
+	found.Health = &probeConfig{}
+	require.NoError(t, lb.syncNLBGroupAttr(sdkTestRegion, "test", want, found))
+	require.Equal(t, 2, calls)
+}
+
+func expectNLBProbeEnable(t *testing.T, p url.Values) {
+	t.Helper()
+	expectParams(t, "enable NLB probe", p, map[string]string{
+		"Scheduler": "sch", "HealthCheckConfig.HealthCheckType": "HTTP", "HealthCheckConfig.HealthCheckConnectTimeout": "6",
+		"HealthCheckConfig.HealthCheckInterval": "9", "HealthCheckConfig.HealthyThreshold": "3", "HealthCheckConfig.UnhealthyThreshold": "4",
+		"HealthCheckConfig.HealthCheckConnectPort": "8100", "HealthCheckConfig.HttpCheckMethod": "HEAD", "HealthCheckConfig.HealthCheckUrl": "/health",
+		"HealthCheckConfig.HealthCheckHttpCode.1": "http_2xx", "HealthCheckConfig.HealthCheckHttpCode.2": "http_3xx",
+	})
+}
+
+// TestNLBHealthMetrics uses actual status IDs to exclude listeners outside the namespace and join normal members.
+func TestNLBHealthMetrics(t *testing.T) {
+	l := testBaseListener(sdkTestLB, constant.ProtocolTCPSSL, 80)
+	l.Status.ListenerID = "lsn-managed,lsn-managed"
+	l.Labels = map[string]string{v1.LabelKeyForLoadbalanceRegion: sdkTestRegion}
+	scheme := runtime.NewScheme()
+	require.NoError(t, v1.AddToScheme(scheme))
+	lb := nlbHealthTestClient(t)
+	lb.kubeClient = k8sfake.NewFakeClientWithScheme(scheme, l)
+	status, err := lb.DescribeBackendStatus(sdkTestRegion, l.Namespace, []string{sdkTestLB})
+	require.NoError(t, err)
+	got := status[sdkTestLB]
+	require.Len(t, got, 3)
+	for _, entry := range got {
+		require.Equal(t, "lsn-managed", entry.ListenerID)
+		require.Equal(t, l.Namespace, entry.Namespace)
+		require.Equal(t, constant.ProtocolTCPSSL, entry.Protocol)
+	}
+	require.Equal(t, cloud.BackendHealthStatusHealthy, got[0].Status)
+	require.Equal(t, cloud.BackendHealthStatusUnhealthy, got[1].Status)
+	require.Equal(t, cloud.BackendHealthStatusUnknown, got[2].Status)
+}
+
+// TestNLBHealthIncomplete rejects a response with more abnormalities than it can report.
+func TestNLBHealthIncomplete(t *testing.T) {
+	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		expectParams(t, "health", p, map[string]string{
+			"Action": "GetListenerHealthStatus", "ListenerId": "lsn-test", "RegionId": sdkTestRegion,
+		})
+		rejectParams(t, "health", p, "NextToken", "MaxResults")
+		writeJSON(t, w, nlbReply{"NextToken": "next-page"})
+	})
+	got, err := lb.readNLBGroupHealth(sdkTestRegion, &nlbListener{ID: "lsn-test", ServerGroupID: "sg"})
+	require.ErrorContains(t, err, "incomplete")
+	require.Equal(t, groupHealth{}, got)
+}
+
+func nlbHealthTestClient(t *testing.T) *aliyun {
+	t.Helper()
+	return newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		switch action := p.Get("Action"); action {
+		case "ListListeners":
+			writeJSON(t, w, nlbReply{"Listeners": []nlbReply{
+				listenerReply("lsn-managed", sdkTestUID, "TCPSSL", "sg", aliyunRunning),
+				listenerReply("lsn-external", "foreign", "TCP", "external", aliyunRunning),
+			}})
+		case "GetListenerHealthStatus":
+			expectParams(t, action, p, map[string]string{"ListenerId": "lsn-managed", "RegionId": sdkTestRegion})
+			rejectParams(t, action, p, "NextToken", "MaxResults")
+			writeJSON(t, w, nlbReply{"ListenerHealthStatus": []nlbReply{{"ListenerId": "lsn-managed", "ServerGroupInfos": []nlbReply{{
+				"ServerGroupId": "sg", "HeathCheckEnabled": true, "NonNormalServers": []nlbReply{
+					{"ServerIp": "192.0.2.2", "Port": 8080, "Status": "Unhealthy"},
+					{"ServerIp": "192.0.2.3", "Port": 8080, "Status": "Initial"},
+				},
+			}}}}})
+		case "ListServerGroupServers":
+			expectParams(t, action, p, map[string]string{"ServerGroupId": "sg"})
+			writeJSON(t, w, nlbReply{"Servers": []nlbReply{
+				{"ServerIp": "192.0.2.1", "Port": 8080}, {"ServerIp": "192.0.2.2", "Port": 8080}, {"ServerIp": "192.0.2.3", "Port": 8080},
+			}})
 		default:
 			t.Fatalf("unexpected action %s", action)
 		}

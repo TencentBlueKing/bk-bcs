@@ -8,6 +8,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestPortSlotLookup(t *testing.T) {
+	list, err := NewCachePortList(constant.ProtocolTCP, 38080, 38084, 2)
+	require.NoError(t, err)
+	for _, tt := range []struct {
+		name      string
+		startPort int
+		endPort   int
+	}{
+		{name: "before range", startPort: 38079, endPort: 38081},
+		{name: "unaligned start", startPort: 38081, endPort: 38082},
+		{name: "mismatched end", startPort: 38080, endPort: 38082},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require.False(t, list.IsPortFree(tt.startPort, tt.endPort))
+		})
+	}
+	require.True(t, list.IsPortFree(38080, 38081))
+
+	require.False(t, list.IsPortFree(38084, 38085))
+	require.NoError(t, list.IncreaseEndPort(38086))
+	require.True(t, list.IsPortFree(38084, 38085))
+	require.NotNil(t, list.Allocate(38084, 38085))
+	require.False(t, list.IsPortFree(38084, 38085))
+	list.Release(38084, 38085)
+	require.True(t, list.IsPortFree(38084, 38085))
+
+	var empty CachePortList
+	require.False(t, empty.IsPortFree(38080, 38081))
+}
+
 func TestDualProtocolFreeSegment(t *testing.T) {
 	for _, cloud := range []string{constant.CloudAliyun, constant.CloudTencent} {
 		t.Run(cloud, func(t *testing.T) {

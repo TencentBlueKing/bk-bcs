@@ -29,7 +29,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/ibm"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/generator"
 )
@@ -88,15 +88,23 @@ func (p *PodPortBindingHandler) generateTargetGroup(portBinding *networkextensio
 		Weight: networkextensionv1.DefaultWeight,
 	}
 	if p.cloud == constant.CloudIBM {
-		hostPort := ibm.FindPodHostPort(p.pod, intstr.FromInt(item.RsStartPort), item.Protocol)
+		hostPort := common.FindPodHostPort(p.pod, intstr.FromInt(item.RsStartPort), item.Protocol)
 		if !p.validatePodHostPort(portBinding, item, hostPort) {
 			return nil
 		}
 		backend.IP = p.pod.Status.HostIP
 		backend.Port = int(hostPort)
-	} else if hostPort := generator.GetPodHostPortByPort(p.pod, int32(item.RsStartPort)); item.HostPort && hostPort != 0 {
-		backend.IP = p.pod.Status.HostIP
-		backend.Port = int(hostPort)
+	} else if item.HostPort {
+		var hostPort int32
+		if p.cloud == constant.CloudAliyun {
+			hostPort = common.FindPodHostPort(p.pod, intstr.FromInt(item.RsStartPort), item.Protocol)
+		} else {
+			hostPort = generator.GetPodHostPortByPort(p.pod, int32(item.RsStartPort))
+		}
+		if hostPort != 0 {
+			backend.IP = p.pod.Status.HostIP
+			backend.Port = int(hostPort)
+		}
 	}
 	return &networkextensionv1.ListenerTargetGroup{
 		TargetGroupProtocol: item.Protocol,

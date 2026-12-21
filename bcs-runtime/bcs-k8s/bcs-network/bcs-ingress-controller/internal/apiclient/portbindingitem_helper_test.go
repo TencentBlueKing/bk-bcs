@@ -54,7 +54,7 @@ func TestIBMMonitorTargetSync(t *testing.T) {
 			Config{IPList: []string{"198.18.32.1"}}, Config{IPList: []string{"198.18.32.2"}}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			helper := PortBindingItemMonitorHelper{cloud: tt.cloud}
+			helper := PortBindingItemMonitorHelper{cloud: tt.cloud, probeTargets: probePolicyForTest(tt.cloud)}
 			task := &UptimeCheckTask{Config: tt.current}
 			req := &CreateOrUpdateUptimeCheckTaskRequest{Config: tt.desired}
 			if got := helper.compareUptimeCheckTask(task, req); got != tt.wantUpdate {
@@ -86,7 +86,7 @@ func testMonitorReplacementDeployError(t *testing.T, cloud string, wantErr bool)
 	status := &networkextensionv1.PortBindingStatusItem{
 		UptimeCheckStatus: &networkextensionv1.UptimeCheckTaskStatus{ID: 1},
 	}
-	helper := PortBindingItemMonitorHelper{cloud: cloud}
+	helper := PortBindingItemMonitorHelper{cloud: cloud, probeTargets: probePolicyForTest(cloud)}
 	monitor := &replacementMonitor{
 		task: &UptimeCheckTask{
 			ID:   1,
@@ -128,6 +128,7 @@ func TestPortBindingProbeDeployRetry(t *testing.T) {
 			monitor := &probeMonitor{deployErr: errors.New("monitor deployment failed")}
 			helper, binding := poolProbe(monitor)
 			helper.cloud = tt.cloud
+			helper.probeTargets = probePolicyForTest(tt.cloud)
 			item := binding.Spec.PortBindingList[0]
 			item.UptimeCheck.URLList = []string{"https://probe.example.invalid"}
 			status := binding.Status.PortBindingStatusList[0]

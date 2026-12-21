@@ -171,7 +171,7 @@ func (h *EventHandler) patchListenerStatus(lis *networkextensionv1.Listener, lid
 	patchStruct := map[string]interface{}{
 		"status": listenerStatus,
 	}
-	if h.isIBM {
+	if h.checkEnsureSpec {
 		current := &networkextensionv1.Listener{}
 		if err := h.k8sCli.Get(h.ctx, k8stypes.NamespacedName{
 			Namespace: lis.Namespace, Name: lis.Name,
@@ -180,7 +180,10 @@ func (h *EventHandler) patchListenerStatus(lis *networkextensionv1.Listener, lid
 		}
 		if current.UID != lis.UID || current.DeletionTimestamp != nil ||
 			!reflect.DeepEqual(current.Spec, lis.Spec) {
-			return cloud.PendingError(fmt.Sprintf("listener %s/%s changed during cloud ensure", lis.Namespace, lis.Name))
+			if h.isIBM {
+				return &cloud.PendingError{Message: fmt.Sprintf("listener %s/%s changed during cloud ensure", lis.Namespace, lis.Name)}
+			}
+			return errStaleEnsure
 		}
 		if current.ResourceVersion != "" {
 			patchStruct["metadata"] = map[string]string{"resourceVersion": current.ResourceVersion}

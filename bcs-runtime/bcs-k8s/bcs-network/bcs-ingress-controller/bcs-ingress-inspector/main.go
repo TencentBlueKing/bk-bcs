@@ -20,7 +20,6 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -43,7 +42,9 @@ import (
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/bcs-ingress-inspector/option"
 	portbindingctrl "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/bcs-ingress-inspector/portbindingcontroller"
-	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/generator"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/aliyun"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/httpsvr"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/portbindingcontroller"
 )
@@ -150,25 +151,15 @@ func initHttpServer(op *option.ControllerOption, mgr manager.Manager,
 	// server.SetInsecureServer(op.Conf.InsecureAddress, op.Conf.InsecurePort)
 	server.SetInsecureServer(op.Address, op.HttpServerPort)
 	ws := server.NewWebService("/ingresscontroller", []restful.FilterFunction{globalLoggingFilter})
-	exemptNamespaces := make(map[string]struct{})
-	for _, ns := range strings.Split(op.NamespaceScopeExemptNamespaces, ",") {
-		if ns = strings.TrimSpace(ns); ns != "" {
-			exemptNamespaces[ns] = struct{}{}
-		}
+	var validater cloud.Validater
+	if op.Cloud == constant.CloudAliyun {
+		validater = aliyun.NewAliyunValidater(op.IsTCPUDPPortReuse)
 	}
 	httpServerClient := &httpsvr.HttpServerClient{
-		Mgr: mgr,
-		// NodeCache: nodeCache,
-		// Ops:               op,
+		Mgr:               mgr,
 		NodePortBindCache: nodeBindCache,
-		IngressLiConverter: &generator.IngressListenerConverter{
-			Cli:               mgr.GetClient(),
-			IsNamespaced:      op.IsNamespaceScope,
-			IsTCPUDPPortReuse: op.IsTCPUDPPortReuse,
-			Eventer:           nil, // do not need to send event in inspector
-			Cloud:             op.Cloud,
-			ExemptNamespaces:  exemptNamespaces,
-		},
+		IngressLiConverter: httpsvr.NewBindStatusConverter(mgr.GetClient(), op.Cloud, op.IsNamespaceScope,
+			op.IsTCPUDPPortReuse, op.NamespaceScopeExemptNamespaces, validater),
 	}
 	httpsvr.InitRouters(ws, httpServerClient)
 

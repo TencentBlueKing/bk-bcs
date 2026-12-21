@@ -15,8 +15,10 @@ package httpsvr
 
 import (
 	"github.com/emicklei/go-restful"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/aws"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/generator"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/nodecache"
@@ -35,6 +37,19 @@ type HttpServerClient struct {
 	AgaSupporter       *aws.AgaSupporter
 
 	Ops *option.ControllerOption
+}
+
+// NewBindStatusConverter configures listener generation for a read-only status check.
+func NewBindStatusConverter(cli client.Client, provider string, namespaced, portReuse bool,
+	exemptNamespaces string, validater cloud.Validater) *generator.IngressListenerConverter {
+	return &generator.IngressListenerConverter{
+		Cli:               cli,
+		Cloud:             provider,
+		IsNamespaced:      namespaced,
+		IsTCPUDPPortReuse: portReuse,
+		ExemptNamespaces:  option.ParseExemptNamespaces(exemptNamespaces),
+		Validater:         validater,
+	}
 }
 
 // InitRouters init router

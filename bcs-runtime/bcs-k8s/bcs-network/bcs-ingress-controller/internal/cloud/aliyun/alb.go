@@ -10,15 +10,17 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
 	albsdk "github.com/alibabacloud-go/alb-20200616/v2/client"
-	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
-	"github.com/alibabacloud-go/darabonba-openapi/v2/models"
 	"github.com/alibabacloud-go/tea/dara"
 	"github.com/google/uuid"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
 
@@ -31,7 +33,16 @@ const (
 	albMaxRulePriority   = 10000
 	albMemberUpdateBatch = 40
 	albVPCCIDRCacheTTL   = time.Minute
+	albCertAttachBatch   = 15
+	albCertDetachBatch   = 20
 )
+
+var albRemotePrefixes = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+}
 
 type albListener = albsdk.ListListenersResponseBodyListeners
 type albGroup = albsdk.ListServerGroupsResponseBodyServerGroups
@@ -68,23 +79,33 @@ func (a *aliyun) ensureALB(region string, l *networkextensionv1.Listener, want a
 	return id, nil
 }
 
-// findALBListener selects by frontend port and verifies the Kubernetes ownership tag.
+// findALBListener selects a compatible frontend port and verifies the Kubernetes ownership tag.
 func (a *aliyun) findALBListener(region string, l *networkextensionv1.Listener, uid string) (*albListener, error) {
 	listeners, err := a.listALBListeners(region, l.Spec.LoadbalancerID)
 	if err != nil {
 		return nil, wrapTransientErr(err)
 	}
+	var previous *albListener
 	for _, cur := range listeners {
 		if int(dara.Int32Value(cur.ListenerPort)) != l.Spec.Port {
 			continue
 		}
+		owned := collectTags(cur.Tags, albListenerTag)[nlbTagKeyListenerUID] == uid
+		protocol := dara.StringValue(cur.ListenerProtocol)
+		if owned && !strings.EqualFold(protocol, l.Spec.Protocol) {
+			previous = cur
+			continue
+		}
+		if albProtocolsSharePort(l.Spec.Protocol, protocol) {
+			continue
+		}
 		// A shared ALB can already have a listener on this port from another cluster.
-		if collectTags(cur.Tags, albListenerTag)[nlbTagKeyListenerUID] != uid {
+		if !owned {
 			return nil, fmt.Errorf("ALB port %d on %s is already occupied", l.Spec.Port, l.Spec.LoadbalancerID)
 		}
 		return cur, nil
 	}
-	return nil, nil
+	return previous, nil
 }
 
 // listALBListeners lists all pages for the specified load balancer.
@@ -102,7 +123,7 @@ func (a *aliyun) listALBListeners(region, lb string) ([]*albListener, error) {
 			return c.ListListeners(req)
 		}, func(response *albsdk.ListListenersResponse) string {
 			listeners = append(listeners, response.Body.Listeners...)
-			return value(response.Body.NextToken)
+			return dara.StringValue(response.Body.NextToken)
 		})
 	return listeners, err
 }
@@ -121,18 +142,18 @@ func (a *aliyun) ensureALBListener(region string, l *networkextensionv1.Listener
 	if cur == nil {
 		return "", a.createALBListener(region, l, want, groupID)
 	}
-	id, status := value(cur.ListenerId), value(cur.ListenerStatus)
+	id, status := dara.StringValue(cur.ListenerId), dara.StringValue(cur.ListenerStatus)
 	if status != aliyunRunning {
 		return "", pendingErr("EnsureListener", id, status)
 	}
-	if value(cur.ListenerProtocol) != want.Protocol {
+	if dara.StringValue(cur.ListenerProtocol) != want.Protocol {
 		// The protocol of an ALB listener is immutable.
 		return "", a.deleteALBListener(region, owner, id)
 	}
 	if want.CertID == "" {
 		return id, nil
 	}
-	return a.syncALBCert(region, owner, id, want.CertID)
+	return a.syncALBListenerTLS(region, owner, id, want)
 }
 
 // createALBListener attaches the default action in the same request that creates the listener.
@@ -159,46 +180,201 @@ func (a *aliyun) createALBListener(region string, l *networkextensionv1.Listener
 	if want.CertID != "" {
 		req.Certificates = []*albsdk.CreateListenerRequestCertificates{{CertificateId: dara.String(want.CertID)}}
 	}
+	if want.Protocol == constant.ProtocolHTTPS {
+		req.CaEnabled = dara.Bool(want.CAID != "")
+		if want.CAID != "" {
+			req.CaCertificates = []*albsdk.CreateListenerRequestCaCertificates{{CertificateId: dara.String(want.CAID)}}
+		}
+		if want.HTTP2 {
+			req.Http2Enabled = dara.Bool(true)
+		}
+	}
 	return a.albChange(region, nlbListenerName(l), nlbActionCreateListener, l.Spec.LoadbalancerID,
 		func(c *albsdk.Client) error { _, err := c.CreateListener(req); return err })
 }
 
-// syncALBCert reads the effective certificate from the listener attributes endpoint.
-// A missing resource during readback is pending because a list result may become visible first.
-// The listener is reported ready only when the observed certificate set matches the request.
-func (a *aliyun) syncALBCert(region, owner, id, certID string) (string, error) {
+// readALBListener reads the effective listener attributes after provisioning and writes.
+func (a *aliyun) readALBListener(region, id string) (*albsdk.GetListenerAttributeResponseBody, error) {
 	c, err := a.albClient(region)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	const action = "GetListenerAttribute"
-	a.acceptRequest(action)
+	a.acceptRequest("ALB", action, false)
 	start := time.Now()
 	response, err := c.GetListenerAttribute(&albsdk.GetListenerAttributeRequest{ListenerId: dara.String(id)})
 	reportRequest("ALB."+action, start, err)
 	if isNotFoundError(err, albListenerNotFound) {
-		return "", pendingErr(action, id, "not visible")
+		return nil, pendingErr(action, id, "not visible")
 	}
 	if err != nil {
-		return "", wrapTransientErr(err)
+		return nil, wrapTransientErr(err)
 	}
-	if albCertMatches(response.Body.Certificates, certID) {
-		return id, nil
+	return response.Body, nil
+}
+
+// syncALBListenerTLS waits for each async change before processing another certificate batch.
+func (a *aliyun) syncALBListenerTLS(region, owner, id string, want albEnsureWant) (string, error) {
+	got, err := a.readALBListener(region, id)
+	if err != nil {
+		return "", err
 	}
+	want = keepALBDefaultCert(want, got)
+	req := albTLSDiff(id, want, got)
+	if want.Protocol == constant.ProtocolQUIC {
+		if req == nil {
+			return id, nil
+		}
+		return "", a.updateALBListenerTLS(region, owner, id, req)
+	}
+	additional, err := a.listALBAdditional(region, id)
+	if err != nil {
+		return "", err
+	}
+	if req != nil {
+		// ALB requires the certificate to be detached as an additional certificate before promotion.
+		if len(req.Certificates) != 0 && slices.Contains(additional, want.CertID) {
+			return "", a.removeALBAdditional(region, owner, id, []string{want.CertID})
+		}
+		return "", a.updateALBListenerTLS(region, owner, id, req)
+	}
+	if err := a.syncALBAdditional(region, owner, id, additional, want.AdditionalCerts); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// keepALBDefaultCert avoids promoting a new SNI certificate while the current default is still wanted.
+func keepALBDefaultCert(want albEnsureWant, got *albsdk.GetListenerAttributeResponseBody) albEnsureWant {
+	if want.Protocol != constant.ProtocolHTTPS || len(got.Certificates) != 1 {
+		return want
+	}
+	current := dara.StringValue(got.Certificates[0].CertificateId)
+	if i := slices.Index(want.AdditionalCerts, current); i >= 0 {
+		want.AdditionalCerts = slices.Concat([]string{want.CertID}, want.AdditionalCerts[:i], want.AdditionalCerts[i+1:])
+		want.CertID = current
+	}
+	return want
+}
+
+func albTLSDiff(id string, want albEnsureWant, got *albsdk.GetListenerAttributeResponseBody) *albsdk.UpdateListenerAttributeRequest {
 	req := &albsdk.UpdateListenerAttributeRequest{
 		ClientToken: dara.String(uuid.NewString()), ListenerId: dara.String(id),
-		Certificates: []*albsdk.UpdateListenerAttributeRequestCertificates{{CertificateId: dara.String(certID)}},
 	}
-	return "", a.albChange(region, owner, nlbActionUpdateListener, id,
+	if len(got.Certificates) != 1 || dara.StringValue(got.Certificates[0].CertificateId) != want.CertID {
+		req.Certificates = []*albsdk.UpdateListenerAttributeRequestCertificates{{CertificateId: dara.String(want.CertID)}}
+	}
+	if want.Protocol == constant.ProtocolHTTPS {
+		req.CaEnabled, req.CaCertificates = albCADiff(want.CAID, got)
+		if want.HTTP2 && !dara.BoolValue(got.Http2Enabled) {
+			req.Http2Enabled = dara.Bool(true)
+		}
+	}
+	if len(req.Certificates) == 0 && req.CaEnabled == nil && req.Http2Enabled == nil {
+		return nil
+	}
+	return req
+}
+
+// albCADiff ignores the inactive CA retained by ALB after mutual authentication is turned off.
+func albCADiff(id string, got *albsdk.GetListenerAttributeResponseBody) (*bool,
+	[]*albsdk.UpdateListenerAttributeRequestCaCertificates) {
+	if id == "" {
+		if dara.BoolValue(got.CaEnabled) {
+			return dara.Bool(false), nil
+		}
+		return nil, nil
+	}
+	if dara.BoolValue(got.CaEnabled) && len(got.CaCertificates) == 1 && dara.StringValue(got.CaCertificates[0].CertificateId) == id {
+		return nil, nil
+	}
+	return dara.Bool(true), []*albsdk.UpdateListenerAttributeRequestCaCertificates{{CertificateId: dara.String(id)}}
+}
+
+func (a *aliyun) updateALBListenerTLS(region, owner, id string, req *albsdk.UpdateListenerAttributeRequest) error {
+	return a.albChange(region, owner, nlbActionUpdateListener, id,
 		func(c *albsdk.Client) error { _, err := c.UpdateListenerAttribute(req); return err })
 }
 
-// albCertMatches requires exactly the single certificate configured by the Listener.
-func albCertMatches(certs []*albsdk.GetListenerAttributeResponseBodyCertificates, certID string) bool {
-	return len(certs) == 1 && value(certs[0].CertificateId) == certID
+// listALBAdditional reads all server certificate bindings of a controller-owned HTTPS listener.
+func (a *aliyun) listALBAdditional(region, id string) ([]string, error) {
+	const action = "ListListenerCertificates"
+	var entries []*albsdk.ListListenerCertificatesResponseBodyCertificates
+	err := pageSDK(a, region, "ALB", action, a.albClient,
+		func(c *albsdk.Client, token string) (*albsdk.ListListenerCertificatesResponse, error) {
+			return c.ListListenerCertificates(&albsdk.ListListenerCertificatesRequest{
+				CertificateType: dara.String("Server"), ListenerId: dara.String(id),
+				MaxResults: dara.Int32(nlbPageSize), NextToken: optionalString(token),
+			})
+		}, func(r *albsdk.ListListenerCertificatesResponse) string {
+			entries = append(entries, r.Body.Certificates...)
+			return dara.StringValue(r.Body.NextToken)
+		})
+	if err != nil {
+		return nil, wrapTransientErr(err)
+	}
+	var ids []string
+	for _, entry := range entries {
+		switch status := dara.StringValue(entry.Status); status {
+		case "Associating", "Dissociating", "Diassociating":
+			return nil, pendingErr(action, id, status)
+		}
+		if !dara.BoolValue(entry.IsDefault) {
+			ids = append(ids, dara.StringValue(entry.CertificateId))
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
 
-// albChange marks an accepted mutation pending so reconciliation waits for readback.
+// syncALBAdditional keeps existing bindings until all replacements are associated.
+func (a *aliyun) syncALBAdditional(region, owner, id string, current, wanted []string) error {
+	var add []string
+	for _, cert := range wanted {
+		if !slices.Contains(current, cert) {
+			add = append(add, cert)
+		}
+	}
+	if len(add) == 0 {
+		var remove []string
+		for _, cert := range current {
+			if !slices.Contains(wanted, cert) {
+				remove = append(remove, cert)
+			}
+		}
+		if len(remove) != 0 {
+			return a.removeALBAdditional(region, owner, id, remove[:min(len(remove), albCertDetachBatch)])
+		}
+		return nil
+	}
+	req := &albsdk.AssociateAdditionalCertificatesWithListenerRequest{
+		ListenerId: dara.String(id), ClientToken: dara.String(uuid.NewString()),
+	}
+	for _, cert := range add[:min(len(add), albCertAttachBatch)] {
+		req.Certificates = append(req.Certificates, &albsdk.AssociateAdditionalCertificatesWithListenerRequestCertificates{
+			CertificateId: dara.String(cert),
+		})
+	}
+	return a.albChange(region, owner, "AssociateAdditionalCertificatesWithListener", id,
+		func(c *albsdk.Client) error { _, err := c.AssociateAdditionalCertificatesWithListener(req); return err })
+}
+
+func (a *aliyun) removeALBAdditional(region, owner, id string, ids []string) error {
+	req := &albsdk.DissociateAdditionalCertificatesFromListenerRequest{
+		ListenerId: dara.String(id), ClientToken: dara.String(uuid.NewString()),
+	}
+	for _, cert := range ids {
+		req.Certificates = append(req.Certificates, &albsdk.DissociateAdditionalCertificatesFromListenerRequestCertificates{
+			CertificateId: dara.String(cert),
+		})
+	}
+	return a.albChange(region, owner, "DissociateAdditionalCertificatesFromListener", id,
+		func(c *albsdk.Client) error {
+			_, err := c.DissociateAdditionalCertificatesFromListener(req)
+			return err
+		})
+}
+
 func (a *aliyun) albChange(region, owner, action, target string, call func(*albsdk.Client) error) error {
 	if err := a.albWrite(region, owner, action, target, call); err != nil {
 		return err
@@ -236,8 +412,8 @@ func (a *aliyun) deleteALB(region string, l *networkextensionv1.Listener) error 
 		if collectTags(cur.Tags, albListenerTag)[nlbTagKeyListenerUID] != uid {
 			continue
 		}
-		id := value(cur.ListenerId)
-		if value(cur.ListenerStatus) == aliyunDeleting {
+		id := dara.StringValue(cur.ListenerId)
+		if dara.StringValue(cur.ListenerStatus) == aliyunDeleting {
 			return pendingErr(nlbActionDeleteListener, id, aliyunDeleting)
 		}
 		if err := a.deleteALBListener(region, owner, id); !isNotFoundError(err, albListenerNotFound) {
@@ -277,7 +453,7 @@ func (a *aliyun) listALBGroups(region, uid string) ([]*albGroup, error) {
 					groups = append(groups, g)
 				}
 			}
-			return value(response.Body.NextToken)
+			return dara.StringValue(response.Body.NextToken)
 		})
 	return groups, err
 }
@@ -289,7 +465,7 @@ func (a *aliyun) ensureALBGroups(region, lbID, uid, owner string, wanted []albGr
 	groups []*albGroup) ([]string, error) {
 	byName := make(map[string]*albGroup, len(groups))
 	for _, g := range groups {
-		byName[value(g.ServerGroupName)] = g
+		byName[dara.StringValue(g.ServerGroupName)] = g
 	}
 	ids := make([]string, len(wanted))
 	var prefixes []netip.Prefix
@@ -297,60 +473,154 @@ func (a *aliyun) ensureALBGroups(region, lbID, uid, owner string, wanted []albGr
 	for i, want := range wanted {
 		name := serverGroupName(uid, want.Scope, want.Protocol)
 		group := byName[name]
-		var err error
-		switch {
-		case group == nil:
-			err = a.createALBGroup(region, lbID, uid, owner, name, want.Protocol)
-		case value(group.ServerGroupStatus) != aliyunAvailable:
-			err = pendingErr("EnsureServerGroup", value(group.ServerGroupId), value(group.ServerGroupStatus))
-		default:
+		id, err := a.prepareALBGroup(region, lbID, uid, owner, name, want, group)
+		if err == nil {
 			if len(want.Backends) != 0 && prefixes == nil {
-				prefixes, err = a.albVPCCIDRs(region, value(group.VpcId))
+				prefixes, err = a.albVPCCIDRs(region, dara.StringValue(group.VpcId))
 				if err != nil {
 					return nil, wrapTransientErr(err)
 				}
 			}
-			ids[i] = value(group.ServerGroupId)
-			err = a.syncALBMembers(region, owner, ids[i], want.Backends, prefixes)
+			ids[i] = id
+			err = a.syncALBMembers(region, owner, id, want.Backends, prefixes)
 		}
-		if err == nil {
-			continue
-		}
-		if !isPending(err) {
+		switch {
+		case isPending(err):
+			pending = err
+		case err != nil:
 			return nil, err
 		}
-		pending = err
 	}
 	return ids, pending
 }
 
+// prepareALBGroup resolves an available group with its desired attributes before membership changes.
+func (a *aliyun) prepareALBGroup(region, lbID, uid, owner, name string, want albGroupWant,
+	group *albGroup) (string, error) {
+	if group == nil {
+		return "", a.createALBGroup(region, lbID, uid, owner, name, want)
+	}
+	id, status := dara.StringValue(group.ServerGroupId), dara.StringValue(group.ServerGroupStatus)
+	if status != aliyunAvailable {
+		return "", pendingErr("EnsureServerGroup", id, status)
+	}
+	return id, a.syncALBGroupAttr(region, owner, want, group)
+}
+
 // createALBGroup creates an IP server group in the load balancer's VPC.
 // Membership and forwarding are reconciled on later passes once the new group is available.
-func (a *aliyun) createALBGroup(region, lbID, uid, owner, name, protocol string) error {
+func (a *aliyun) createALBGroup(region, lbID, uid, owner, name string, want albGroupWant) error {
 	lb, err := a.getALB(region, lbID)
 	if err != nil {
 		return err
 	}
-	// ALB rejected group creation in ACK when either config was omitted.
-	// Send both explicitly disabled for the default group and for route groups.
+	// Both nested configs are required on create, even when disabled.
+	probe := &probeConfig{}
+	if want.Health != nil {
+		probe = want.Health
+	}
+	health := albsdk.CreateServerGroupRequestHealthCheckConfig(*albProbeRequest(probe))
+	sticky := albsdk.CreateServerGroupRequestStickySessionConfig(*albStickyRequest(dara.Int32Value(want.SessionTime)))
 	req := &albsdk.CreateServerGroupRequest{
 		ClientToken:     dara.String(uuid.NewString()),
-		ServerGroupName: dara.String(name),
-		ServerGroupType: dara.String("Ip"),
-		Protocol:        dara.String(protocol),
-		VpcId:           dara.String(lb.VPCID),
-		HealthCheckConfig: &albsdk.CreateServerGroupRequestHealthCheckConfig{
-			HealthCheckEnabled: dara.Bool(false),
-		},
-		StickySessionConfig: &albsdk.CreateServerGroupRequestStickySessionConfig{
-			StickySessionEnabled: dara.Bool(false),
-		},
+		ServerGroupName: dara.String(name), ServerGroupType: dara.String("Ip"),
+		Protocol: dara.String(want.Protocol), VpcId: dara.String(lb.VPCID),
+		Scheduler: optionalString(want.Scheduler), UpstreamKeepaliveEnabled: want.KeepAlive,
+		HealthCheckConfig: &health, StickySessionConfig: &sticky,
 		Tag: []*albsdk.CreateServerGroupRequestTag{{
 			Key: dara.String(nlbTagKeyListenerUID), Value: dara.String(uid),
 		}},
 	}
 	return a.albChange(region, owner, nlbActionCreateServerGroup, name,
 		func(c *albsdk.Client) error { _, err := c.CreateServerGroup(req); return err })
+}
+
+func albProbeRequest(probe *probeConfig) *albsdk.UpdateServerGroupAttributeRequestHealthCheckConfig {
+	return &albsdk.UpdateServerGroupAttributeRequestHealthCheckConfig{
+		HealthCheckEnabled: dara.Bool(probe.Enabled), HealthCheckProtocol: probe.Protocol,
+		HealthCheckTimeout: probe.Timeout, HealthCheckInterval: probe.Interval,
+		HealthyThreshold: probe.Healthy, UnhealthyThreshold: probe.Unhealthy,
+		HealthCheckConnectPort: probe.Port, HealthCheckMethod: probe.HTTPMethod,
+		HealthCheckPath: probe.HTTPPath, HealthCheckCodes: probe.HTTPCodes,
+	}
+}
+
+func albReadProbe(probe *albsdk.ListServerGroupsResponseBodyServerGroupsHealthCheckConfig) *probeConfig {
+	if probe == nil {
+		return &probeConfig{}
+	}
+	return &probeConfig{
+		Enabled: dara.BoolValue(probe.HealthCheckEnabled), Protocol: probe.HealthCheckProtocol,
+		Timeout: probe.HealthCheckTimeout, Interval: probe.HealthCheckInterval,
+		Healthy: probe.HealthyThreshold, Unhealthy: probe.UnhealthyThreshold,
+		Port: probe.HealthCheckConnectPort, HTTPMethod: probe.HealthCheckMethod,
+		HTTPPath: probe.HealthCheckPath, HTTPCodes: probe.HealthCheckCodes,
+	}
+}
+
+func albStickyRequest(timeout int32) *albsdk.UpdateServerGroupAttributeRequestStickySessionConfig {
+	req := &albsdk.UpdateServerGroupAttributeRequestStickySessionConfig{
+		StickySessionEnabled: dara.Bool(timeout != 0),
+	}
+	if timeout != 0 {
+		req.StickySessionType, req.CookieTimeout = dara.String("Insert"), dara.Int32(timeout)
+	}
+	return req
+}
+
+func albStickyChanged(timeout int32, got *albsdk.ListServerGroupsResponseBodyServerGroupsStickySessionConfig) bool {
+	enabled := got != nil && dara.BoolValue(got.StickySessionEnabled)
+	if timeout == 0 || !enabled {
+		return enabled != (timeout != 0)
+	}
+	return dara.StringValue(got.StickySessionType) != "Insert" || dara.Int32Value(got.CookieTimeout) != timeout
+}
+
+// syncALBGroupAttr updates only changed settings and waits for their readback before membership changes.
+func (a *aliyun) syncALBGroupAttr(region, owner string, want albGroupWant, group *albGroup) error {
+	req := albGroupAttrDiff(want, group)
+	if req == nil {
+		return nil
+	}
+	return a.albChange(region, owner, nlbActionUpdateGroup, dara.StringValue(group.ServerGroupId),
+		func(c *albsdk.Client) error { _, err := c.UpdateServerGroupAttribute(req); return err })
+}
+
+func albGroupAttrDiff(want albGroupWant, group *albGroup) *albsdk.UpdateServerGroupAttributeRequest {
+	req := &albsdk.UpdateServerGroupAttributeRequest{
+		ServerGroupId: group.ServerGroupId, ClientToken: dara.String(uuid.NewString()),
+	}
+	if albSchedulerChanged(want.Scheduler, dara.StringValue(group.Scheduler)) {
+		req.Scheduler = dara.String(want.Scheduler)
+	}
+	if probeChanged(want.Health, albReadProbe(group.HealthCheckConfig)) {
+		req.HealthCheckConfig = albProbeRequest(want.Health)
+	}
+	if albKeepAliveChanged(want.KeepAlive, group.UpstreamKeepaliveEnabled) {
+		req.UpstreamKeepaliveEnabled = want.KeepAlive
+	}
+	if want.SessionTime != nil && albStickyChanged(*want.SessionTime, group.StickySessionConfig) {
+		req.StickySessionConfig = albStickyRequest(dara.Int32Value(want.SessionTime))
+	}
+	if req.Scheduler == nil && req.HealthCheckConfig == nil && !albSessionSettingsChanged(req) {
+		return nil
+	}
+	return req
+}
+
+func albSchedulerChanged(want, current string) bool {
+	if current == "" {
+		current = aliyunSchedulers[""]
+	}
+	return want != "" && !strings.EqualFold(want, current)
+}
+
+func albSessionSettingsChanged(req *albsdk.UpdateServerGroupAttributeRequest) bool {
+	return req.UpstreamKeepaliveEnabled != nil || req.StickySessionConfig != nil
+}
+
+func albKeepAliveChanged(want, current *bool) bool {
+	return want != nil && *want != dara.BoolValue(current)
 }
 
 // removeALBGroups attempts each independent stale group in one pass.
@@ -363,11 +633,11 @@ func (a *aliyun) removeALBGroups(region, owner string, groups []*albGroup, keepI
 	}
 	var pending error
 	for _, g := range groups {
-		id := value(g.ServerGroupId)
+		id := dara.StringValue(g.ServerGroupId)
 		if keep[id] {
 			continue
 		}
-		if value(g.ServerGroupStatus) == aliyunDeleting {
+		if dara.StringValue(g.ServerGroupStatus) == aliyunDeleting {
 			pending = pendingErr(nlbActionDeleteServerGroup, id, aliyunDeleting)
 			continue
 		}
@@ -413,16 +683,18 @@ func albRemoteFlags(backends []networkextensionv1.ListenerBackend, prefixes []ne
 		if err != nil {
 			return nil, fmt.Errorf("invalid ALB backend IP %q: %w", b.IP, err)
 		}
-		isRemote := true
-		for _, prefix := range prefixes {
-			if prefix.Contains(ip.Unmap()) {
-				isRemote = false
-				break
-			}
+		ip = ip.Unmap()
+		isRemote := !prefixContainsIP(prefixes, ip)
+		if isRemote && !prefixContainsIP(albRemotePrefixes, ip) {
+			return nil, fmt.Errorf("ALB backend IP %s is outside the server group VPC and supported remote IP ranges", ip)
 		}
 		remote[memberKey{b.IP, b.Port}] = isRemote
 	}
 	return remote, nil
+}
+
+func prefixContainsIP(prefixes []netip.Prefix, ip netip.Addr) bool {
+	return slices.ContainsFunc(prefixes, func(prefix netip.Prefix) bool { return prefix.Contains(ip) })
 }
 
 // albVPCCIDRs caches successful group VPC reads across reconciliation passes.
@@ -431,40 +703,30 @@ func (a *aliyun) albVPCCIDRs(region, vpcID string) ([]netip.Prefix, error) {
 	if vpcID == "" {
 		return nil, errors.New("ALB server group has no VPC ID")
 	}
-	key := region + ":" + vpcID
+	key := common.BuildRegionName(region, vpcID)
 	if cached, ok := a.albVPCCIDRCache.Get(key); ok {
 		return cached.([]netip.Prefix), nil
 	}
-	config := a.sdkConfig(region)
-	if a.testEndpoint == "" {
-		config.Endpoint = dara.String("vpc." + region + ".aliyuncs.com")
-	}
-	c, err := openapi.NewClient(config)
-	if err != nil {
-		return nil, fmt.Errorf("create VPC client for %s: %w", region, err)
-	}
-	const action = "DescribeVpcs"
-	params := &models.Params{
-		Action: dara.String(action), Version: dara.String("2016-04-28"), Method: dara.String("POST"),
-		Pathname: dara.String("/"), Protocol: dara.String("HTTPS"), Style: dara.String("RPC"),
-		AuthType: dara.String("AK"), BodyType: dara.String("json"), ReqBodyType: dara.String("formData"),
-	}
-	req := &models.OpenApiRequest{Query: map[string]*string{
-		"RegionId": dara.String(region), "VpcId": dara.String(vpcID),
-	}}
-	a.acceptRequest(action)
-	start := time.Now()
-	response, err := c.CallApi(params, req, &dara.RuntimeOptions{})
-	reportRequest("VPC."+action, start, err)
-	if err != nil {
-		return nil, fmt.Errorf("describe VPC %s in %s: %w", vpcID, region, err)
-	}
-	prefixes, err := parseALBVPCCIDRs(response["body"], vpcID)
+	prefixes, err := a.describeALBVPCCIDRs(region, vpcID)
 	if err != nil {
 		return nil, err
 	}
 	a.albVPCCIDRCache.SetDefault(key, prefixes)
 	return prefixes, nil
+}
+
+func (a *aliyun) describeALBVPCCIDRs(region, vpcID string) ([]netip.Prefix, error) {
+	c, err := a.vpcClient(region)
+	if err != nil {
+		return nil, err
+	}
+	body, err := a.readOpenAPIRPC(c, "VPC", "DescribeVpcs", "2016-04-28", map[string]*string{
+		"RegionId": dara.String(region), "VpcId": dara.String(vpcID),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("describe VPC %s in %s: %w", vpcID, region, err)
+	}
+	return parseALBVPCCIDRs(body, vpcID)
 }
 
 // parseALBVPCCIDRs collects primary, secondary and IPv6 ranges from the VPC response.
@@ -531,12 +793,12 @@ func (a *aliyun) listALBServers(region, id string) ([]*nlbServer, error) {
 		}, func(response *albsdk.ListServerGroupServersResponse) string {
 			for _, s := range response.Body.Servers {
 				servers = append(servers, &nlbServer{
-					IP: value(s.ServerIp), Port: int(dara.Int32Value(s.Port)),
-					Weight: int(dara.Int32Value(s.Weight)), Status: value(s.Status),
+					IP: dara.StringValue(s.ServerIp), Port: int(dara.Int32Value(s.Port)),
+					Weight: int(dara.Int32Value(s.Weight)), Status: dara.StringValue(s.Status),
 					Remote: dara.BoolValue(s.RemoteIpEnabled),
 				})
 			}
-			return value(response.Body.NextToken)
+			return dara.StringValue(response.Body.NextToken)
 		})
 	return servers, err
 }
@@ -601,24 +863,81 @@ func (a *aliyun) listALBRules(region, id string) ([]*albRule, error) {
 			return c.ListRules(req)
 		}, func(response *albsdk.ListRulesResponse) string {
 			rules = append(rules, response.Body.Rules...)
-			return value(response.Body.NextToken)
+			return dara.StringValue(response.Body.NextToken)
 		})
 	return rules, err
 }
 
-// syncALBRules indexes the cloud rules by the normalized host and path key.
-// Desired rules are reconciled before stale rules so traffic can move to the new groups first.
-// Reserve priorities from the entire readback when allocating the next new rule.
+// syncALBRules reserves explicit priorities and reconciles the rules managed by this Listener.
 func (a *aliyun) syncALBRules(region, owner, id, uid string, wanted []albRouteWant, groups []string) error {
 	rules, err := a.listALBRules(region, id)
 	if err != nil {
 		return wrapTransientErr(err)
 	}
+	byRoute, used, foreign := indexALBRules(rules, uid)
+	retained := make(map[albRouteKey]*albRule, len(wanted))
+	reserved := make(map[int32]bool, len(wanted))
+	for _, want := range wanted {
+		if foreign[want.Key] {
+			return fmt.Errorf("an unmanaged ALB rule already uses host %q and path %q on %s", want.Key.Host, want.Key.Path, owner)
+		}
+		retained[want.Key] = byRoute[want.Key]
+		if want.Priority != 0 {
+			if blocker := used[want.Priority]; blocker != nil && !ownedALBRule(blocker, uid) {
+				return fmt.Errorf("ALB rule priority conflict on %s: rule %s occupies priority %d",
+					owner, dara.StringValue(blocker.RuleId), want.Priority)
+			}
+			reserved[want.Priority] = true
+		}
+	}
+	for key, stale := range byRoute {
+		if _, keep := retained[key]; keep {
+			continue
+		}
+		if err := a.deleteALBRule(region, owner, stale); err != nil {
+			return err
+		}
+		delete(used, dara.Int32Value(stale.Priority))
+	}
+	return a.applyALBRuleDiff(region, owner, id, uid, wanted, groups, retained, used, reserved)
+}
+
+// applyALBRuleDiff creates missing rules before updating existing rules.
+func (a *aliyun) applyALBRuleDiff(region, owner, id, uid string, wanted []albRouteWant, groups []string,
+	retained map[albRouteKey]*albRule, used map[int32]*albRule, reserved map[int32]bool) error {
+	for _, want := range wanted {
+		if retained[want.Key] != nil {
+			continue
+		}
+		priority := want.Priority
+		if priority == 0 {
+			priority = albFreePriority(used, reserved)
+			if priority == 0 {
+				return fmt.Errorf("no ALB rule priority available on listener %s", owner)
+			}
+		}
+		return a.createALBRule(region, owner, id, uid, groups[want.Group], want.Key, priority)
+	}
+	if err := a.syncALBPriorities(region, owner, id, wanted, retained, used, reserved); err != nil {
+		return err
+	}
+	for _, want := range wanted {
+		if cur := retained[want.Key]; cur != nil {
+			if err := a.updateALBRoute(region, owner, groups[want.Group], cur); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func indexALBRules(rules []*albRule, uid string) (map[albRouteKey]*albRule, map[int32]*albRule,
+	map[albRouteKey]bool) {
 	byRoute := make(map[albRouteKey]*albRule, len(rules))
-	used := make(map[int32]bool, len(rules))
+	used := make(map[int32]*albRule, len(rules))
 	foreign := make(map[albRouteKey]bool)
 	for _, rule := range rules {
-		used[dara.Int32Value(rule.Priority)] = true
+		used[dara.Int32Value(rule.Priority)] = rule
 		key := albCloudRouteKey(rule)
 		if ownedALBRule(rule, uid) {
 			byRoute[key] = rule
@@ -626,24 +945,7 @@ func (a *aliyun) syncALBRules(region, owner, id, uid string, wanted []albRouteWa
 			foreign[key] = true
 		}
 	}
-	for _, want := range wanted {
-		if foreign[want.Key] {
-			return fmt.Errorf("an unmanaged ALB rule already uses host %q and path %q on %s", want.Key.Host, want.Key.Path, owner)
-		}
-	}
-	for _, want := range wanted {
-		cur := byRoute[want.Key]
-		if err := a.syncALBRoute(region, owner, id, uid, want.Key, groups[want.Group], cur, used); err != nil {
-			return err
-		}
-		delete(byRoute, want.Key)
-	}
-	for _, stale := range byRoute {
-		if err := a.deleteALBRule(region, owner, stale); err != nil {
-			return err
-		}
-	}
-	return nil
+	return byRoute, used, foreign
 }
 
 func ownedALBRule(rule *albRule, uid string) bool {
@@ -655,44 +957,83 @@ func ownedALBRule(rule *albRule, uid string) bool {
 	return false
 }
 
+// syncALBPriorities computes final values for existing rules before submitting changes.
+// All retained rules must be Available before priority or group updates can proceed.
+func (a *aliyun) syncALBPriorities(region, owner, id string, wanted []albRouteWant, byRoute map[albRouteKey]*albRule,
+	used map[int32]*albRule, reserved map[int32]bool) error {
+	var updates []*albsdk.UpdateRulesAttributeRequestRules
+	for _, want := range wanted {
+		cur := byRoute[want.Key]
+		if cur == nil {
+			continue
+		}
+		if status := dara.StringValue(cur.RuleStatus); status != aliyunAvailable {
+			return pendingErr("EnsureRule", dara.StringValue(cur.RuleId), status)
+		}
+		current := dara.Int32Value(cur.Priority)
+		priority := want.Priority
+		if priority == 0 && reserved[current] {
+			priority = albFreePriority(used, reserved)
+			if priority == 0 {
+				return fmt.Errorf("no spare ALB rule priority to free %d on %s", current, owner)
+			}
+			used[priority] = cur
+		}
+		if priority == 0 || priority == current {
+			continue
+		}
+		updates = append(updates, &albsdk.UpdateRulesAttributeRequestRules{RuleId: cur.RuleId, Priority: dara.Int32(priority)})
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	req := &albsdk.UpdateRulesAttributeRequest{ClientToken: dara.String(uuid.NewString()), Rules: updates}
+	err := a.albChange(region, owner, "UpdateRulesAttribute", id,
+		func(c *albsdk.Client) error { _, err := c.UpdateRulesAttribute(req); return err })
+	return albPriorityConflict(err)
+}
+
+func albFreePriority(used map[int32]*albRule, reserved map[int32]bool) int32 {
+	for p := int32(1); p <= albMaxRulePriority; p++ {
+		if used[p] == nil && !reserved[p] {
+			return p
+		}
+	}
+	return 0
+}
+
+func albPriorityConflict(err error) error {
+	if strings.EqualFold(nlbErrorCode(err), "Conflict.Priority") {
+		return &pendingError{message: err.Error(), cause: err}
+	}
+	return err
+}
+
 // albCloudRouteKey reads the first value from each recognized host or path condition.
 // Hostnames compare case-insensitively. Later conditions of the same type replace earlier values.
 func albCloudRouteKey(rule *albRule) albRouteKey {
 	var key albRouteKey
 	for _, cond := range rule.RuleConditions {
-		switch value(cond.Type) {
+		switch dara.StringValue(cond.Type) {
 		case "Host":
 			if cond.HostConfig != nil && len(cond.HostConfig.Values) > 0 {
-				key.Host = strings.ToLower(value(cond.HostConfig.Values[0]))
+				key.Host = strings.ToLower(dara.StringValue(cond.HostConfig.Values[0]))
 			}
 		case "Path":
 			if cond.PathConfig != nil && len(cond.PathConfig.Values) > 0 {
-				key.Path = value(cond.PathConfig.Values[0])
+				key.Path = dara.StringValue(cond.PathConfig.Values[0])
 			}
 		}
 	}
 	return key
 }
 
-// syncALBRoute creates an absent route or updates its group reference in place.
-// An existing rule must be Available before mutation or a successful readiness result.
-func (a *aliyun) syncALBRoute(region, owner, id, uid string, key albRouteKey,
-	group string, cur *albRule, used map[int32]bool) error {
-	if cur == nil {
-		for priority := int32(1); priority <= albMaxRulePriority; priority++ {
-			if !used[priority] {
-				return a.createALBRule(region, owner, id, uid, group, key, priority)
-			}
-		}
-		return fmt.Errorf("no ALB rule priority available on listener %s", owner)
-	}
-	ruleID, status := value(cur.RuleId), value(cur.RuleStatus)
-	if status != aliyunAvailable {
-		return pendingErr("EnsureRule", ruleID, status)
-	}
+// updateALBRoute updates a group's rule reference in place.
+func (a *aliyun) updateALBRoute(region, owner, group string, cur *albRule) error {
 	if albRuleGroupMatches(cur, group) {
 		return nil
 	}
+	ruleID := dara.StringValue(cur.RuleId)
 	// Keep the existing priority so a backend change preserves evaluation order for overlapping rules.
 	req := &albsdk.UpdateRuleAttributeRequest{
 		RuleId: dara.String(ruleID), ClientToken: dara.String(uuid.NewString()),
@@ -713,11 +1054,11 @@ func (a *aliyun) syncALBRoute(region, owner, id, uid string, key albRouteKey,
 // Multiple destinations fail this check and trigger an in-place action update.
 func albRuleGroupMatches(rule *albRule, group string) bool {
 	actions := rule.RuleActions
-	if len(actions) != 1 || value(actions[0].Type) != albForwardGroup || actions[0].ForwardGroupConfig == nil {
+	if len(actions) != 1 || dara.StringValue(actions[0].Type) != albForwardGroup || actions[0].ForwardGroupConfig == nil {
 		return false
 	}
 	tuples := actions[0].ForwardGroupConfig.ServerGroupTuples
-	return len(tuples) == 1 && value(tuples[0].ServerGroupId) == group
+	return len(tuples) == 1 && dara.StringValue(tuples[0].ServerGroupId) == group
 }
 
 // createALBRule sends a request rule using the selected priority and nonempty route conditions.
@@ -750,17 +1091,14 @@ func (a *aliyun) createALBRule(region, owner, id, uid, group string, key albRout
 	}
 	err := a.albChange(region, owner, "CreateRule", id,
 		func(c *albsdk.Client) error { _, err := c.CreateRule(req); return err })
-	if strings.EqualFold(nlbErrorCode(err), "Conflict.Priority") {
-		return &pendingError{message: err.Error(), cause: err}
-	}
-	return err
+	return albPriorityConflict(err)
 }
 
 // deleteALBRule waits for an in-flight deletion and accepts an already absent rule.
 // The removed rule must no longer hold a group reference before that group is eligible for cleanup.
 func (a *aliyun) deleteALBRule(region, owner string, rule *albRule) error {
-	id := value(rule.RuleId)
-	if value(rule.RuleStatus) == aliyunDeleting {
+	id := dara.StringValue(rule.RuleId)
+	if dara.StringValue(rule.RuleStatus) == aliyunDeleting {
 		return pendingErr("DeleteRule", id, aliyunDeleting)
 	}
 	err := a.albChange(region, owner, "DeleteRule", id, func(c *albsdk.Client) error {
@@ -771,4 +1109,148 @@ func (a *aliyun) deleteALBRule(region, owner string, rule *albRule) error {
 		return nil
 	}
 	return err
+}
+
+// albBackendHealth filters a shared ALB to this namespace's listener IDs and checked UID tags.
+func (a *aliyun) albBackendHealth(region, lb string, managed map[string]*networkextensionv1.Listener) (
+	[]*cloud.BackendHealthStatus, error) {
+	listeners, err := a.listALBListeners(region, lb)
+	if err != nil {
+		return nil, err
+	}
+	var result []*cloud.BackendHealthStatus
+	for _, cur := range listeners {
+		owner := managed[dara.StringValue(cur.ListenerId)]
+		if owner == nil || collectTags(cur.Tags, albListenerTag)[nlbTagKeyListenerUID] != string(owner.UID) {
+			continue
+		}
+		statuses, err := a.albListenerHealth(region, owner, cur)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, statuses...)
+	}
+	return result, nil
+}
+
+type albHealthKey struct {
+	ruleID, groupID string
+}
+
+// albListenerHealth associates each rule's observation with that rule's own host and path.
+func (a *aliyun) albListenerHealth(region string, owner *networkextensionv1.Listener, cur *albListener) (
+	[]*cloud.BackendHealthStatus, error) {
+	id := dara.StringValue(cur.ListenerId)
+	routes, err := a.albHealthRoutes(region, id, string(owner.UID), owner.Spec.Rules)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := a.readALBHealth(region, id)
+	if err != nil {
+		return nil, err
+	}
+	return a.albHealthStatuses(region, owner, cur, routes, groups)
+}
+
+func (a *aliyun) albHealthStatuses(region string, owner *networkextensionv1.Listener, cur *albListener,
+	routes map[string]albRouteKey, groups map[albHealthKey]groupHealth) ([]*cloud.BackendHealthStatus, error) {
+	var result []*cloud.BackendHealthStatus
+	groupServers := make(map[string][]*nlbServer, len(groups))
+	for key, health := range groups {
+		route, managed := routes[key.ruleID]
+		if !managed {
+			continue
+		}
+		servers, cached := groupServers[key.groupID]
+		if !cached {
+			var err error
+			servers, err = a.listALBServers(region, key.groupID)
+			if err != nil {
+				return nil, err
+			}
+			groupServers[key.groupID] = servers
+		}
+		for _, server := range servers {
+			result = append(result, &cloud.BackendHealthStatus{
+				ListenerID: dara.StringValue(cur.ListenerId), ListenerPort: int(dara.Int32Value(cur.ListenerPort)),
+				Protocol: strings.ToUpper(dara.StringValue(cur.ListenerProtocol)), Namespace: owner.Namespace,
+				Host: route.Host, Path: route.Path, IP: server.IP, Port: server.Port, Status: health.memberStatus(server),
+			})
+		}
+	}
+	return result, nil
+}
+
+// albHealthRoutes resolves declared routes against rule IDs owned by this Listener.
+// The default action carries no host or path.
+func (a *aliyun) albHealthRoutes(region, id, uid string, wanted []networkextensionv1.ListenerRule) (map[string]albRouteKey, error) {
+	routes := map[string]albRouteKey{"": {}}
+	if len(wanted) == 0 {
+		return routes, nil
+	}
+	rules, err := a.listALBRules(region, id)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[albRouteKey]bool, len(wanted))
+	for _, want := range wanted {
+		known[albRouteKey{Host: strings.ToLower(want.Domain), Path: want.Path}] = true
+	}
+	for _, rule := range rules {
+		if key := albCloudRouteKey(rule); known[key] && ownedALBRule(rule, uid) {
+			routes[dara.StringValue(rule.RuleId)] = key
+		}
+	}
+	return routes, nil
+}
+
+func (a *aliyun) readALBHealth(region, id string) (map[albHealthKey]groupHealth, error) {
+	groups := make(map[albHealthKey]groupHealth)
+	err := pageSDK(a, region, "ALB", "GetListenerHealthStatus", a.albClient,
+		func(c *albsdk.Client, token string) (*albsdk.GetListenerHealthStatusResponse, error) {
+			return c.GetListenerHealthStatus(&albsdk.GetListenerHealthStatusRequest{
+				ListenerId: dara.String(id), IncludeRule: dara.Bool(true), NextToken: optionalString(token),
+			})
+		}, func(r *albsdk.GetListenerHealthStatusResponse) string {
+			readALBListenerHealth(id, groups, r.Body.ListenerHealthStatus)
+			readALBRuleHealth(groups, r.Body.RuleHealthStatus)
+			return dara.StringValue(r.Body.NextToken)
+		})
+	return groups, err
+}
+
+func readALBListenerHealth(id string, groups map[albHealthKey]groupHealth,
+	listeners []*albsdk.GetListenerHealthStatusResponseBodyListenerHealthStatus) {
+	for _, listener := range listeners {
+		if dara.StringValue(listener.ListenerId) != id {
+			continue
+		}
+		for _, group := range listener.ServerGroupInfos {
+			if dara.StringValue(group.ActionType) != "TrafficMirror" {
+				key := albHealthKey{groupID: dara.StringValue(group.ServerGroupId)}
+				collectALBHealth(groups, key, dara.StringValue(group.HealthCheckEnabled), group.NonNormalServers)
+			}
+		}
+	}
+}
+
+func readALBRuleHealth(groups map[albHealthKey]groupHealth, rules []*albsdk.GetListenerHealthStatusResponseBodyRuleHealthStatus) {
+	for _, rule := range rules {
+		for _, group := range rule.ServerGroupInfos {
+			if dara.StringValue(group.ActionType) != "TrafficMirror" {
+				key := albHealthKey{ruleID: dara.StringValue(rule.RuleId), groupID: dara.StringValue(group.ServerGroupId)}
+				collectALBHealth(groups, key, dara.StringValue(group.HealthCheckEnabled), group.NonNormalServers)
+			}
+		}
+	}
+}
+
+func collectALBHealth[T healthMember](groups map[albHealthKey]groupHealth, key albHealthKey, enabled string, items []T) {
+	health := groups[key]
+	if health.abnormal == nil {
+		health.abnormal = make(map[memberKey]string)
+	}
+	health.enabled = health.enabled || strings.EqualFold(enabled, "on")
+	collectAbnormal(health.abnormal, items)
+	groups[key] = health
 }

@@ -203,7 +203,7 @@ func (v *Validater) ValidatePodPortEntry(pod *k8scorev1.Pod, protocol string, co
 }
 
 // ValidatePodHostPortRange verifies that pod exposes a positive contiguous hostPort range starting at startPort.
-func (v *Validater) ValidatePodHostPortRange(pod *k8scorev1.Pod, startPort, segmentLen int, protocol string) error {
+func (v *Validater) ValidatePodHostPortRange(pod *k8scorev1.Pod, startPort, segmentLen int, protocol string, _ bool) error {
 	if pod == nil {
 		return nil
 	}

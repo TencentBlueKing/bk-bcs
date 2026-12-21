@@ -16,7 +16,6 @@ package apiclient
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -25,6 +24,7 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/ibm"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 )
@@ -33,6 +33,7 @@ import (
 type PortBindingItemMonitorHelper struct {
 	apiCli       IMonitorApiClient
 	bcsClusterID string
+	probeTargets cloud.UptimeProbeTargets
 	cloud        string
 
 	IndependentDataID bool
@@ -40,11 +41,13 @@ type PortBindingItemMonitorHelper struct {
 }
 
 // NewPortBindingItemMonitorHelper return new monitor helper
-func NewPortBindingItemMonitorHelper(disabled bool, cloud string) *PortBindingItemMonitorHelper {
+func NewPortBindingItemMonitorHelper(disabled bool, provider string, lbClient cloud.LoadBalance) *PortBindingItemMonitorHelper {
+	probeTargets, _ := lbClient.(cloud.UptimeProbeTargets)
 	return &PortBindingItemMonitorHelper{
 		apiCli:       NewBkmApiClient(),
 		bcsClusterID: os.Getenv(constant.EnvNameBkBCSClusterID),
-		cloud:        cloud,
+		probeTargets: probeTargets,
+		cloud:        provider,
 
 		IndependentDataID: true,
 		Disabled:          disabled,
@@ -160,15 +163,15 @@ func (m *PortBindingItemMonitorHelper) replaceItemUptimeCheck(ctx context.Contex
 		return 0, fmt.Errorf("create uptime check task failed, err: %v", err)
 	}
 	// Legacy providers ignore deployment errors when replacing an existing task.
-	reportDeployError := cloudTask == nil || slices.Contains([]string{constant.CloudIBM, constant.CloudAliyun}, m.cloud)
+	reportDeployError := cloudTask == nil || m.cloud == constant.CloudIBM || m.cloud == constant.CloudAliyun
 	return m.deployItemUptimeCheck(ctx, resp.Data.ID, reportDeployError)
 }
 
 // deployItemUptimeCheck preserves the task ID when deployment fails.
 func (m *PortBindingItemMonitorHelper) deployItemUptimeCheck(ctx context.Context, taskID int64,
 	reportError bool) (int64, error) {
-	if err := m.apiCli.DeployUptimeCheckTask(ctx, taskID); err != nil && reportError {
-		return taskID, fmt.Errorf("deploy uptime check task failed, err: %v", err)
+	if err := deployUptimeProbe(ctx, m.apiCli, taskID); err != nil && reportError {
+		return taskID, err
 	}
 	return taskID, nil
 }
@@ -264,7 +267,7 @@ func (m *PortBindingItemMonitorHelper) transUptimeCheckTask(ctx context.Context,
 		req.IndependentDataID = true
 		req.Labels = map[string]string{
 			"bcs_cluster_id":       m.bcsClusterID,
-			"bcs_owner_kind":       "PortPool",
+			"bcs_owner_kind":       constant.KindPortPool,
 			"bcs_owner_name":       item.PoolName,
 			"bcs_owner_namespace":  item.PoolNamespace,
 			"bcs_source_namespace": portBinding.GetNamespace(),
@@ -272,12 +275,21 @@ func (m *PortBindingItemMonitorHelper) transUptimeCheckTask(ctx context.Context,
 		}
 	}
 
-	if len(uptimeCheckConfig.URLList) != 0 {
-		req.Config.URLList = uptimeCheckConfig.URLList
+	m.fillCreateOrUpdateReqDefault(req, item)
+	if err := m.setUptimeCheckTarget(req, item); err != nil {
+		return nil, err
+	}
+	return req, nil
+}
+
+func (m *PortBindingItemMonitorHelper) setUptimeCheckTarget(req *CreateOrUpdateUptimeCheckTaskRequest,
+	item *networkextensionv1.PortBindingItem) error {
+	if urls := item.UptimeCheck.URLList; len(urls) != 0 {
+		req.Config.URLList = urls
 	} else if m.cloud == constant.CloudIBM {
 		urls, err := ibm.UptimeCheckURLs(item)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		req.Config.URLList = urls
 	} else {
@@ -292,96 +304,18 @@ func (m *PortBindingItemMonitorHelper) transUptimeCheckTask(ctx context.Context,
 		req.Config.TargetIPType = 4
 	}
 
-	m.fillCreateOrUpdateReqDefault(req, item)
-
-	return req, nil
+	return nil
 }
 
 func (m *PortBindingItemMonitorHelper) fillCreateOrUpdateReqDefault(req *CreateOrUpdateUptimeCheckTaskRequest,
 	item *networkextensionv1.PortBindingItem) {
-	uptimeCheckConfig := item.UptimeCheck
-	// set default
-	if req.Config.Period == 0 {
-		req.Config.Period = 60
-	}
-	if req.Config.Timeout == 0 {
-		req.Config.Timeout = 3000
-	}
-	if req.Config.RequestFormat == "" {
-		req.Config.RequestFormat = uptimeCheckFormatRaw
-	}
-	if req.Config.ResponseFormat == "" {
-		req.Config.ResponseFormat = uptimeCheckFormatRaw
-	}
 	if req.Protocol == "" {
 		req.Protocol = item.Protocol
-	}
-	if req.Config.Port == "" || req.Config.Port == "0" {
-		req.Config.Port = strconv.Itoa(item.StartPort)
-		if uptimeCheckConfig.GetPortDefine() == networkextensionv1.PortDefineLast && item.EndPort != 0 {
-			req.Config.Port = strconv.Itoa(item.EndPort)
+		if m.probeTargets != nil {
+			req.Protocol = m.probeTargets.DefaultProbeProtocol(item.Protocol)
 		}
 	}
-
-	req.Config.Method = uptimeCheckConfig.Method
-	if req.Config.Method == "" {
-		req.Config.Method = httpMethodGet
-	}
-
-	// set by uptime check config
-	if uptimeCheckConfig.Authorize != nil {
-		req.Config.Authorize = &Authorize{
-			AuthType: uptimeCheckConfig.Authorize.AuthType,
-			AuthConfig: &AuthConfig{
-				Token:    uptimeCheckConfig.Authorize.AuthConfig.Token,
-				UserName: uptimeCheckConfig.Authorize.AuthConfig.UserName,
-				PassWord: uptimeCheckConfig.Authorize.AuthConfig.PassWord,
-			},
-			InsecureSkipVerify: uptimeCheckConfig.Authorize.InsecureSkipVerify,
-		}
-	}
-	if uptimeCheckConfig.Body != nil {
-		req.Config.Body = &Body{
-			DataType:    uptimeCheckConfig.Body.DataType,
-			Content:     uptimeCheckConfig.Body.Content,
-			ContentType: uptimeCheckConfig.Body.ContentType,
-		}
-
-		for _, param := range uptimeCheckConfig.Body.Params {
-			req.Config.Body.Params = append(req.Config.Body.Params, &Params{
-				IsEnabled: param.IsEnabled,
-				Key:       param.Key,
-				Value:     param.Value,
-				Desc:      param.Desc,
-			})
-		}
-	}
-
-	if len(uptimeCheckConfig.QueryParams) != 0 {
-		for _, param := range uptimeCheckConfig.QueryParams {
-			req.Config.QueryParams = append(req.Config.QueryParams, &Params{
-				IsEnabled: param.IsEnabled,
-				Key:       param.Key,
-				Value:     param.Value,
-				Desc:      param.Desc,
-			})
-		}
-	}
-
-	if len(uptimeCheckConfig.Headers) != 0 {
-		for _, param := range uptimeCheckConfig.Headers {
-			req.Config.Headers = append(req.Config.Headers, &Params{
-				IsEnabled: param.IsEnabled,
-				Key:       param.Key,
-				Value:     param.Value,
-				Desc:      param.Desc,
-			})
-		}
-	}
-
-	if uptimeCheckConfig.ResponseCode != "" {
-		req.Config.ResponseCode = uptimeCheckConfig.ResponseCode
-	}
+	fillProbeDefaults(req, item.UptimeCheck, item.StartPort, item.EndPort)
 }
 
 // getNodeIDList nodes can be node ip or node name
@@ -416,20 +350,7 @@ func (m *PortBindingItemMonitorHelper) getNodeIDList(ctx context.Context, nodes 
 
 // return true if need update
 func (m *PortBindingItemMonitorHelper) compareUptimeCheckTask(cloudTask *UptimeCheckTask, createReq *CreateOrUpdateUptimeCheckTaskRequest) bool {
-	if cloudTask.Name != createReq.Name {
-		return true
-	}
-	if len(cloudTask.Nodes) != len(createReq.NodeIDList) {
-		return true
-	}
-
-	for _, node := range cloudTask.Nodes {
-		if !slices.Contains(createReq.NodeIDList, node.ID) {
-			return true
-		}
-	}
-
-	if !compareStringList(cloudTask.Config.IPList, createReq.Config.IPList) {
+	if cloudTask.Name != createReq.Name || probeNodesChanged(cloudTask.Nodes, createReq.NodeIDList) {
 		return true
 	}
 
@@ -440,15 +361,23 @@ func (m *PortBindingItemMonitorHelper) compareUptimeCheckTask(cloudTask *UptimeC
 		}
 	}
 
-	return m.cloud == constant.CloudIBM && !maps.Equal(urlSet(cloudTask.Config.URLList), urlSet(createReq.Config.URLList))
+	if m.probeTargets != nil {
+		return aliyunProbeConfigChanged(cloudTask.Protocol, createReq.Protocol, cloudTask.Config, createReq.Config)
+	}
+	return !compareStringList(cloudTask.Config.IPList, createReq.Config.IPList) ||
+		m.cloud == constant.CloudIBM && probeURLsChanged(cloudTask.Config.URLList, createReq.Config.URLList)
 }
 
-func urlSet(urls []string) map[string]struct{} {
-	set := make(map[string]struct{}, len(urls))
-	for _, url := range urls {
-		set[url] = struct{}{}
+func compareStringList(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
 	}
-	return set
+	for _, item := range a {
+		if !slices.Contains(b, item) {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *PortBindingItemMonitorHelper) genUptimeCheckTaskName(item *networkextensionv1.PortBindingItem,
@@ -494,26 +423,4 @@ func (m *PortBindingItemMonitorHelper) getCloudTask(ctx context.Context, item *n
 	}
 
 	return cloudTask, nil
-}
-
-// compareStringList return true if given lists have same elements
-func compareStringList(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-
-	for _, item := range a {
-		found := false
-		for _, target := range b {
-			if item == target {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-
-	return true
 }

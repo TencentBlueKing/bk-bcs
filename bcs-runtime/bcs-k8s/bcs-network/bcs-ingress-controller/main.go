@@ -20,7 +20,6 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -106,9 +105,117 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	go StartSignalHandler(cancel, 3)
 
-	// init port pool cache
+	mgr := initControllerManager(opts)
+	runPrometheusMetrics(opts)
+
+	eventWatcher := startEventWatcher(ctx)
+
+	validater, lbClient, nodeClient := initClient(ctx, opts, mgr.GetClient(), eventWatcher)
 	portPoolCache := initPortPoolCache(opts)
 
+	if len(opts.Region) == 0 {
+		blog.Errorf("region cannot be empty")
+		os.Exit(1)
+	}
+
+	// 用于异步处理listener删除
+	listenerHelper := listenerctrl.NewListenerHelper(mgr.GetClient())
+	// 缓存Ingress使用到的LB信息 （会在Check中定时刷新）
+	lbIDCache := gocache.New(time.Duration(opts.LBCacheExpiration)*time.Minute, 120*time.Minute)
+	lbNameCache := gocache.New(time.Duration(opts.LBCacheExpiration)*time.Minute, 120*time.Minute)
+	ingressConverter, err := generator.NewIngressConverter(&generator.IngressConverterOpt{
+		DefaultRegion:     opts.Region,
+		IsTCPUDPPortReuse: opts.IsTCPUDPPortReuse,
+		Cloud:             opts.Cloud,
+		ExemptNamespaces:  option.ParseExemptNamespaces(opts.NamespaceScopeExemptNamespaces),
+	}, mgr.GetClient(), validater, lbClient, listenerHelper, lbIDCache, lbNameCache,
+		mgr.GetEventRecorderFor("bcs-ingress-controller"))
+	if err != nil {
+		blog.Errorf("create ingress converter failed, err %s", err.Error())
+		os.Exit(1)
+	}
+
+	nodeCache := nodecache.NewNodeCache(mgr.GetClient(), nodeClient, opts.NodeExternalWorkerEnable,
+		opts.NodeExternalIPConfigmap, opts.PodNamespace)
+	setupIngressController(ctx, mgr, opts, ingressConverter)
+
+	if err = setupListenerControllers(ctx, opts, mgr, lbClient, lbIDCache); err != nil {
+		blog.Errorf("%v", err)
+		os.Exit(1)
+	}
+
+	nodeBindCache, err := setupPortControllers(ctx, opts, mgr, lbClient, portPoolCache, lbIDCache, lbNameCache)
+	if err != nil {
+		blog.Errorf("%v", err)
+		os.Exit(1)
+	}
+
+	namespaceReconciler := namespacectrl.NewNamespaceReconciler(ctx, mgr.GetClient(), nodeBindCache)
+	if err = namespaceReconciler.SetupWithManager(mgr); err != nil {
+		blog.Errorf("unable to create namespace reconciler, err %v", err)
+		os.Exit(1)
+	}
+
+	setupNodeController(ctx, mgr, opts, nodeCache, nodeClient)
+
+	hostnetCache, err := setupHostNetControllers(ctx, mgr)
+	if err != nil {
+		blog.Errorf("%v", err)
+		os.Exit(1)
+	}
+
+	conflictHandler := initConflictHandler(ctx, opts, mgr, ingressConverter)
+	// init webhook server
+	webhookServerOpts := &webhookserver.ServerOption{
+		Addrs:          opts.PodIPs,
+		Port:           opts.Port,
+		ServerCertFile: opts.ServerCertFile,
+		ServerKeyFile:  opts.ServerKeyFile,
+	}
+	webhookServer, err := webhookserver.NewHookServer(webhookServerOpts, mgr.GetClient(), lbClient, portPoolCache,
+		validater, ingressConverter, conflictHandler, opts.NodePortBindingNs,
+		mgr.GetEventRecorderFor("bcs-ingress-controller"))
+	if err != nil {
+		blog.Errorf("create hook server failed, err %s", err.Error())
+		os.Exit(1) // nolint
+	}
+	mgr.Add(webhookServer) // nolint
+
+	// init cloud loadbalance backend status collector
+	initCloudCollector(opts, lbClient, mgr.GetClient())
+
+	blog.Infof("starting manager")
+
+	err = initHttpServer(opts, mgr, nodeCache, nodeBindCache, validater)
+	if err != nil {
+		blog.Errorf("init http server failed: %v", err.Error())
+		os.Exit(1)
+	}
+	blog.Infof("starting http server")
+
+	// 定时执行检查
+	checkRunner := check.NewCheckRunner(ctx)
+	checkRunner.
+		Register(check.NewPortBindChecker(mgr.GetClient(), mgr.GetEventRecorderFor("bcs-ingress-controller")),
+			check.CheckPerMin).
+		Register(check.NewListenerChecker(mgr.GetClient(), listenerHelper), check.CheckPerMin).
+		Register(check.NewIngressChecker(mgr.GetClient(), lbClient, lbIDCache, lbNameCache,
+			opts.LBCacheExpiration, validater), check.CheckPerMin).
+		Register(check.NewPortLeakChecker(mgr.GetClient(), portPoolCache, opts.PortLeakThresholdSecs), check.CheckPerMin).
+		Register(check.NewHostNetSegmentChecker(mgr.GetClient(), hostnetCache), check.CheckPerMin)
+
+	registerCertificateChecker(ctx, opts, mgr.GetClient(), lbClient, checkRunner)
+
+	checkRunner.Start()
+	blog.Infof("starting check runner")
+
+	if err = mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+		blog.Errorf("problem running manager, err %s", err.Error())
+		os.Exit(1)
+	}
+}
+
+func initControllerManager(opts *option.ControllerOption) ctrl.Manager {
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                  scheme,
 		MetricsBindAddress:      "0", // "0"表示禁用默认的Metric Service， 需要使用自己的实现支持IPV6
@@ -139,8 +246,10 @@ func main() {
 		blog.Errorf("unable to start manager, err %s", err.Error())
 		os.Exit(1)
 	}
-	runPrometheusMetrics(opts)
+	return mgr
+}
 
+func startEventWatcher(ctx context.Context) eventer.WatchEventInterface {
 	// init event watcher
 	k8sClient, err := initInClusterClient()
 	if err != nil {
@@ -151,36 +260,14 @@ func main() {
 		blog.Fatalf("init event watcher failed: %v", err)
 	}
 	go eventWatcher.Start(ctx)
+	return eventWatcher
+}
 
-	validater, lbClient, nodeClient := initClient(ctx, opts, mgr.GetClient(), eventWatcher)
-
-	if len(opts.Region) == 0 {
-		blog.Errorf("region cannot be empty")
-		os.Exit(1)
-	}
-
-	// 用于异步处理listener删除
-	listenerHelper := listenerctrl.NewListenerHelper(mgr.GetClient())
-	// 缓存Ingress使用到的LB信息 （会在Check中定时刷新）
-	lbIDCache := gocache.New(time.Duration(opts.LBCacheExpiration)*time.Minute, 120*time.Minute)
-	lbNameCache := gocache.New(time.Duration(opts.LBCacheExpiration)*time.Minute, 120*time.Minute)
-	ingressConverter, err := generator.NewIngressConverter(&generator.IngressConverterOpt{
-		DefaultRegion:     opts.Region,
-		IsTCPUDPPortReuse: opts.IsTCPUDPPortReuse,
-		Cloud:             opts.Cloud,
-		ExemptNamespaces:  parseExemptNamespaces(opts.NamespaceScopeExemptNamespaces),
-	}, mgr.GetClient(), validater, lbClient, listenerHelper, lbIDCache, lbNameCache,
-		mgr.GetEventRecorderFor("bcs-ingress-controller"))
-	if err != nil {
-		blog.Errorf("create ingress converter failed, err %s", err.Error())
-		os.Exit(1)
-	}
-
-	nodeCache := nodecache.NewNodeCache(mgr.GetClient(), nodeClient, opts.NodeExternalWorkerEnable,
-		opts.NodeExternalIPConfigmap, opts.PodNamespace)
+func setupIngressController(ctx context.Context, mgr ctrl.Manager, opts *option.ControllerOption,
+	ingressConverter *generator.IngressConverter) {
 	// ingressCache 缓存ingress相关的service/workload信息，避免量大时影响ingress调谐时间
 	ingressCache := ingresscache.NewDefaultCache(opts.Cloud)
-	if err = (&ingressctrl.IngressReconciler{
+	if err := (&ingressctrl.IngressReconciler{
 		Ctx:                             ctx,
 		Client:                          mgr.GetClient(),
 		Log:                             ctrl.Log.WithName("controllers").WithName("Ingress"),
@@ -195,104 +282,47 @@ func main() {
 		blog.Errorf("unable to create ingress reconciler, err %s", err.Error())
 		os.Exit(1)
 	}
+}
 
-	if err = setupListenerControllers(ctx, opts, mgr, lbClient, lbIDCache, lbNameCache); err != nil {
-		blog.Errorf("%v", err)
-		os.Exit(1)
-	}
-
-	nodeBindCache, err := setupPortControllers(ctx, opts, mgr, lbClient, portPoolCache, lbIDCache, lbNameCache)
-	if err != nil {
-		blog.Errorf("%v", err)
-		os.Exit(1)
-	}
-
-	namespaceReconciler := namespacectrl.NewNamespaceReconciler(ctx, mgr.GetClient(), nodeBindCache)
-	if err = namespaceReconciler.SetupWithManager(mgr); err != nil {
-		blog.Errorf("unable to create namespace reconciler, err %v", err)
-		os.Exit(1)
-	}
-
+func setupNodeController(ctx context.Context, mgr ctrl.Manager, opts *option.ControllerOption,
+	nodeCache *nodecache.NodeCache, nodeClient cloudnode.NodeClient) {
 	if opts.NodeInfoExporterOpen {
 		nodeReconciler := nodecontroller.NewNodeReconciler(ctx, mgr.GetClient(),
 			mgr.GetEventRecorderFor("bcs-ingress-controller"), opts, nodeCache, nodeClient)
-		if err = nodeReconciler.SetupWithManager(mgr); err != nil {
+		if err := nodeReconciler.SetupWithManager(mgr); err != nil {
 			blog.Errorf("unable to create node reconciler, err %s", err.Error())
 			os.Exit(1)
 		}
 	}
+}
 
-	hostnetCache, err := setupHostNetControllers(ctx, mgr)
+// registerCertificateChecker configures the optional provider-specific certificate metadata reader.
+func registerCertificateChecker(ctx context.Context, opts *option.ControllerOption, cli client.Client,
+	lbClient cloud.LoadBalance, runner *check.CheckRunner) {
+	if !opts.CertificateCheckEnabled {
+		return
+	}
+	if reader, ok := lbClient.(cloud.CertificateExpiryReader); ok {
+		runner.Register(check.NewCertificateExpiryChecker(cli, reader), check.CertificateCheckerRegisterInterval)
+		return
+	}
+	if !check.ShouldRegisterCertificateChecker(opts.Cloud, true) {
+		return
+	}
+
+	sslClient, err := tencentcloud.NewSSLClient()
 	if err != nil {
-		blog.Errorf("%v", err)
+		blog.Errorf("init ssl client for certificate checker failed, err %s", err.Error())
 		os.Exit(1)
 	}
-
-	// conflictHandler 避免不同Ingress/PortPool之间出现端口冲突
-	conflictHandler := conflicthandler.NewConflictHandler(opts.ConflictCheckOpen, opts.IsTCPUDPPortReuse, opts.Region,
-		mgr.GetClient(), ingressConverter, mgr.GetEventRecorderFor("bcs-ingress-controller"))
-	// init webhook server
-	webhookServerOpts := &webhookserver.ServerOption{
-		Addrs:          opts.PodIPs,
-		Port:           opts.Port,
-		ServerCertFile: opts.ServerCertFile,
-		ServerKeyFile:  opts.ServerKeyFile,
+	var namespacedSSL *namespacedssl.NamespacedSSL
+	if opts.IsNamespaceScope {
+		namespacedSSL = namespacedssl.NewNamespacedSSL(ctx, cli, sslClient,
+			option.ParseExemptNamespaces(opts.NamespaceScopeExemptNamespaces))
 	}
-	webhookServer, err := webhookserver.NewHookServer(webhookServerOpts, mgr.GetClient(), lbClient, portPoolCache,
-		validater, ingressConverter, conflictHandler, opts.NodePortBindingNs,
-		mgr.GetEventRecorderFor("bcs-ingress-controller"))
-	if err != nil {
-		blog.Errorf("create hook server failed, err %s", err.Error())
-		os.Exit(1) // nolint
-	}
-	mgr.Add(webhookServer) // nolint
-
-	// init cloud loadbalance backend status collector
-	initCloudCollector(opts, lbClient, mgr.GetClient())
-
-	blog.Infof("starting manager")
-
-	err = initHttpServer(opts, mgr, nodeCache, nodeBindCache)
-	if err != nil {
-		blog.Errorf("init http server failed: %v", err.Error())
-		os.Exit(1)
-	}
-	blog.Infof("starting http server")
-
-	// 定时执行检查
-	checkRunner := check.NewCheckRunner(ctx)
-	checkRunner.
-		Register(check.NewPortBindChecker(mgr.GetClient(), mgr.GetEventRecorderFor("bcs-ingress-controller")),
-			check.CheckPerMin).
-		Register(check.NewListenerChecker(mgr.GetClient(), listenerHelper), check.CheckPerMin).
-		Register(check.NewIngressChecker(mgr.GetClient(), lbClient, lbIDCache, lbNameCache,
-			opts.LBCacheExpiration, validater), check.CheckPerMin).
-		Register(check.NewPortLeakChecker(mgr.GetClient(), portPoolCache, opts.PortLeakThresholdSecs), check.CheckPerMin).
-		Register(check.NewHostNetSegmentChecker(mgr.GetClient(), hostnetCache), check.CheckPerMin)
-
-	if check.ShouldRegisterCertificateChecker(opts.Cloud, opts.CertificateCheckEnabled) {
-		sslClient, err := tencentcloud.NewSSLClient()
-		if err != nil {
-			blog.Errorf("init ssl client for certificate checker failed, err %s", err.Error())
-			os.Exit(1)
-		}
-		var namespacedSSL *namespacedssl.NamespacedSSL
-		if opts.IsNamespaceScope {
-			namespacedSSL = namespacedssl.NewNamespacedSSL(ctx, mgr.GetClient(), sslClient,
-				parseExemptNamespaces(opts.NamespaceScopeExemptNamespaces))
-		}
-		certChecker := check.NewCertificateChecker(mgr.GetClient(), sslClient, namespacedSSL, opts)
-		checkRunner.Register(certChecker, check.CertificateCheckerRegisterInterval)
-		blog.Infof("registered certificate checker with 60 minute interval")
-	}
-
-	checkRunner.Start()
-	blog.Infof("starting check runner")
-
-	if err = mgr.Start(ctrl.SetupSignalHandler()); err != nil {
-		blog.Errorf("problem running manager, err %s", err.Error())
-		os.Exit(1)
-	}
+	runner.Register(check.NewCertificateChecker(cli, sslClient, namespacedSSL, opts),
+		check.CertificateCheckerRegisterInterval)
+	blog.Infof("registered certificate checker with 60 minute interval")
 }
 
 // initPortPoolCache initializes and starts the PortPool cache for the configured cloud provider.
@@ -302,11 +332,20 @@ func initPortPoolCache(opts *option.ControllerOption) *portpoolcache.Cache {
 	return portPoolCache
 }
 
+// initConflictHandler registers the cache index before the admission server starts.
+func initConflictHandler(ctx context.Context, opts *option.ControllerOption, mgr manager.Manager,
+	converter *generator.IngressConverter) *conflicthandler.ConflictHandler {
+	handler := conflicthandler.NewConflictHandler(opts.ConflictCheckOpen, opts.IsTCPUDPPortReuse, opts.Region,
+		mgr.GetClient(), converter, mgr.GetEventRecorderFor("bcs-ingress-controller"))
+	if err := handler.IndexPoolListeners(ctx, mgr.GetFieldIndexer()); err != nil {
+		blog.Errorf("index PortPool Listeners failed: %v", err)
+		os.Exit(1)
+	}
+	return handler
+}
+
 // initCloudCollector starts and registers the cloud backend health collector when supported.
 func initCloudCollector(opts *option.ControllerOption, lbClient cloud.LoadBalance, cli client.Client) {
-	if opts.Cloud == constant.CloudAliyun {
-		return
-	}
 	collector := cloudcollector.NewCloudCollector(lbClient, cli, opts.HealthCheckIntervalSecs)
 	go collector.Start()
 	metrics.Registry.MustRegister(collector)
@@ -340,31 +379,12 @@ func runPrometheusMetrics(op *option.ControllerOption) {
 	internalmetric.ControllerInfo.WithLabelValues(op.ImageTag, op.Cloud).Set(1)
 }
 
-// parseExemptNamespaces parses a comma-separated namespace list into a set.
-// Returns nil when the input is empty so that callers can distinguish "unset" from "empty set".
-func parseExemptNamespaces(raw string) map[string]struct{} {
-	if raw == "" {
-		return nil
-	}
-	result := make(map[string]struct{})
-	for _, ns := range strings.Split(raw, ",") {
-		ns = strings.TrimSpace(ns)
-		if ns != "" {
-			result[ns] = struct{}{}
-		}
-	}
-	if len(result) == 0 {
-		return nil
-	}
-	return result
-}
-
 // initHttpServer init ingress controller http server
 // httpServer提供
 // 1. 集群内Ingress/PortPool/PortBinding/Listener等信息的查询
 // 2. 维护节点信息，提供接口给Pod获取所在节点的信息
 func initHttpServer(op *option.ControllerOption, mgr manager.Manager, nodeCache *nodecache.NodeCache,
-	nodeBindCache *portbindingctrl.NodePortBindingCache) error {
+	nodeBindCache *portbindingctrl.NodePortBindingCache, validater cloud.Validater) error {
 	server := httpserver.NewHttpServer(op.HttpServerPort, op.Address, "")
 	if op.Conf.ServCert.IsSSL {
 		server.SetSsl(op.Conf.ServCert.CAFile, op.Conf.ServCert.CertFile, op.Conf.ServCert.KeyFile,
@@ -379,14 +399,8 @@ func initHttpServer(op *option.ControllerOption, mgr manager.Manager, nodeCache 
 		NodeCache:         nodeCache,
 		Ops:               op,
 		NodePortBindCache: nodeBindCache,
-		IngressLiConverter: &generator.IngressListenerConverter{
-			Cli:               mgr.GetClient(),
-			IsNamespaced:      op.IsNamespaceScope,
-			IsTCPUDPPortReuse: op.IsTCPUDPPortReuse,
-			Eventer:           nil,
-			ExemptNamespaces:  parseExemptNamespaces(op.NamespaceScopeExemptNamespaces),
-			Cloud:             op.Cloud,
-		},
+		IngressLiConverter: httpsvr.NewBindStatusConverter(mgr.GetClient(), op.Cloud, op.IsNamespaceScope,
+			op.IsTCPUDPPortReuse, op.NamespaceScopeExemptNamespaces, validater),
 	}
 	// aga supporter can only be init when use
 	if op.Cloud == constant.CloudAWS {
@@ -406,7 +420,7 @@ func initHttpServer(op *option.ControllerOption, mgr manager.Manager, nodeCache 
 // initClient 根据使用云厂商的不同，返回对应云厂商的实现
 func initClient(ctx context.Context, opts *option.ControllerOption, cli client.Client,
 	eventWatcher eventer.WatchEventInterface) (cloud.Validater, cloud.LoadBalance, cloudnode.NodeClient) {
-	exemptNsMap := parseExemptNamespaces(opts.NamespaceScopeExemptNamespaces)
+	exemptNsMap := option.ParseExemptNamespaces(opts.NamespaceScopeExemptNamespaces)
 	switch opts.Cloud {
 	case constant.CloudTencent:
 		return initTencentCloudClient(ctx, opts, cli, eventWatcher, exemptNsMap)
@@ -438,7 +452,7 @@ func newNamespacedLBWithExempt(
 	makeDefaultClient func() (cloud.LoadBalance, error),
 	exemptNsMap map[string]struct{},
 	cloudName string,
-) cloud.LoadBalance {
+) *namespacedlb.NamespacedLB {
 	var defaultClient cloud.LoadBalance
 	if len(exemptNsMap) > 0 {
 		var err error
@@ -563,12 +577,13 @@ func initAliyunClient(ctx context.Context, opts *option.ControllerOption, cli cl
 			os.Exit(1)
 		}
 	} else {
-		lbClient = newNamespacedLBWithExempt(ctx, cli, eventWatcher,
+		scoped := newNamespacedLBWithExempt(ctx, cli, eventWatcher,
 			func(data map[string][]byte, c client.Client, _ eventer.WatchEventInterface) (cloud.LoadBalance, error) {
 				return aliyun.NewAliyunWithSecret(data, c, opts.Region)
 			},
 			func() (cloud.LoadBalance, error) { return aliyun.NewAliyun(cli, opts.Region) },
 			exemptNsMap, "aliyun")
+		lbClient = &namespacedlb.ScopedMetadataLB{NamespacedLB: scoped, UptimeProbeTargets: aliyun.ProbeTargets{}}
 	}
 	return aliyun.NewAliyunValidater(opts.IsTCPUDPPortReuse), lbClient, native.NewNativeNodeClient()
 }
@@ -624,17 +639,13 @@ func globalLoggingFilter(req *restful.Request, resp *restful.Response, chain *re
 
 // setupListenerControllers registers the Listener reconciler and its uptime check reconciler.
 func setupListenerControllers(ctx context.Context, opts *option.ControllerOption,
-	mgr manager.Manager, lbClient cloud.LoadBalance, lbIDCache, lbNameCache *gocache.Cache) error {
-
+	mgr manager.Manager, lbClient cloud.LoadBalance, lbIDCache *gocache.Cache) error {
 	listenerReconciler := listenerctrl.NewListenerReconciler()
 	listenerReconciler.Ctx = ctx
 	listenerReconciler.Client = mgr.GetClient()
 	listenerReconciler.CloudLb = lbClient
 	listenerReconciler.Option = opts
 	listenerReconciler.ListenerEventer = mgr.GetEventRecorderFor("bcs-ingress-controller")
-	if opts.Cloud == constant.CloudAliyun {
-		listenerReconciler.DeleteWithProvider = aliyun.ListenerDeleter(lbClient, lbIDCache, lbNameCache)
-	}
 	if err := listenerReconciler.SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("unable to create listener reconciler, err %w", err)
 	}
@@ -665,7 +676,7 @@ func setupPortControllers(ctx context.Context, opts *option.ControllerOption,
 	}
 
 	portBindingBypassReconciler := portbindingctrl.NewPortBindingByPassReconciler(
-		ctx, mgr.GetClient(), mgr.GetEventRecorderFor("bcs-ingress-controller"), opts)
+		ctx, mgr.GetClient(), mgr.GetEventRecorderFor("bcs-ingress-controller"), opts, lbClient)
 	if err := portBindingBypassReconciler.SetupWithManager(mgr); err != nil {
 		return nil, fmt.Errorf("unable to create port binding bypass reconciler, err %w", err)
 	}

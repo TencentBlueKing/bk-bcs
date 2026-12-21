@@ -20,7 +20,7 @@ import (
 	k8scorev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
 
@@ -74,32 +74,5 @@ func i64(v *int64) int64 {
 
 // podHostPort returns the hostPort matching a container port and TCP/UDP protocol, or 0 if not found.
 func podHostPort(pod *k8scorev1.Pod, port int32, protocol string) int32 {
-	return FindPodHostPort(pod, intstr.FromInt(int(port)), protocol)
-}
-
-// FindPodHostPort returns a positive host port matching the target port and transport protocol.
-func FindPodHostPort(pod *k8scorev1.Pod, target intstr.IntOrString, protocol string) int32 {
-	if pod == nil {
-		return 0
-	}
-	transport := constant.ProtocolTCP
-	if strings.EqualFold(protocol, constant.ProtocolUDP) {
-		transport = constant.ProtocolUDP
-	}
-	for _, container := range pod.Spec.Containers {
-		for _, cp := range container.Ports {
-			matchesTarget := cp.ContainerPort == int32(target.IntValue())
-			if target.Type == intstr.String {
-				matchesTarget = cp.Name == target.StrVal
-			}
-			cpProto := string(cp.Protocol)
-			if cpProto == "" {
-				cpProto = constant.ProtocolTCP
-			}
-			if matchesTarget && cp.HostPort > 0 && strings.EqualFold(cpProto, transport) {
-				return cp.HostPort
-			}
-		}
-	}
-	return 0
+	return common.FindPodHostPort(pod, intstr.FromInt(int(port)), protocol)
 }

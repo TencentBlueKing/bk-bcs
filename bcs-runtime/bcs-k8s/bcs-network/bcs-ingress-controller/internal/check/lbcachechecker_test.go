@@ -98,7 +98,7 @@ func newCheckerCacheFixture(t *testing.T, result *cloud.LoadBalanceObject, descr
 	lbClient.EXPECT().DescribeLoadBalancerWithNs("test", "region", "nlb-123", "", constant.ProtocolLayerTransport).
 		Return(result, describeErr).Times(1)
 
-	checker := NewIngressChecker(cli, lbClient, idCache, nameCache, 60, aliyun.NewAliyunValidater(false))
+	checker := NewIngressChecker(cli, scopedCacheClient{lbClient}, idCache, nameCache, 60, aliyun.NewAliyunValidater(false))
 	return checker, idCache, nameCache, oldLB
 }
 
@@ -135,3 +135,7 @@ func TestTencentCheckerStillRefreshes(t *testing.T) {
 		t.Fatalf("ID cache = %v, found %v; want refreshed result", got, ok)
 	}
 }
+
+type scopedCacheClient struct{ cloud.LoadBalance }
+
+func (scopedCacheClient) LBCacheNamespace(ns string) string { return ns }

@@ -298,3 +298,6 @@ func (e *ElbValidater) validateListenerService(svc *networkextensionv1.ServiceRo
 	}
 	return true, ""
 }
+
+// DisallowSNIDisable preserves admission enforcement for updates that disable SNI.
+func (*ElbValidater) DisallowSNIDisable() bool { return true }

@@ -15,6 +15,7 @@ package check
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 
@@ -65,6 +66,7 @@ func (b CertificateBinding) LabelValues() []string {
 }
 
 func isSSLProtocol(protocol string) bool {
+	protocol = strings.ToUpper(protocol)
 	return protocol == constant.ProtocolHTTPS ||
 		protocol == constant.ProtocolTCPSSL ||
 		protocol == constant.ProtocolQUIC

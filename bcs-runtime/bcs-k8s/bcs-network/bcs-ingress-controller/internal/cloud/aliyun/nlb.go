@@ -13,15 +13,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	nlbsdk "github.com/alibabacloud-go/nlb-20220430/v4/client"
 	"github.com/alibabacloud-go/tea/dara"
 	"github.com/google/uuid"
-	gocache "github.com/patrickmn/go-cache"
-	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
 )
@@ -38,6 +38,8 @@ const (
 type nlbListener struct {
 	ID, Protocol, Status, ServerGroupID string
 	Port                                int
+	CertificateIDs, CACertificateIDs    []*string
+	CAEnabled                           bool
 	Tags                                map[string]string
 }
 
@@ -45,6 +47,8 @@ type nlbListener struct {
 type nlbServerGroup struct {
 	ID, Name, Status, Scheduler, Protocol string
 	Tags                                  map[string]string
+	Health                                *probeConfig
+	PreserveClientIP                      bool
 }
 
 // nlbWrite executes a rate-limited NLB write operation and reports request metrics.
@@ -82,14 +86,22 @@ func (a *aliyun) createNLBServerGroup(region, owner, uid, vpc, name string,
 				HealthCheckType: dara.String(constant.ProtocolUDP),
 			}
 		}
+		if want.Health != nil {
+			health := nlbsdk.CreateServerGroupRequestHealthCheckConfig(*nlbProbeRequest(want.Health))
+			request.HealthCheckConfig = &health
+		}
+		if want.ListenerProtocol == nlbProtocolTCPSSL {
+			// A TLS listener terminates TLS itself and must use a TCP group without client IP preservation.
+			request.PreserveClientIpEnabled = dara.Bool(false)
+		}
 		response, err := c.CreateServerGroup(request)
 		if err != nil {
 			return "", err
 		}
-		if id = value(response.Body.ServerGroupId); id == "" {
-			return value(response.Body.JobId), errors.New("NLB CreateServerGroup returned no server group ID")
+		if id = dara.StringValue(response.Body.ServerGroupId); id == "" {
+			return dara.StringValue(response.Body.JobId), errors.New("NLB CreateServerGroup returned no server group ID")
 		}
-		return value(response.Body.JobId), nil
+		return dara.StringValue(response.Body.JobId), nil
 	})
 	return id, err
 }
@@ -111,12 +123,17 @@ func (a *aliyun) createNLBListener(region, owner, lb string, port int, sgID, uid
 				{Key: dara.String(nlbTagKeyListenerUID), Value: dara.String(uid)},
 			},
 		}
+		if want.ListenerProtocol == nlbProtocolTCPSSL {
+			request.CertificateIds = certIDList(want.Certificate.Server)
+			request.CaCertificateIds = certIDList(want.Certificate.CA)
+			request.CaEnabled = dara.Bool(want.Certificate.CA != "")
+		}
 		response, err := c.CreateListener(request)
 		if err != nil {
 			return "", err
 		}
-		jobID := value(response.Body.JobId)
-		id = value(response.Body.ListenerId)
+		jobID := dara.StringValue(response.Body.JobId)
+		id = dara.StringValue(response.Body.ListenerId)
 		if id == "" {
 			return jobID, errors.New("NLB CreateListener returned no listener ID")
 		}
@@ -125,21 +142,44 @@ func (a *aliyun) createNLBListener(region, owner, lb string, port int, sgID, uid
 	return id, err
 }
 
-// updateNLBListener rebinds an existing NLB listener to a new server group.
-func (a *aliyun) updateNLBListener(region, owner, listenerID, serverGroupID string) error {
+// updateNLBListener rebinds a group or updates the TLS references in place.
+func (a *aliyun) updateNLBListener(region, owner, listenerID, serverGroupID string, tls *tlsWant) error {
 	return a.nlbWrite(region, owner, nlbActionUpdateListener, listenerID, func(c *nlbsdk.Client) (string, error) {
 		request := &nlbsdk.UpdateListenerAttributeRequest{
 			ClientToken: dara.String(uuid.NewString()),
 			RegionId:    dara.String(region),
 			ListenerId:  dara.String(listenerID),
 		}
-		request.ServerGroupId = dara.String(serverGroupID)
+		if serverGroupID != "" {
+			request.ServerGroupId = dara.String(serverGroupID)
+		}
+		if tls != nil {
+			request.CertificateIds = certIDList(tls.Server)
+			request.CaCertificateIds = certIDList(tls.CA)
+			request.CaEnabled = dara.Bool(tls.CA != "")
+		}
 		response, err := c.UpdateListenerAttribute(request)
 		if err != nil {
 			return "", err
 		}
-		return value(response.Body.JobId), nil
+		return dara.StringValue(response.Body.JobId), nil
 	})
+}
+
+func certIDList(id string) []*string {
+	if id == "" {
+		return nil
+	}
+	return []*string{dara.String(id)}
+}
+
+func readSingleCert(ids []*string, want string) bool {
+	return len(ids) == 1 && dara.StringValue(ids[0]) == want
+}
+
+func nlbTLSChanged(cur *nlbListener, want tlsWant) bool {
+	return !readSingleCert(cur.CertificateIDs, want.Server) || cur.CAEnabled != (want.CA != "") ||
+		cur.CAEnabled && !readSingleCert(cur.CACertificateIDs, want.CA)
 }
 
 // deleteNLBListener deletes a cloud NLB listener by ID.
@@ -153,7 +193,7 @@ func (a *aliyun) deleteNLBListener(region, owner, id string) error {
 		if err != nil {
 			return "", err
 		}
-		return value(response.Body.JobId), nil
+		return dara.StringValue(response.Body.JobId), nil
 	})
 }
 
@@ -168,7 +208,7 @@ func (a *aliyun) deleteNLBServerGroup(region, owner, id string) error {
 		if err != nil {
 			return "", err
 		}
-		return value(response.Body.JobId), nil
+		return dara.StringValue(response.Body.JobId), nil
 	})
 	if strings.EqualFold(nlbErrorCode(err), "Conflict.Lock") {
 		return &pendingError{message: err.Error(), cause: err}
@@ -211,7 +251,7 @@ func (a *aliyun) queryNLBListeners(region, lb, uid string) ([]*nlbListener, erro
 		},
 		func(r *nlbsdk.ListListenersResponse) string {
 			for _, l := range r.Body.Listeners {
-				if l == nil || value(l.LoadBalancerId) != lb {
+				if l == nil || dara.StringValue(l.LoadBalancerId) != lb {
 					continue
 				}
 				tags := collectTags(l.Tags, nlbListLsnTagKV)
@@ -219,12 +259,14 @@ func (a *aliyun) queryNLBListeners(region, lb, uid string) ([]*nlbListener, erro
 					continue
 				}
 				matches = append(matches, &nlbListener{
-					ID: value(l.ListenerId), Protocol: value(l.ListenerProtocol),
-					Status: value(l.ListenerStatus), ServerGroupID: value(l.ServerGroupId),
+					ID: dara.StringValue(l.ListenerId), Protocol: dara.StringValue(l.ListenerProtocol),
+					Status: dara.StringValue(l.ListenerStatus), ServerGroupID: dara.StringValue(l.ServerGroupId),
 					Port: int(dara.Int32Value(l.ListenerPort)), Tags: tags,
+					CertificateIDs: l.CertificateIds, CACertificateIDs: l.CaCertificateIds,
+					CAEnabled: dara.BoolValue(l.CaEnabled),
 				})
 			}
-			return value(r.Body.NextToken)
+			return dara.StringValue(r.Body.NextToken)
 		})
 	if err != nil {
 		return nil, err
@@ -255,7 +297,7 @@ func (a *aliyun) listNLBServerGroups(region, uid string) ([]*nlbServerGroup, err
 					groups = append(groups, group)
 				}
 			}
-			return value(r.Body.NextToken)
+			return dara.StringValue(r.Body.NextToken)
 		})
 	if err != nil {
 		return nil, err
@@ -269,8 +311,9 @@ func parseNLBServerGroup(g *nlbsdk.ListServerGroupsResponseBodyServerGroups) *nl
 		return nil
 	}
 	return &nlbServerGroup{
-		ID: value(g.ServerGroupId), Name: value(g.ServerGroupName), Status: value(g.ServerGroupStatus),
-		Scheduler: value(g.Scheduler), Protocol: value(g.Protocol),
+		ID: dara.StringValue(g.ServerGroupId), Name: dara.StringValue(g.ServerGroupName), Status: dara.StringValue(g.ServerGroupStatus),
+		Scheduler: dara.StringValue(g.Scheduler), Protocol: dara.StringValue(g.Protocol),
+		Health: nlbReadProbe(g.HealthCheck), PreserveClientIP: dara.BoolValue(g.PreserveClientIpEnabled),
 		Tags: collectTags(g.Tags, func(t *nlbsdk.ListServerGroupsResponseBodyServerGroupsTags) (*string, *string) {
 			if t == nil {
 				return nil, nil
@@ -304,12 +347,12 @@ func (a *aliyun) listNLBServers(region, sgID string) ([]*nlbServer, error) {
 			for _, s := range r.Body.Servers {
 				if s != nil {
 					servers = append(servers, &nlbServer{
-						IP: value(s.ServerIp), Status: value(s.Status),
+						IP: dara.StringValue(s.ServerIp), Status: dara.StringValue(s.Status),
 						Port: int(dara.Int32Value(s.Port)), Weight: int(dara.Int32Value(s.Weight)),
 					})
 				}
 			}
-			return value(r.Body.NextToken)
+			return dara.StringValue(r.Body.NextToken)
 		})
 	if err != nil {
 		return nil, err
@@ -378,20 +421,145 @@ func (a *aliyun) writeNLBServers(region, owner, action, sg string, servers []nlb
 }
 
 // writeNLBAttr updates the scheduling algorithm of an existing NLB server group.
-func (a *aliyun) writeNLBAttr(region, owner, sgID, sched string) error {
+// nlbProbeRequest maps the shared probe fields to NLB's SDK names.
+func nlbProbeRequest(probe *probeConfig) *nlbsdk.UpdateServerGroupAttributeRequestHealthCheckConfig {
+	return &nlbsdk.UpdateServerGroupAttributeRequestHealthCheckConfig{
+		HealthCheckEnabled:        dara.Bool(probe.Enabled),
+		HealthCheckType:           probe.Protocol,
+		HealthCheckConnectTimeout: probe.Timeout, HealthCheckInterval: probe.Interval,
+		HealthyThreshold: probe.Healthy, UnhealthyThreshold: probe.Unhealthy,
+		HealthCheckConnectPort: probe.Port, HttpCheckMethod: probe.HTTPMethod,
+		HealthCheckUrl: probe.HTTPPath, HealthCheckHttpCode: probe.HTTPCodes,
+	}
+}
+
+func nlbReadProbe(probe *nlbsdk.ListServerGroupsResponseBodyServerGroupsHealthCheck) *probeConfig {
+	if probe == nil {
+		return nil
+	}
+	return &probeConfig{
+		Enabled:  dara.BoolValue(probe.HealthCheckEnabled),
+		Protocol: probe.HealthCheckType,
+		Timeout:  probe.HealthCheckConnectTimeout, Interval: probe.HealthCheckInterval,
+		Healthy: probe.HealthyThreshold, Unhealthy: probe.UnhealthyThreshold,
+		Port: probe.HealthCheckConnectPort, HTTPMethod: probe.HttpCheckMethod,
+		HTTPPath: probe.HealthCheckUrl, HTTPCodes: probe.HealthCheckHttpCode,
+	}
+}
+
+// writeNLBAttr applies only the fields that differ in the server group readback.
+func (a *aliyun) writeNLBAttr(region, owner, sgID, sched string, health *probeConfig, preserve *bool) error {
+	request := &nlbsdk.UpdateServerGroupAttributeRequest{
+		RegionId:                dara.String(region),
+		ClientToken:             dara.String(uuid.NewString()),
+		ServerGroupId:           dara.String(sgID),
+		Scheduler:               optionalString(sched),
+		PreserveClientIpEnabled: preserve,
+	}
+	if health != nil {
+		request.HealthCheckConfig = nlbProbeRequest(health)
+	}
 	return a.nlbWrite(region, owner, nlbActionUpdateGroup, sgID, func(c *nlbsdk.Client) (string, error) {
-		request := &nlbsdk.UpdateServerGroupAttributeRequest{
-			RegionId:      dara.String(region),
-			ClientToken:   dara.String(uuid.NewString()),
-			ServerGroupId: dara.String(sgID),
-			Scheduler:     dara.String(sched),
-		}
 		response, err := c.UpdateServerGroupAttribute(request)
 		if err != nil {
 			return "", err
 		}
-		return value(response.Body.JobId), nil
+		return dara.StringValue(response.Body.JobId), nil
 	})
+}
+
+// syncNLBGroupAttr waits for SDK readback after an attribute update.
+func (a *aliyun) syncNLBGroupAttr(region, owner string, want nlbEnsureWant, group *nlbServerGroup) error {
+	sched := want.Scheduler
+	if strings.EqualFold(sched, group.Scheduler) {
+		sched = ""
+	}
+	var health *probeConfig
+	if probeChanged(want.Health, group.Health) {
+		health = want.Health
+	}
+	var preserve *bool
+	if want.ListenerProtocol == nlbProtocolTCPSSL && group.PreserveClientIP {
+		preserve = dara.Bool(false)
+	}
+	if sched == "" && health == nil && preserve == nil {
+		return nil
+	}
+	if err := a.writeNLBAttr(region, owner, group.ID, sched, health, preserve); err != nil {
+		return wrapTransientErr(err)
+	}
+	return pendingErr(nlbActionUpdateGroup, group.ID, "updating")
+}
+
+// nlbBackendHealth reads just the listener IDs reported by this namespace's Listener CRs.
+func (a *aliyun) nlbBackendHealth(region, lb string, managed map[string]*networkextensionv1.Listener) (
+	[]*cloud.BackendHealthStatus, error) {
+	listeners, err := a.queryNLBListeners(region, lb, "")
+	if err != nil {
+		return nil, err
+	}
+	var result []*cloud.BackendHealthStatus
+	for _, cur := range listeners {
+		if owner := managed[cur.ID]; owner != nil {
+			statuses, err := a.nlbListenerHealth(region, owner, cur)
+			if err != nil {
+				return nil, err
+			}
+			result = append(result, statuses...)
+		}
+	}
+	return result, nil
+}
+
+func (a *aliyun) nlbListenerHealth(region string, owner *networkextensionv1.Listener, cur *nlbListener) (
+	[]*cloud.BackendHealthStatus, error) {
+	health, err := a.readNLBGroupHealth(region, cur)
+	if err != nil {
+		return nil, err
+	}
+	servers, err := a.listNLBServers(region, cur.ServerGroupID)
+	if err != nil {
+		return nil, err
+	}
+	var result []*cloud.BackendHealthStatus
+	for _, server := range servers {
+		result = append(result, &cloud.BackendHealthStatus{
+			ListenerID: cur.ID, ListenerPort: cur.Port, Protocol: strings.ToUpper(owner.Spec.Protocol),
+			Namespace: owner.Namespace, IP: server.IP, Port: server.Port, Status: health.memberStatus(server),
+		})
+	}
+	return result, nil
+}
+
+func (a *aliyun) readNLBGroupHealth(region string, cur *nlbListener) (groupHealth, error) {
+	c, err := a.nlbClient(region)
+	if err != nil {
+		return groupHealth{}, err
+	}
+	const action = "GetListenerHealthStatus"
+	a.acceptRequest("NLB", action, false)
+	start := time.Now()
+	resp, err := c.GetListenerHealthStatus(&nlbsdk.GetListenerHealthStatusRequest{
+		ListenerId: dara.String(cur.ID), RegionId: dara.String(region),
+	})
+	reportRequest("NLB."+action, start, err)
+	if err != nil {
+		return groupHealth{}, fmt.Errorf("get NLB listener health of %s: %w", cur.ID, err)
+	}
+	if dara.StringValue(resp.Body.NextToken) != "" {
+		// The request has no page token, so some abnormal servers may be missing.
+		return groupHealth{}, fmt.Errorf("get NLB listener health of %s: incomplete response", cur.ID)
+	}
+	health := groupHealth{abnormal: make(map[memberKey]string)}
+	for _, listener := range resp.Body.ListenerHealthStatus {
+		for _, group := range listener.ServerGroupInfos {
+			if dara.StringValue(group.ServerGroupId) == cur.ServerGroupID {
+				health.enabled = dara.BoolValue(group.HeathCheckEnabled)
+				collectAbnormal(health.abnormal, group.NonNormalServers)
+			}
+		}
+	}
+	return health, nil
 }
 
 // getNLBSegmentIngress resolves the parent Ingress UID for Ingress-owned port segments
@@ -428,6 +596,9 @@ func (a *aliyun) ensureNLB(region string, l *networkextensionv1.Listener, want n
 		return "", wrapTransientErr(err)
 	}
 	owner, scope := nlbListenerName(l), ""
+	if err := a.releaseNLBTCPPort(region, l, owner, uid, want.ListenerProtocol, listeners); err != nil {
+		return "", err
+	}
 	if ingress != nil {
 		// Scope group names by LB ID so Ingress segments on different NLB instances stay isolated.
 		scope = l.Spec.LoadbalancerID + "|"
@@ -444,6 +615,28 @@ func (a *aliyun) ensureNLB(region string, l *networkextensionv1.Listener, want n
 		}
 	}
 	return a.syncNLBPorts(region, l, uid, owner, scope, want, groups, listeners)
+}
+
+// releaseNLBTCPPort waits for the other TCP-family listener to release the exclusive port.
+func (a *aliyun) releaseNLBTCPPort(region string, l *networkextensionv1.Listener, owner, uid, protocol string,
+	listeners []*nlbListener) error {
+	if l.Spec.EndPort != 0 {
+		return nil
+	}
+	previous := constant.ProtocolTCP
+	switch protocol {
+	case constant.ProtocolTCP:
+		previous = nlbProtocolTCPSSL
+	case nlbProtocolTCPSSL:
+	default:
+		return nil
+	}
+	for _, cur := range listeners {
+		if cur.Port == l.Spec.Port && strings.EqualFold(cur.Protocol, previous) && cur.Tags[nlbTagKeyListenerUID] == uid {
+			return a.removeNLBListeners(region, owner, uid, []*nlbListener{cur}, 0, 0, "")
+		}
+	}
+	return nil
 }
 
 // syncNLBPorts ensures every port in [Port, EndPort] before cleaning up obsolete listeners/groups.
@@ -561,11 +754,8 @@ func (a *aliyun) ensureNLBGroup(region, owner string, want nlbEnsureWant, found 
 	if found.ID == "" || found.Status != aliyunAvailable {
 		return "", pendingErr("EnsureServerGroup", found.ID, found.Status)
 	}
-	if !strings.EqualFold(want.Scheduler, found.Scheduler) {
-		if err := a.writeNLBAttr(region, owner, found.ID, want.Scheduler); err != nil {
-			return "", wrapTransientErr(err)
-		}
-		return "", pendingErr(nlbActionUpdateGroup, found.ID, "updating")
+	if err := a.syncNLBGroupAttr(region, owner, want, found); err != nil {
+		return "", err
 	}
 	if err := syncMemberChunks(owner, found.ID, want.Backends,
 		func(id string) ([]*nlbServer, error) { return a.listNLBServers(region, id) },
@@ -593,26 +783,34 @@ func findMatchingNLBGroup(groups []*nlbServerGroup, name, proto string) *nlbServ
 func (a *aliyun) ensureNLBListener(region, lbID, uid, owner, sgID string, port int,
 	want nlbEnsureWant, cur *nlbListener) (string, error) {
 	if cur == nil {
-		id, err := a.createNLBListener(region, owner, lbID, port, sgID, uid, want)
-		if isPortConflictError(err) {
-			return "", fmt.Errorf("NLB port %d on %s is already occupied: %w", port, lbID, err)
-		}
-		if err != nil {
-			return "", wrapTransientErr(err)
-		}
-		return "", pendingErr(nlbActionCreateListener, id, "creating")
+		return "", a.createNLBListenerPending(region, lbID, uid, owner, sgID, port, want)
 	}
 	// Keep stopped or provisioning listeners as pending rather than auto-starting them.
 	if cur.ID == "" || cur.Status != aliyunRunning {
 		return "", pendingErr("EnsureListener", cur.ID, cur.Status)
 	}
-	if cur.ServerGroupID != sgID {
-		if err := a.updateNLBListener(region, owner, cur.ID, sgID); err != nil {
-			return "", wrapTransientErr(err)
-		}
-		return "", pendingErr(nlbActionUpdateListener, cur.ID, "updating")
+	var tls *tlsWant
+	if want.ListenerProtocol == nlbProtocolTCPSSL && nlbTLSChanged(cur, want.Certificate) {
+		tls = &want.Certificate
 	}
-	return cur.ID, nil
+	if cur.ServerGroupID == sgID && tls == nil {
+		return cur.ID, nil
+	}
+	if err := a.updateNLBListener(region, owner, cur.ID, sgID, tls); err != nil {
+		return "", wrapTransientErr(err)
+	}
+	return "", pendingErr(nlbActionUpdateListener, cur.ID, "updating")
+}
+
+func (a *aliyun) createNLBListenerPending(region, lbID, uid, owner, sgID string, port int, want nlbEnsureWant) error {
+	id, err := a.createNLBListener(region, owner, lbID, port, sgID, uid, want)
+	if isPortConflictError(err) {
+		return fmt.Errorf("NLB port %d on %s is already occupied: %w", port, lbID, err)
+	}
+	if err != nil {
+		return wrapTransientErr(err)
+	}
+	return pendingErr(nlbActionCreateListener, id, "creating")
 }
 
 // removeNLBListeners deletes owned listeners outside the active [start, end] range and protocol.
@@ -673,9 +871,6 @@ func (a *aliyun) removeNLBGroups(region, owner string, groups []*nlbServerGroup,
 func (a *aliyun) deleteNLB(region string, l *networkextensionv1.Listener) error {
 	ingress, uid, err := a.getNLBSegmentIngress(l)
 	if err != nil {
-		if k8serrors.IsNotFound(errors.Unwrap(err)) {
-			return a.deleteOrphanNLBSegment(region, l)
-		}
 		return err
 	}
 	owner := nlbListenerName(l)
@@ -702,40 +897,6 @@ func (a *aliyun) deleteNLB(region string, l *networkextensionv1.Listener) error 
 		return wrapTransientErr(err)
 	}
 	return a.removeNLBGroups(region, owner, groups, nil, retired)
-}
-
-// deleteOrphanNLBSegment cleans up cloud listeners recorded in l.Status.ListenerID when the parent Ingress is gone.
-// Unblocks finalizer removal if no recorded listener IDs remain on the load balancer.
-func (a *aliyun) deleteOrphanNLBSegment(region string, l *networkextensionv1.Listener) error {
-	idSet := make(map[string]bool)
-	for _, id := range strings.Split(l.Status.ListenerID, ",") {
-		if id = strings.TrimSpace(id); id != "" {
-			idSet[id] = true
-		}
-	}
-	if len(idSet) == 0 {
-		return nil
-	}
-	listeners, err := a.queryNLBListeners(region, l.Spec.LoadbalancerID, "")
-	if isNotFoundError(err, nlbCodeLoadBalancerNotFound) {
-		return nil
-	}
-	if err != nil {
-		return wrapTransientErr(err)
-	}
-	byUID := make(map[string][]*nlbListener)
-	for _, cur := range listeners {
-		if uid := cur.Tags[nlbTagKeyListenerUID]; idSet[cur.ID] && uid != "" {
-			byUID[uid] = append(byUID[uid], cur)
-		}
-	}
-	owner := nlbListenerName(l)
-	for uid, matched := range byUID {
-		if err := a.removeNLBListeners(region, owner, uid, matched, 0, 0, ""); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // retiredNLBGroupNames computes server group names in [Port, EndPort] no longer claimed by ingress.
@@ -776,9 +937,12 @@ func (a *aliyun) ingressTargetsNLB(region, lbID string, ingress *networkextensio
 	}
 	var candidates []string
 	for _, target := range strings.Split(targets, ",") {
-		targetRegion, name, qualified := strings.Cut(target, constant.DelimiterForLbID)
-		if !qualified {
-			targetRegion, name = a.defaultRegion, target
+		targetRegion, name, err := common.GetLbRegionAndName(target)
+		if err != nil {
+			return false, err
+		}
+		if targetRegion == "" {
+			targetRegion = a.defaultRegion
 		}
 		if targetRegion == region {
 			candidates = append(candidates, name)
@@ -807,7 +971,7 @@ func nlbSegmentUsesPort(mappings []networkextensionv1.IngressPortMapping, protoc
 		if mapping.IgnoreSegment || mapping.SegmentLength <= 1 || !strings.EqualFold(mapping.Protocol, protocol) {
 			continue
 		}
-		start, end := getIngressPortMappingRange(mapping)
+		start, end := common.GetIngressPortMappingRange(mapping)
 		if port >= start && port < end {
 			return true
 		}
@@ -824,67 +988,4 @@ func retiredNLBListeners(listeners []*nlbListener, uid, scope string, retired ma
 		}
 	}
 	return result
-}
-
-// ListenerDeleter wraps UID-based deletion with cached load balancer metadata lookup.
-// After a cache hit, a deletion error before the polling budget is exhausted triggers a cloud lookup.
-// If the load balancer is gone, it evicts the stale cache entry and retries removal to clean up orphaned server groups.
-func ListenerDeleter(lbClient cloud.LoadBalance, lbIDCache, lbNameCache *gocache.Cache) func(string, string, string, func() error) error {
-	return func(namespace, region, lbID string, remove func() error) error {
-		key := cloud.LBCacheKey(constant.CloudAliyun, lbClient, namespace, region, lbID)
-		if lbIDCache != nil {
-			if obj, ok := lbIDCache.Get(key); ok {
-				cached, ok := obj.(*cloud.LoadBalanceObject)
-				if !ok {
-					return fmt.Errorf("cached object for %s is not LoadBalanceObject", key)
-				}
-				return retryLBTargetDeletion(lbClient, lbIDCache, lbNameCache, namespace, region, lbID, key, cached, remove)
-			}
-		}
-		lb, err := describeDeleteTarget(lbClient, namespace, region, lbID)
-		if err != nil && !errors.Is(err, cloud.ErrLoadbalancerNotFound) {
-			return fmt.Errorf("cloud lb client DescribeLoadBalancer failed, err %w", err)
-		}
-		if lb != nil {
-			cacheDeleteTarget(lbIDCache, lbClient, namespace, lb.LbID, lb)
-			cacheDeleteTarget(lbNameCache, lbClient, namespace, lb.Name, lb)
-		}
-		return remove()
-	}
-}
-
-func cacheDeleteTarget(cache *gocache.Cache, lbClient cloud.LoadBalance, namespace, target string, lb *cloud.LoadBalanceObject) {
-	if cache != nil && target != "" {
-		cache.SetDefault(cloud.LBCacheKey(constant.CloudAliyun, lbClient, namespace, lb.Region, target), lb)
-	}
-}
-
-func describeDeleteTarget(lbClient cloud.LoadBalance, namespace, region, lbID string) (*cloud.LoadBalanceObject, error) {
-	layer := constant.ProtocolLayerTransport
-	if isALBID(lbID) {
-		layer = constant.ProtocolLayerApplication
-	}
-	if lbClient.IsNamespaced() {
-		return lbClient.DescribeLoadBalancerWithNs(namespace, region, lbID, "", layer)
-	}
-	return lbClient.DescribeLoadBalancer(region, lbID, "", layer)
-}
-
-func retryLBTargetDeletion(lbClient cloud.LoadBalance, lbIDCache, lbNameCache *gocache.Cache,
-	namespace, region, lbID, key string, cached *cloud.LoadBalanceObject, remove func() error) error {
-	err := remove()
-	if err == nil || errors.Is(err, errWaitTimeout) {
-		return err
-	}
-	if _, lookupErr := describeDeleteTarget(lbClient, namespace, region, lbID); !errors.Is(lookupErr, cloud.ErrLoadbalancerNotFound) {
-		return err
-	}
-	if lbID != "" {
-		lbIDCache.Delete(key)
-	}
-	if lbNameCache != nil && cached.Name != "" {
-		lbNameCache.Delete(cloud.LBCacheKey(constant.CloudAliyun, lbClient, namespace, region, cached.Name))
-	}
-	// Server groups can outlive their load balancer, so retry cleanup once the cache is invalidated.
-	return remove()
 }

@@ -453,7 +453,7 @@ func TestValidatePodHostPortRange(t *testing.T) {
 	v := NewValidater()
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := v.ValidatePodHostPortRange(tc.pod, tc.startPort, tc.segmentLen, tc.protocol)
+			err := v.ValidatePodHostPortRange(tc.pod, tc.startPort, tc.segmentLen, tc.protocol, true)
 			if tc.wantErr == "" {
 				assert.NoError(t, err)
 				return

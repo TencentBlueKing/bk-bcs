@@ -42,10 +42,11 @@ func newPortBindingItemHandler(ctx context.Context, k8sClient client.Client) *po
 	}
 }
 
+// ensureItem reconciles the binding item and reports its current readiness.
 func (pbih *portBindingItemHandler) ensureItem(
 	portBinding *networkextensionv1.PortBinding, tmpTargetGroup *networkextensionv1.ListenerTargetGroup,
-	item *networkextensionv1.PortBindingItem, itemStatus *networkextensionv1.
-		PortBindingStatusItem) *networkextensionv1.PortBindingStatusItem {
+	item *networkextensionv1.PortBindingItem, itemStatus *networkextensionv1.PortBindingStatusItem,
+	waitForReplacement bool) *networkextensionv1.PortBindingStatusItem {
 	if tmpTargetGroup == nil {
 		return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusNotReady)
 	}
@@ -63,6 +64,14 @@ func (pbih *portBindingItemHandler) ensureItem(
 		return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusInitializing)
 	}
 
+	status := pbih.ensureItemListeners(portBinding, portPool, tmpTargetGroup, item, waitForReplacement)
+	return pbih.generateStatus(item, itemStatus, status)
+}
+
+// ensureItemListeners reports Ready only after all bound listeners have synced their target group.
+func (pbih *portBindingItemHandler) ensureItemListeners(portBinding *networkextensionv1.PortBinding,
+	portPool *networkextensionv1.PortPool, targetGroup *networkextensionv1.ListenerTargetGroup,
+	item *networkextensionv1.PortBindingItem, waitForReplacement bool) string {
 	allReady := len(item.PoolItemLoadBalancers) > 0
 	for _, lbObj := range item.PoolItemLoadBalancers {
 		key := k8sapitypes.NamespacedName{
@@ -72,29 +81,34 @@ func (pbih *portBindingItemHandler) ensureItem(
 		listener, err := pbih.getItemListener(key, item)
 		if err != nil {
 			blog.Warnf("failed to get listener %s, err %s", key, err.Error())
-			return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusInitializing)
+			return constant.PortBindingItemStatusInitializing
+		}
+
+		// A terminating Listener can still report its old target as synced.
+		if waitForReplacement && !listener.DeletionTimestamp.IsZero() {
+			return constant.PortBindingItemStatusNotReady
 		}
 
 		// Generated targets contain one backend; equality also excludes empty listener targets.
-		if reflect.DeepEqual(listener.Spec.TargetGroup, tmpTargetGroup) {
+		if reflect.DeepEqual(listener.Spec.TargetGroup, targetGroup) {
 			if listener.Status.Status != networkextensionv1.ListenerStatusSynced {
 				blog.V(4).Infof("listener %s changes not synced", key)
-				return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusNotReady)
+				return constant.PortBindingItemStatusNotReady
 			}
 			continue
 		}
 
-		if err := pbih.updateItemListener(key, item, portBinding, portPool, tmpTargetGroup); err != nil {
+		if err := pbih.updateItemListener(key, item, portBinding, portPool, targetGroup); err != nil {
 			blog.Warnf("failed to update listener %s, err %s", key, err.Error())
-			return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusInitializing)
+			return constant.PortBindingItemStatusInitializing
 		}
 		allReady = false
 		blog.V(3).Infof("update listener %s successfully", key)
 	}
 	if allReady {
-		return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusReady)
+		return constant.PortBindingItemStatusReady
 	}
-	return pbih.generateStatus(item, itemStatus, constant.PortBindingItemStatusNotReady)
+	return constant.PortBindingItemStatusNotReady
 }
 
 func (pbih *portBindingItemHandler) getItemListener(

@@ -242,9 +242,6 @@ func (s *Server) mutatingPod(pod *k8scorev1.Pod) ([]PatchOperation, error) {
 		return nil, errors.Wrapf(err, checkPortBindingExistedFailed)
 	}
 	if portBinding != nil {
-		if err := s.validateReusedPortBinding(pod, portBinding); err != nil {
-			return nil, err
-		}
 		blog.Infof("pod '%s/%s' reuse portbinding", pod.GetName(), pod.GetNamespace())
 		return s.patchPodByBinding(pod, portBinding)
 	}
@@ -256,20 +253,12 @@ func (s *Server) mutatingPod(pod *k8scorev1.Pod) ([]PatchOperation, error) {
 		return nil, err
 	}
 
-	if err := s.validateAllocatedPorts(pod, portEntryList, portItemListArr); err != nil {
-		return nil, err
-	}
-
 	// Build JSON patch operations for Pod annotations, readiness gate, and container env vars.
 	retPatches, err := s.buildPodPatches(pod, portPoolItemStatusList, portItemListArr, portEntryList)
 	if err != nil {
 		return nil, err
 	}
-	for _, itemList := range portItemListArr {
-		for _, item := range itemList {
-			blog.Infof("pod '%s/%s' allocate port from cache: %v", pod.GetNamespace(), pod.GetName(), item)
-		}
-	}
+	blog.Infof("pod '%s/%s' allocate ports from cache: %v", pod.GetNamespace(), pod.GetName(), portItemListArr)
 	return retPatches, nil
 }
 
@@ -344,35 +333,6 @@ func (s *Server) patchPodByBinding(
 		retPatches = append(retPatches, envPatch)
 	}
 	return retPatches, nil
-}
-
-func (s *Server) validateReusedPortBinding(pod *k8scorev1.Pod, portBinding *networkextensionv1.PortBinding) error {
-	validator, ok := s.ingressValidater.(cloud.PodPortRangeValidater)
-	if !ok {
-		return nil
-	}
-	for _, item := range portBinding.Spec.PortBindingList {
-		if err := validator.ValidatePodPort(pod, item.RsStartPort, item.HostPort, item.StartPort, item.EndPort); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *Server) validateAllocatedPorts(pod *k8scorev1.Pod, portEntryList []*portEntry,
-	portItemListArr [][]portpoolcache.AllocatedPortItem) error {
-	validator, ok := s.ingressValidater.(cloud.PodPortRangeValidater)
-	if !ok {
-		return nil
-	}
-	for i, entry := range portEntryList {
-		allocation := portItemListArr[i][0]
-		if err := validator.ValidatePodPort(pod, entry.Port, entry.HostPort, allocation.StartPort, allocation.EndPort); err != nil {
-			s.cleanAllocatedResource(portItemListArr)
-			return err
-		}
-	}
-	return nil
 }
 
 // generate container annotations patch object by existed portbinding object
@@ -500,7 +460,7 @@ func (s *Server) validateHostPortRange(pod *k8scorev1.Pod, item *networkextensio
 		return nil
 	}
 	if pv, ok := s.ingressValidater.(cloud.PodPortValidater); ok {
-		return pv.ValidatePodHostPortRange(pod, item.RsStartPort, item.EndPort-item.StartPort+1, item.Protocol)
+		return pv.ValidatePodHostPortRange(pod, item.RsStartPort, max(1, item.EndPort-item.StartPort+1), item.Protocol, item.HostPort)
 	}
 	return nil
 }

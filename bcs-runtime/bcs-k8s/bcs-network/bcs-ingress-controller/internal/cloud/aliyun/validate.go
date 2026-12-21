@@ -35,11 +35,6 @@ func NewAliyunValidater(isTCPUDPPortReuse bool) *aliyunValidater {
 	return &aliyunValidater{isTCPUDPPortReuse: isTCPUDPPortReuse}
 }
 
-// CloudName identifies the provider used by this validator.
-func (*aliyunValidater) CloudName() string {
-	return constant.CloudAliyun
-}
-
 // MatchLBID reports whether a single target is an Aliyun NLB or ALB ID.
 func (*aliyunValidater) MatchLBID(lbID string) bool {
 	_, ok := parseAliyunID(lbID)
@@ -66,12 +61,12 @@ func parseAliyunTarget(target string) (string, bool) {
 // IngressProtocolLayer selects the product from both rules and workload mappings.
 func (*aliyunValidater) IngressProtocolLayer(ingress *networkextensionv1.Ingress) string {
 	for _, rule := range ingress.Spec.Rules {
-		if common.InLayer7Protocol(rule.Protocol) {
+		if common.InLayer7Protocol(rule.Protocol) || strings.EqualFold(rule.Protocol, constant.ProtocolQUIC) {
 			return constant.ProtocolLayerApplication
 		}
 	}
 	for _, mapping := range ingress.Spec.PortMappings {
-		if common.InLayer7Protocol(mapping.Protocol) {
+		if common.InLayer7Protocol(mapping.Protocol) || strings.EqualFold(mapping.Protocol, constant.ProtocolQUIC) {
 			return constant.ProtocolLayerApplication
 		}
 	}
@@ -98,34 +93,58 @@ func (*aliyunValidater) AllowUpdateWithMissingLB(oldIngress, newIngress *network
 			newIngress.Annotations[networkextensionv1.AnnotationKeyForLoadbalanceNames]
 }
 
-// IsPortPoolItemValid validates an Aliyun PortPoolItem against NLB-only constraints.
-func (v *aliyunValidater) IsPortPoolItemValid(pool *networkextensionv1.PortPool,
-	item *networkextensionv1.PortPoolItem, lbID string) (bool, string) {
-	var attr *networkextensionv1.IngressListenerAttribute
-	if pool != nil {
-		attr = pool.Spec.ListenerAttribute
-	}
-	// Validate pool-level scheduler policy even before inspecting individual items.
-	if _, err := nlbWantScheduler(attr); err != nil {
-		return false, err.Error()
-	}
-	if item == nil {
-		if err := validateNLBOptions(attr, nil); err != nil {
-			return false, err.Error()
+// ValidatePortPool validates Aliyun's NLB-only PortPool constraints.
+func (*aliyunValidater) ValidatePortPool(pool *networkextensionv1.PortPool) error {
+	attr := pool.Spec.ListenerAttribute
+	if len(pool.Spec.PoolItems) == 0 {
+		if err := validateListenerUptime(attr, constant.ProtocolTCP); err != nil {
+			return err
 		}
-		return true, ""
+		return validateNLBAttrs(attr, constant.ProtocolTCP)
 	}
-	id, ok := parseAliyunID(lbID)
-	if !ok || !isNLBID(id) {
-		return false, fmt.Sprintf("lbID of item %s is unsupported for Aliyun PortPool, only NLB (nlb-) is supported", item.ItemName)
+	for _, item := range pool.Spec.PoolItems {
+		if err := validateNLBPoolItem(item, attr); err != nil {
+			return err
+		}
 	}
-	if err := validateNLBOptions(attr, item.Certificate); err != nil {
-		return false, err.Error()
+	return nil
+}
+
+func validateNLBPoolItem(item *networkextensionv1.PortPoolItem, attr *networkextensionv1.IngressListenerAttribute) error {
+	for _, target := range item.LoadBalancerIDs {
+		id, ok := parseAliyunID(target)
+		if !ok || !isNLBID(id) {
+			return fmt.Errorf("lbID of item %s is unsupported for Aliyun PortPool, only NLB (nlb-) is supported", item.ItemName)
+		}
 	}
 	if ok, msg := validatePoolSegment(item); !ok {
+		return errors.New(msg)
+	}
+	if err := validatePoolTLS(item); err != nil {
+		return err
+	}
+	if ok, msg := validatePoolItemAttrs(item, attr); !ok {
+		return errors.New(msg)
+	}
+	return nil
+}
+
+func validatePoolItemAttrs(item *networkextensionv1.PortPoolItem, attr *networkextensionv1.IngressListenerAttribute) (bool, string) {
+	if ok, msg := validatePoolProtocols(item); !ok {
 		return false, msg
 	}
-	return validatePoolProtocols(item)
+	for _, protocol := range common.GetPortPoolItemProtocols(item.Protocol) {
+		if err := validateListenerUptime(attr, protocol); err != nil {
+			return false, err.Error()
+		}
+		if err := validateUptimeURL(item.UptimeCheck, protocol); err != nil {
+			return false, err.Error()
+		}
+		if err := validateNLBAttrs(attr, protocol); err != nil {
+			return false, err.Error()
+		}
+	}
+	return true, ""
 }
 
 // validatePoolSegment ensures the PortPool item port range is valid and aligned to segmentLength.
@@ -145,12 +164,27 @@ func validatePoolSegment(item *networkextensionv1.PortPoolItem) (bool, string) {
 	return true, ""
 }
 
+// validatePoolTLS reserves a certificate-bearing item for single-port TCP_SSL.
+func validatePoolTLS(item *networkextensionv1.PortPoolItem) error {
+	if item.Protocol == constant.ProtocolTCPSSL {
+		if item.SegmentLength > 1 {
+			return errors.New("TCP_SSL PortPool items require a single port per allocation")
+		}
+		return validateCertificate(item.Certificate, true)
+	}
+	if item.Certificate != nil {
+		return errors.New("a PortPool certificate requires TCP_SSL")
+	}
+	return nil
+}
+
 // validatePoolProtocols restricts PortPool protocols to TCP/UDP and checks total expanded listener count.
 func validatePoolProtocols(item *networkextensionv1.PortPoolItem) (bool, string) {
 	// Expand combined protocols (e.g. TCP_UDP) to validate each protocol and total listener count.
 	protocols := common.GetPortPoolItemProtocols(item.Protocol)
 	for _, protocol := range protocols {
-		if protocol != constant.ProtocolTCP && protocol != constant.ProtocolUDP {
+		if protocol != constant.ProtocolTCP && protocol != constant.ProtocolUDP &&
+			item.Protocol != constant.ProtocolTCPSSL {
 			return false, fmt.Sprintf("protocol %s of item %s invalid, want TCP or UDP", protocol, item.ItemName)
 		}
 	}
@@ -210,12 +244,20 @@ func validateAliyunIngress(ingress *networkextensionv1.Ingress, layer string) (b
 		validateRule, validateMapping = validateALBIngressRule, validateALBMapping
 	}
 	for i := range ingress.Spec.Rules {
-		if err := validateRule(&ingress.Spec.Rules[i]); err != nil {
+		rule := &ingress.Spec.Rules[i]
+		if err := validateRule(rule); err != nil {
+			return false, fmt.Sprintf("spec.rules[%d]: %v", i, err)
+		}
+		if err := validateListenerUptime(rule.ListenerAttribute, rule.Protocol); err != nil {
 			return false, fmt.Sprintf("spec.rules[%d]: %v", i, err)
 		}
 	}
 	for i := range ingress.Spec.PortMappings {
-		if err := validateMapping(&ingress.Spec.PortMappings[i]); err != nil {
+		mapping := &ingress.Spec.PortMappings[i]
+		if err := validateMapping(mapping); err != nil {
+			return false, fmt.Sprintf("spec.portMappings[%d]: %v", i, err)
+		}
+		if err := validateListenerUptime(mapping.ListenerAttribute, mapping.Protocol); err != nil {
 			return false, fmt.Sprintf("spec.portMappings[%d]: %v", i, err)
 		}
 	}
@@ -225,6 +267,9 @@ func validateAliyunIngress(ingress *networkextensionv1.Ingress, layer string) (b
 // validateALBMapping accepts one frontend port per workload ordinal.
 // Each route describes a condition for the mapped workload and shares the listener certificate.
 func validateALBMapping(mapping *networkextensionv1.IngressPortMapping) error {
+	if sniEnabled(mapping.ListenerAttribute) {
+		return errors.New("SNI requires static layer7Routes")
+	}
 	if err := validateALBListener(mapping.Protocol, mapping.ListenerAttribute, mapping.Certificate); err != nil {
 		return err
 	}
@@ -238,22 +283,25 @@ func validateALBMapping(mapping *networkextensionv1.IngressPortMapping) error {
 		return err
 	}
 	seen := make(map[albRouteKey]bool, len(mapping.Routes))
+	priorities := make(map[int]bool, len(mapping.Routes))
 	for i, route := range mapping.Routes {
 		if err := validateALBRouteKey(route.Domain, route.Path, seen); err != nil {
 			return fmt.Errorf("routes[%d]: %w", i, err)
 		}
-		if err := validateALBAttrs(route.ListenerAttribute); err != nil {
+		if err := validateALBRouteAttrs(route.ListenerAttribute, constant.ProtocolHTTP, priorities); err != nil {
 			return fmt.Errorf("routes[%d]: %w", i, err)
 		}
 	}
 	return nil
 }
 
-// validateALBIngressRule checks static listener settings before validating individual routes.
-// Backends for a static rule must appear under its layer-seven routes.
+// validateALBIngressRule checks the position of certificates and backends for the chosen listener protocol.
 func validateALBIngressRule(rule *networkextensionv1.IngressRule) error {
 	if rule.Port < 1 || rule.Port > nlbMaxPort {
 		return fmt.Errorf("port %d is out of range 1-%d", rule.Port, nlbMaxPort)
+	}
+	if strings.EqualFold(rule.Protocol, constant.ProtocolQUIC) {
+		return validateQUIC(rule)
 	}
 	if err := validateALBListener(rule.Protocol, rule.ListenerAttribute, rule.Certificate); err != nil {
 		return err
@@ -261,65 +309,123 @@ func validateALBIngressRule(rule *networkextensionv1.IngressRule) error {
 	if len(rule.Services) != 0 {
 		return errors.New("ALB services must be specified in layer7Routes")
 	}
-	seen := make(map[albRouteKey]bool, len(rule.Routes))
-	for i, route := range rule.Routes {
-		if err := validateALBRoute(route, seen); err != nil {
-			return fmt.Errorf("layer7Routes[%d]: %w", i, err)
-		}
+	sni := sniEnabled(rule.ListenerAttribute)
+	if sni && len(rule.Routes) == 0 {
+		return errors.New("SNI requires layer7Routes with certificates")
 	}
-	return nil
+	return validateALBRoutes(rule.Routes, strings.ToUpper(rule.Protocol), sni)
 }
 
-// validateALBListener restricts ALB certificates to one server certificate on HTTPS listeners.
-// Listener attributes are checked here before conversion constructs the SDK request.
+func validateQUIC(rule *networkextensionv1.IngressRule) error {
+	if len(rule.Routes) != 0 || len(rule.Services) == 0 {
+		return errors.New("ALB QUIC requires services with HTTP upstream")
+	}
+	if attr := rule.ListenerAttribute; attr != nil {
+		if attr.SniSwitch != 0 {
+			return errors.New("listenerAttribute.sniSwitch must be 0, or 1 on static HTTPS")
+		}
+		if attr.Priority != 0 {
+			return errors.New("ALB QUIC does not support listener priority")
+		}
+		if err := validateALBGroupAttrs(attr, constant.ProtocolHTTP); err != nil {
+			return err
+		}
+	}
+	if err := validateCertificate(rule.Certificate, false); err != nil {
+		return err
+	}
+	return validateNLBServiceWeights(rule.Services)
+}
+
+// validateALBListener limits SNI to static HTTPS and requires a listener certificate in single-certificate mode.
 func validateALBListener(protocol string, attr *networkextensionv1.IngressListenerAttribute,
 	cert *networkextensionv1.IngressListenerCertificate) error {
 	if !common.InLayer7Protocol(protocol) {
 		return fmt.Errorf("protocol %q is unsupported by Aliyun ALB, want HTTP or HTTPS", protocol)
 	}
-	if err := validateALBAttrs(attr); err != nil {
+	https := strings.EqualFold(protocol, constant.ProtocolHTTPS)
+	if err := validateALBListenerAttrs(attr, https); err != nil {
 		return err
 	}
-	if strings.EqualFold(protocol, constant.ProtocolHTTPS) {
-		if cert == nil || cert.Mode != "UNIDIRECTIONAL" || strings.TrimSpace(cert.CertID) == "" ||
-			strings.ContainsAny(cert.CertID, ", \t\n\r") || cert.CertCaID != "" {
-			return errors.New("ALB HTTPS requires one certificate with mode UNIDIRECTIONAL and certID")
-		}
-	} else if cert != nil {
-		return errors.New("certificate is only supported on ALB HTTPS")
+	if https && !sniEnabled(attr) {
+		return validateCertificate(cert, true)
+	}
+	if cert != nil {
+		return errors.New("listener certificate requires HTTPS without SNI")
 	}
 	return nil
 }
 
-// validateAliyunAttrs rejects settings the Aliyun adapters cannot apply.
-func validateAliyunAttrs(attr *networkextensionv1.IngressListenerAttribute, product string) error {
+func validateCertificate(cert *networkextensionv1.IngressListenerCertificate, allowMutual bool) error {
+	if cert == nil || cert.CertID == "" || strings.ContainsAny(cert.CertID, ", \t\r\n") {
+		return errors.New("one certificate with mode UNIDIRECTIONAL or MUTUAL and certID is required")
+	}
+	switch cert.Mode {
+	case certSingle:
+		if cert.CertCaID == "" {
+			return nil
+		}
+	case certMutual:
+		if allowMutual && cert.CertCaID != "" && !strings.ContainsAny(cert.CertCaID, ", \t\r\n") {
+			return nil
+		}
+	}
+	return errors.New("certificate mode must be UNIDIRECTIONAL without certCaID or supported MUTUAL with one certCaID")
+}
+
+func validateALBListenerAttrs(attr *networkextensionv1.IngressListenerAttribute, sniAllowed bool) error {
+	if attr == nil {
+		return nil
+	}
+	if attr.SniSwitch != 0 && (attr.SniSwitch != 1 || !sniAllowed) {
+		return errors.New("listenerAttribute.sniSwitch must be 0, or 1 on static HTTPS")
+	}
+	switch {
+	case attr.LbPolicy != "":
+		return errors.New("ALB listenerAttribute.lbPolicy requires a route")
+	case attr.Priority != 0, attr.HealthCheck != nil, attr.SessionTime != 0, attr.KeepAliveEnable != 0:
+		return errors.New("ALB priority and backend attributes require a route listenerAttribute")
+	case attr.SessionType != "" && attr.SessionType != "NORMAL":
+		return errors.New("ALB sessionType must be NORMAL")
+	default:
+		return nil
+	}
+}
+
+func validateALBRouteAttrs(attr *networkextensionv1.IngressListenerAttribute, groupProtocol string,
+	priorities map[int]bool) error {
 	if attr == nil {
 		return nil
 	}
 	switch {
 	case attr.SniSwitch != 0:
-		return fmt.Errorf("listenerAttribute.sniSwitch is unsupported for %s", product)
-	case attr.HealthCheck != nil:
-		return fmt.Errorf("custom health checks are unsupported by Aliyun %s", product)
-	case attr.Priority != 0:
-		return fmt.Errorf("non-zero listenerAttribute.priority is unsupported by Aliyun %s", product)
-	case attr.SessionTime != 0 || (attr.SessionType != "" && attr.SessionType != "NORMAL"):
-		return fmt.Errorf("custom listener sessions are unsupported by Aliyun %s", product)
-	case attr.KeepAliveEnable != 0:
-		return fmt.Errorf("non-zero listenerAttribute.keepAliveEnable is unsupported by Aliyun %s", product)
+		return errors.New("listenerAttribute.sniSwitch is only supported on the HTTPS listener")
+	case attr.Priority < 0 || attr.Priority > albMaxRulePriority:
+		return fmt.Errorf("listenerAttribute.priority must be 0 or 1-%d", albMaxRulePriority)
+	case attr.Priority != 0 && priorities[attr.Priority]:
+		return errors.New("duplicate listenerAttribute.priority on ALB listener")
 	}
-	return nil
+	priorities[attr.Priority] = true
+	return validateALBGroupAttrs(attr, groupProtocol)
 }
 
-// validateALBAttrs disallows a scheduler policy before applying the shared attribute checks.
-func validateALBAttrs(attr *networkextensionv1.IngressListenerAttribute) error {
-	if attr != nil && attr.LbPolicy != "" {
-		return errors.New("listenerAttribute.lbPolicy is unsupported by Aliyun ALB")
+func validateALBGroupAttrs(attr *networkextensionv1.IngressListenerAttribute, groupProtocol string) error {
+	switch {
+	case attr.SessionTime < 0 || attr.SessionTime > 86400:
+		return errors.New("listenerAttribute.sessionTime must be 0-86400")
+	case attr.SessionType != "" && attr.SessionType != "NORMAL":
+		return errors.New("ALB sessionType must be NORMAL")
+	case attr.KeepAliveEnable != 0 && attr.KeepAliveEnable != 1:
+		return errors.New("listenerAttribute.keepAliveEnable must be 0 or 1")
+	case aliyunSchedulers[attr.LbPolicy] == "":
+		return errors.New("ALB lbPolicy must be WRR, LEAST_CONN or IP_HASH")
 	}
-	return validateAliyunAttrs(attr, "ALB")
+	return validateProbe(attr.HealthCheck, groupProtocol, true)
 }
 
 var albHost = regexp.MustCompile(`^[a-z0-9*?]+([a-z0-9*?-]*[a-z0-9*?])?(\.[a-z0-9*?]+([a-z0-9*?-]*[a-z0-9*?])?)*\.[a-z*?]+$`)
+var albProbePath = regexp.MustCompile(`^/[-a-zA-Z0-9/.%?#&=_;~!()*\[\]@$^:',+]*$`)
+var nlbProbePath = regexp.MustCompile(`^/[-a-zA-Z0-9/.%?#&]*$`)
 var albPath = regexp.MustCompile(`^/[A-Za-z0-9$_.+*/?&~@:'\-]*$`)
 
 // validateALBRouteKey compares hosts case-insensitively while keeping path case significant.
@@ -340,22 +446,65 @@ func validateALBRouteKey(domain, path string, seen map[albRouteKey]bool) error {
 	return nil
 }
 
-// validateALBRoute checks options for static ALB routes before validating backend weights.
-// TLS terminates at the listener, so these routes accept only HTTP forwarding.
-func validateALBRoute(route networkextensionv1.Layer7Route, seen map[albRouteKey]bool) error {
-	if err := validateALBRouteKey(route.Domain, route.Path, seen); err != nil {
+func validateALBRoutes(routes []networkextensionv1.Layer7Route, protocol string, sni bool) error {
+	seen := make(map[albRouteKey]bool, len(routes))
+	priorities := make(map[int]bool, len(routes))
+	domainCerts := make(map[string]string, len(routes))
+	for i, route := range routes {
+		if err := validateALBRoute(route, protocol, sni, priorities, domainCerts); err != nil {
+			return fmt.Errorf("layer7Routes[%d]: %w", i, err)
+		}
+		if err := validateALBRouteKey(route.Domain, route.Path, seen); err != nil {
+			return fmt.Errorf("layer7Routes[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+func validateALBRoute(route networkextensionv1.Layer7Route, protocol string, sni bool,
+	priorities map[int]bool, domainCerts map[string]string) error {
+	if err := validateALBRouteCert(route, sni, domainCerts); err != nil {
 		return err
 	}
-	if route.Certificate != nil {
-		return errors.New("route certificates are unsupported by Aliyun ALB")
+	group := albUpstreamProtocol(route.ForwardType)
+	switch group {
+	case constant.ProtocolHTTP, constant.ProtocolHTTPS:
+	case albProtocolGRPC:
+		if protocol != constant.ProtocolHTTPS {
+			return errors.New("GRPC forwardType requires HTTPS")
+		}
+	default:
+		return errors.New("ALB forwardType must be HTTP, HTTPS or GRPC")
 	}
-	if route.ForwardType != "" && !strings.EqualFold(route.ForwardType, constant.ProtocolHTTP) {
-		return errors.New("Aliyun ALB only supports HTTP forwardType")
+	if group != constant.ProtocolHTTP && route.ListenerAttribute != nil && route.ListenerAttribute.BackendInsecure {
+		return errors.New("backendInsecure conflicts with HTTPS or GRPC forwardType")
 	}
-	if err := validateALBAttrs(route.ListenerAttribute); err != nil {
+	if err := validateALBRouteAttrs(route.ListenerAttribute, group, priorities); err != nil {
 		return err
 	}
 	return validateNLBServiceWeights(route.Services)
+}
+
+// validateALBRouteCert requires one server certificate per SNI host, including across distinct paths.
+func validateALBRouteCert(route networkextensionv1.Layer7Route, sni bool, domainCerts map[string]string) error {
+	if !sni {
+		if route.Certificate != nil {
+			return errors.New("route certificates require HTTPS with SNI")
+		}
+		return nil
+	}
+	if route.Domain == "" {
+		return errors.New("SNI requires a route domain")
+	}
+	if err := validateCertificate(route.Certificate, false); err != nil {
+		return err
+	}
+	domain := strings.ToLower(route.Domain)
+	if id := domainCerts[domain]; id != "" && id != route.Certificate.CertID {
+		return errors.New("the same SNI domain must use one certificate")
+	}
+	domainCerts[domain] = route.Certificate.CertID
+	return nil
 }
 
 // DefaultIngress emits only the defaults needed by the Aliyun L7 converters.
@@ -405,6 +554,9 @@ func validateNLBIngressRule(rule *networkextensionv1.IngressRule) error {
 
 // validateNLBIngressPortMapping checks frontend and backend port bounds for Workload port mappings.
 func validateNLBIngressPortMapping(mapping *networkextensionv1.IngressPortMapping) error {
+	if strings.EqualFold(mapping.Protocol, constant.ProtocolTCPSSL) {
+		return errors.New("TCP_SSL requires a static Ingress rule or a single-port PortPool item")
+	}
 	if err := validateNLBIngressListener(mapping.Protocol, mapping.ListenerAttribute, mapping.Certificate); err != nil {
 		return err
 	}
@@ -456,21 +608,143 @@ func validateMappingBackendPorts(mapping *networkextensionv1.IngressPortMapping,
 	return nil
 }
 
-// validateNLBIngressListener checks protocol, unsupported NLB options, and scheduler validity.
+// validateNLBIngressListener checks the protocol and the TCP_SSL-only certificate.
 func validateNLBIngressListener(protocol string, attr *networkextensionv1.IngressListenerAttribute,
 	cert *networkextensionv1.IngressListenerCertificate) error {
 	if !isNLBProtocol(protocol) {
-		return fmt.Errorf("protocol %q is unsupported by Aliyun NLB, want TCP or UDP", protocol)
+		return fmt.Errorf("protocol %q is unsupported by Aliyun NLB, want TCP, UDP or TCP_SSL", protocol)
 	}
-	if err := validateNLBOptions(attr, cert); err != nil {
+	if err := validateNLBAttrs(attr, protocol); err != nil {
 		return err
 	}
-	_, err := nlbWantScheduler(attr)
-	return err
+	if strings.EqualFold(protocol, constant.ProtocolTCPSSL) {
+		return validateCertificate(cert, true)
+	}
+	if cert != nil {
+		return errors.New("an NLB certificate requires TCP_SSL")
+	}
+	return nil
+}
+
+func validateNLBAttrs(attr *networkextensionv1.IngressListenerAttribute, protocol string) error {
+	if attr == nil {
+		return nil
+	}
+	switch {
+	case attr.SniSwitch != 0:
+		return errors.New("listenerAttribute.sniSwitch is unsupported for NLB")
+	case attr.Priority != 0:
+		return errors.New("listenerAttribute.priority is unsupported for NLB")
+	case attr.SessionTime != 0 || attr.SessionType != "" && attr.SessionType != "NORMAL":
+		return errors.New("custom listener sessions are unsupported by Aliyun NLB")
+	case attr.KeepAliveEnable != 0:
+		return errors.New("listenerAttribute.keepAliveEnable is unsupported for NLB")
+	}
+	if aliyunSchedulers[attr.LbPolicy] == "" || attr.LbPolicy == "Sch" {
+		return fmt.Errorf("lbPolicy %q is unsupported, want WRR, LEAST_CONN, or IP_HASH", attr.LbPolicy)
+	}
+	return validateProbe(attr.HealthCheck, nlbGroupProtocol(protocol), false)
 }
 
 func isNLBProtocol(protocol string) bool {
-	return strings.EqualFold(protocol, constant.ProtocolTCP) || strings.EqualFold(protocol, constant.ProtocolUDP)
+	switch strings.ToUpper(protocol) {
+	case constant.ProtocolTCP, constant.ProtocolUDP, constant.ProtocolTCPSSL:
+		return true
+	default:
+		return false
+	}
+}
+
+// validateProbe enforces the product's protocol and numeric bounds at admission.
+func validateProbe(h *networkextensionv1.ListenerHealthCheck, group string, alb bool) error {
+	if h == nil || !h.Enabled {
+		return nil
+	}
+	protocol := probeProtocol(h.HealthCheckProtocol, group)
+	switch protocol {
+	case constant.ProtocolTCP, constant.ProtocolHTTP:
+	case constant.ProtocolHTTPS, albProtocolGRPC:
+		if !alb {
+			return errors.New("HTTPS and GRPC healthCheckProtocol require ALB")
+		}
+	case constant.ProtocolUDP:
+		if alb || group != constant.ProtocolUDP {
+			return errors.New("UDP healthCheckProtocol requires an NLB UDP group")
+		}
+	default:
+		return errors.New("unsupported healthCheckProtocol")
+	}
+	if err := validateProbeTimes(h, protocol); err != nil {
+		return err
+	}
+	return validateProbeHTTP(h, protocol, alb)
+}
+
+func validateProbeTimes(h *networkextensionv1.ListenerHealthCheck, protocol string) error {
+	intervalMax := 50
+	if protocol == constant.ProtocolUDP {
+		intervalMax = 300
+	}
+	for _, field := range []struct {
+		name            string
+		input, min, max int
+	}{
+		{"timeout", h.Timeout, 1, 300},
+		{"intervalTime", h.IntervalTime, 1, intervalMax},
+		{"healthNum", h.HealthNum, 2, 10},
+		{"unHealthNum", h.UnHealthNum, 2, 10},
+		{"healthCheckPort", h.HealthCheckPort, 1, nlbMaxPort},
+	} {
+		if field.input != 0 && (field.input < field.min || field.input > field.max) {
+			return fmt.Errorf("healthCheck.%s must be 0 or %d-%d", field.name, field.min, field.max)
+		}
+	}
+	if protocol == constant.ProtocolUDP {
+		const defaultProbeTime = 5
+		timeout, interval := h.Timeout, h.IntervalTime
+		if timeout == 0 {
+			timeout = defaultProbeTime
+		}
+		if interval == 0 {
+			interval = defaultProbeTime
+		}
+		if interval < timeout {
+			return errors.New("UDP health check intervalTime must be at least timeout")
+		}
+	}
+	return nil
+}
+
+func validateProbeHTTP(h *networkextensionv1.ListenerHealthCheck, protocol string, alb bool) error {
+	if h.HTTPCodeValues != "" {
+		return errors.New("Aliyun health checks require httpCode status classes")
+	}
+	if h.HTTPCheckMethod == "" && h.HTTPCheckPath == "" && h.HTTPCode == 0 {
+		return nil
+	}
+	if protocol != constant.ProtocolHTTP && protocol != constant.ProtocolHTTPS {
+		return errors.New("HTTP probe parameters require HTTP or HTTPS healthCheckProtocol")
+	}
+	// NLB creation supports a narrower character set than updates.
+	pathPattern := nlbProbePath
+	if alb {
+		pathPattern = albProbePath
+	}
+	return validateHTTPProbeFields(h, pathPattern)
+}
+
+func validateHTTPProbeFields(h *networkextensionv1.ListenerHealthCheck, pathPattern *regexp.Regexp) error {
+	method := strings.ToUpper(h.HTTPCheckMethod)
+	if method != "" && method != "GET" && method != "HEAD" {
+		return errors.New("httpCheckMethod must be GET or HEAD")
+	}
+	if h.HTTPCheckPath != "" && (len(h.HTTPCheckPath) > 80 || !pathPattern.MatchString(h.HTTPCheckPath)) {
+		return errors.New("invalid httpCheckPath, want a path of at most 80 characters")
+	}
+	if h.HTTPCode < 0 || h.HTTPCode&^(2|4|8|16) != 0 {
+		return errors.New("httpCode must be a combination of 2, 4, 8 or 16")
+	}
+	return nil
 }
 
 // validateNLBServiceWeights ensures service and subset weights fall within Aliyun NLB's 0-100 range.
@@ -495,7 +769,9 @@ func (v *aliyunValidater) CheckNoConflictsInIngress(ingress *networkextensionv1.
 		return false, "ingress cannot be empty"
 	}
 	seenNames := make(map[string]int, len(ingress.Spec.Rules))
+	protocolsByPort := make(map[int][]string, len(ingress.Spec.Rules))
 	for index, rule := range ingress.Spec.Rules {
+		protocol := strings.ToUpper(rule.Protocol)
 		name := v.ruleListenerName(rule)
 		if previous, ok := seenNames[name]; ok {
 			return false, fmt.Sprintf(
@@ -504,13 +780,20 @@ func (v *aliyunValidater) CheckNoConflictsInIngress(ingress *networkextensionv1.
 				index, previous)
 		}
 		seenNames[name] = index
+		for _, previous := range protocolsByPort[rule.Port] {
+			if !v.ProtocolsSharePort(previous, protocol) {
+				return false, fmt.Sprintf("%s and %s listeners cannot share port %d", previous, protocol, rule.Port)
+			}
+		}
+		protocolsByPort[rule.Port] = append(protocolsByPort[rule.Port], protocol)
 	}
 
 	return v.checkIngressMappingConflicts(ingress.Spec.Rules, ingress.Spec.PortMappings)
 }
 
 func (v *aliyunValidater) ruleListenerName(rule networkextensionv1.IngressRule) string {
-	if v.isTCPUDPPortReuse && common.InLayer4Protocol(rule.Protocol) {
+	if v.UseProtocolListenerName(rule.Protocol) ||
+		v.isTCPUDPPortReuse && common.InLayer4Protocol(rule.Protocol) {
 		return common.GetListenerNameWithProtocol("", rule.Protocol, rule.Port, 0)
 	}
 	return common.GetListenerName("", rule.Port)
@@ -520,9 +803,9 @@ func (v *aliyunValidater) ruleListenerName(rule networkextensionv1.IngressRule) 
 func (v *aliyunValidater) checkIngressMappingConflicts(rules []networkextensionv1.IngressRule,
 	mappings []networkextensionv1.IngressPortMapping) (bool, string) {
 	for index, mapping := range mappings {
-		start, end := getIngressPortMappingRange(mapping)
+		start, end := common.GetIngressPortMappingRange(mapping)
 		for ruleIndex, rule := range rules {
-			if rule.Port >= start && rule.Port < end && v.listenerProtocolsConflict(mapping.Protocol, rule.Protocol) {
+			if rule.Port >= start && rule.Port < end && !v.ProtocolsSharePort(mapping.Protocol, rule.Protocol) {
 				return false, fmt.Sprintf(
 					"spec.portMappings[%d] conflicts with spec.rules[%d] at port %d",
 					index, ruleIndex, rule.Port)
@@ -530,8 +813,8 @@ func (v *aliyunValidater) checkIngressMappingConflicts(rules []networkextensionv
 		}
 		for otherIndex := index + 1; otherIndex < len(mappings); otherIndex++ {
 			other := mappings[otherIndex]
-			otherStart, otherEnd := getIngressPortMappingRange(other)
-			if start < otherEnd && otherStart < end && v.listenerProtocolsConflict(mapping.Protocol, other.Protocol) {
+			otherStart, otherEnd := common.GetIngressPortMappingRange(other)
+			if start < otherEnd && otherStart < end && !v.ProtocolsSharePort(mapping.Protocol, other.Protocol) {
 				return false, fmt.Sprintf(
 					"spec.portMappings[%d] overlaps spec.portMappings[%d]", index, otherIndex)
 			}
@@ -540,27 +823,29 @@ func (v *aliyunValidater) checkIngressMappingConflicts(rules []networkextensionv
 	return true, ""
 }
 
-// listenerProtocolsConflict allows port sharing only for the TCP and UDP pair on NLB.
-func (v *aliyunValidater) listenerProtocolsConflict(first, second string) bool {
-	return !v.isTCPUDPPortReuse || !isNLBProtocol(first) || !isNLBProtocol(second) || strings.EqualFold(first, second)
+// ProtocolsSharePort reports whether Aliyun permits both frontend protocols on one port.
+func (v *aliyunValidater) ProtocolsSharePort(first, second string) bool {
+	if albProtocolsSharePort(first, second) {
+		return true
+	}
+	first, second = strings.ToUpper(first), strings.ToUpper(second)
+	return v.isTCPUDPPortReuse && isNLBProtocol(first) && isNLBProtocol(second) &&
+		(first == constant.ProtocolUDP) != (second == constant.ProtocolUDP)
 }
 
-// getIngressPortMappingRange returns the half-open [start, end) port range claimed by mapping.
-func getIngressPortMappingRange(mapping networkextensionv1.IngressPortMapping) (int, int) {
-	segmentLength := mapping.SegmentLength
-	if segmentLength == 0 {
-		segmentLength = 1
-	}
-	return mapping.StartPort + mapping.StartIndex*segmentLength,
-		mapping.StartPort + mapping.EndIndex*segmentLength
+func albProtocolsSharePort(first, second string) bool {
+	first, second = strings.ToUpper(first), strings.ToUpper(second)
+	return first == constant.ProtocolHTTPS && second == constant.ProtocolQUIC ||
+		first == constant.ProtocolQUIC && second == constant.ProtocolHTTPS
 }
 
-// ValidatePodPort checks that an allocated port segment has a continuous backend mapping.
-func (*aliyunValidater) ValidatePodPort(pod *corev1.Pod, port int, hostPort bool, start, end int) error {
-	width := 1
-	if end > 0 {
-		width = end - start + 1
-	}
+// ValidatePodPortEntry accepts the declared port until its allocation width is known.
+func (*aliyunValidater) ValidatePodPortEntry(_ *corev1.Pod, _ string, _ int, _ bool, _ string) error {
+	return nil
+}
+
+// ValidatePodHostPortRange checks that the allocated backend range is contiguous.
+func (*aliyunValidater) ValidatePodHostPortRange(pod *corev1.Pod, port, width int, protocol string, hostPort bool) error {
 	if port < 1 || port > nlbMaxPort || width > nlbMaxPort-port+1 {
 		return fmt.Errorf("backend port range starting at %d with length %d is out of range 1-%d",
 			port, width, nlbMaxPort)
@@ -570,33 +855,24 @@ func (*aliyunValidater) ValidatePodPort(pod *corev1.Pod, port int, hostPort bool
 	}
 	for _, container := range pod.Spec.Containers {
 		for _, base := range container.Ports {
-			if int(base.ContainerPort) == port {
-				return validateHostPortSegment(container.Ports, base, width)
+			if int(base.ContainerPort) == port && common.PodHostPortMatches(base, protocol) {
+				return validateHostPortSegment(container.Ports, base, width, protocol)
 			}
 		}
 	}
-	return fmt.Errorf("container port %d is missing from the Pod", port)
+	return fmt.Errorf("container port %d requires a matching positive HostPort for %s", port, protocol)
 }
 
 // validateHostPortSegment verifies consecutive HostPorts exist for each offset in a Pod port segment.
-func validateHostPortSegment(ports []corev1.ContainerPort, base corev1.ContainerPort, width int) error {
-	if base.HostPort == 0 || width > nlbMaxPort-int(base.HostPort)+1 {
+func validateHostPortSegment(ports []corev1.ContainerPort, base corev1.ContainerPort, width int, protocol string) error {
+	if width > nlbMaxPort-int(base.HostPort)+1 {
 		return fmt.Errorf("container port %d requires a valid HostPort for a segment of length %d",
 			base.ContainerPort, width)
 	}
-	// Normalize empty K8s containerPort.Protocol to TCP before matching segment offsets.
-	baseProtocol := base.Protocol
-	if baseProtocol == "" {
-		baseProtocol = corev1.ProtocolTCP
-	}
 	offsets := make(map[int32]bool, width)
 	for _, port := range ports {
-		protocol := port.Protocol
-		if protocol == "" {
-			protocol = corev1.ProtocolTCP
-		}
 		offset := port.ContainerPort - base.ContainerPort
-		if offset >= 0 && offset < int32(width) && protocol == baseProtocol &&
+		if offset >= 0 && offset < int32(width) && common.PodHostPortMatches(port, protocol) &&
 			port.HostPort == base.HostPort+offset {
 			offsets[offset] = true
 		}
@@ -604,6 +880,35 @@ func validateHostPortSegment(ports []corev1.ContainerPort, base corev1.Container
 	if len(offsets) != width {
 		return fmt.Errorf("container ports %d-%d require consecutive HostPorts starting at %d",
 			base.ContainerPort, int(base.ContainerPort)+width-1, base.HostPort)
+	}
+	return nil
+}
+
+// UseProtocolListenerName gives co-located QUIC and HTTPS listeners distinct names.
+func (*aliyunValidater) UseProtocolListenerName(protocol string) bool {
+	return strings.EqualFold(protocol, constant.ProtocolQUIC)
+}
+
+// RequiresHostPort rejects zero HostPorts when resolving host-network backends.
+func (*aliyunValidater) RequiresHostPort() bool { return true }
+
+func validateListenerUptime(attr *networkextensionv1.IngressListenerAttribute, frontend string) error {
+	if attr == nil {
+		return nil
+	}
+	return validateUptimeURL(attr.UptimeCheck, frontend)
+}
+
+func validateUptimeURL(check *networkextensionv1.UptimeCheckConfig, frontend string) error {
+	if !check.IsEnabled() || len(check.URLList) != 0 {
+		return nil
+	}
+	protocol := check.Protocol
+	if protocol == "" {
+		protocol = (ProbeTargets{}).DefaultProbeProtocol(frontend)
+	}
+	if strings.EqualFold(protocol, constant.ProtocolHTTP) {
+		return errors.New("url_list is required for Aliyun HTTP uptime checks")
 	}
 	return nil
 }

@@ -20,15 +20,17 @@ import (
 	"strings"
 	"testing"
 
+	albsdk "github.com/alibabacloud-go/alb-20200616/v2/client"
 	"github.com/alibabacloud-go/tea/dara"
-	gocache "github.com/patrickmn/go-cache"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8sfake "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/Tencent/bk-bcs/bcs-common/pkg/throttle"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
 	networkextensionv1 "github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/kubernetes/apis/networkextension/v1"
-	"github.com/stretchr/testify/require"
 )
 
 // TestNewAliyunCredentials separates global and namespace-scoped Aliyun clients.
@@ -60,7 +62,8 @@ func TestNewAliyunCredentials(t *testing.T) {
 	if got := namespaced.(*aliyun).accessKeySecret; got != "ns-secret" {
 		t.Fatalf("namespaced access key secret = %q, want ns-secret", got)
 	}
-	if global.(*aliyun).throttler == namespaced.(*aliyun).throttler {
+	if global.(*aliyun).requestBucket("ALB.ListListeners", "ALB", "ListListeners", false) ==
+		namespaced.(*aliyun).requestBucket("ALB.ListListeners", "ALB", "ListListeners", false) {
 		t.Fatal("global and namespaced credentials share a limiter")
 	}
 }
@@ -185,9 +188,48 @@ func TestAliyunThrottlerConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if qps, burst := lb.throttler.QPS(), lb.throttler.Burst(); qps != 7 || burst != 3 {
+	bucket := lb.requestBucket("ALB.ListListeners", "ALB", "ListListeners", false)
+	if qps, burst := bucket.QPS(), bucket.Burst(); qps != 7 || burst != 3 {
 		t.Fatalf("limiter QPS/burst = %d/%d, want 7/3", qps, burst)
 	}
+}
+
+// TestAliyunActionBuckets checks independent product and action permits and their quotas.
+func TestAliyunActionBuckets(t *testing.T) {
+	t.Setenv(envNameAliyunRateLimitQPS, "100")
+	t.Setenv(envNameAliyunRateLimitBucketSize, "100")
+	lb, err := newAliyun("test-id", "test-secret", nil, sdkTestRegion)
+	require.NoError(t, err)
+	alb := lb.requestBucket("ALB.ListListeners", "ALB", "ListListeners", false)
+	nlb := lb.requestBucket("NLB.ListListeners", "NLB", "ListListeners", false)
+	create := lb.requestBucket("ALB.CreateListener", "ALB", "CreateListener", true)
+	require.Same(t, alb, lb.requestBucket("ALB.ListListeners", "ALB", "ListListeners", false))
+	require.NotSame(t, alb, nlb)
+	require.NotSame(t, alb, create)
+	require.Equal(t, [3]int64{33, 20, 3}, [3]int64{alb.QPS(), nlb.QPS(), create.QPS()})
+}
+
+// TestCASCertificateExpiry reads paginated certificate metadata and converts milliseconds.
+func TestCASCertificateExpiry(t *testing.T) {
+	var pages []string
+	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		expectParams(t, "read certificate metadata", p, map[string]string{"Action": "ListCertificates", "ShowSize": "50"})
+		page := p.Get("CurrentPage")
+		pages = append(pages, page)
+		id := "unrelated-ap-southeast-1"
+		if page == "2" {
+			id = "cert-example-ap-southeast-1"
+		}
+		writeJSON(t, w, nlbReply{"ShowSize": 1, "TotalCount": 0, "CertificateList": []nlbReply{
+			{"CertIdentifier": id, "CertificateId": 5123, "NotAfter": int64(1_749_580_567_000)},
+		}})
+	})
+	lb.defaultRegion = "ap-southeast-1"
+	got, err := lb.DescribeCertificateExpiry("default", []string{"cert-example-ap-southeast-1", "5123"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"1", "2"}, pages)
+	require.Equal(t, map[string]int64{"cert-example-ap-southeast-1": 1_749_580_567, "5123": 1_749_580_567}, got)
 }
 
 // TestAliyunSDKTimeouts checks the SDK transport settings for regional clients.
@@ -206,43 +248,6 @@ func TestAliyunSDKTimeouts(t *testing.T) {
 	if cfg.ReadTimeout == nil || *cfg.ReadTimeout != 30000 {
 		t.Fatalf("ReadTimeout = %v, want 30000", cfg.ReadTimeout)
 	}
-}
-
-func TestCachedNLBDeleteWaitTimeout(t *testing.T) {
-	listener := testBaseListener(sdkTestLB, constant.ProtocolTCP, 80)
-	listener.UID = sdkTestUID
-	listing := nlbReply{"Listeners": []nlbReply{
-		listenerReply("lsn-1", sdkTestUID, constant.ProtocolTCP, "sg-1", aliyunDeleting),
-	}}
-	var polls, lookups, removals int
-	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		switch action := parseRequest(t, r).Get("Action"); action {
-		case "ListListeners":
-			polls++
-			writeJSON(t, w, listing)
-		case "GetLoadBalancerAttribute":
-			lookups++
-			w.WriteHeader(http.StatusNotFound)
-			writeJSON(t, w, nlbReply{"Code": nlbCodeLoadBalancerNotFound, "Message": "missing"})
-		default:
-			t.Fatalf("unexpected action %s", action)
-		}
-	})
-	cache := gocache.New(gocache.NoExpiration, 0)
-	cache.SetDefault(cloud.LBCacheKey(constant.CloudAliyun, lb, listener.Namespace, sdkTestRegion, sdkTestLB), &cloud.LoadBalanceObject{LbID: sdkTestLB, Region: sdkTestRegion})
-	err := ListenerDeleter(lb, cache, nil)(listener.Namespace, sdkTestRegion, sdkTestLB, func() error {
-		removals++
-		return lb.DeleteListener(sdkTestRegion, listener)
-	})
-
-	require.Equal(t, 1, removals)
-	require.Equal(t, listenerTaskAttempts, polls)
-	require.Zero(t, lookups)
-	require.ErrorIs(t, err, errWaitTimeout)
-	require.EqualError(t, err, fmt.Sprintf(
-		"timed out waiting to delete Aliyun NLB listener default/test-lsn after %d attempts: DeleteListener lsn-1 is Deleting",
-		listenerTaskAttempts))
-	require.False(t, isPending(err))
 }
 
 func newAliyunTestClient(t *testing.T, handler http.HandlerFunc) *aliyun {
@@ -363,6 +368,8 @@ func TestALBListenerWrites(t *testing.T) {
 						t.Fatal("HTTP listener does not need a certificate read")
 					}
 					writeJSON(t, w, nlbReply{"Certificates": []nlbReply{{"CertificateId": tc.cloudCert}}})
+				case "ListListenerCertificates":
+					writeJSON(t, w, nlbReply{})
 				case "CreateListener", "UpdateListenerAttribute":
 					writer = action
 					if action == "CreateListener" {
@@ -471,14 +478,22 @@ func TestALBEnsureWaits(t *testing.T) {
 	require.Empty(t, steps)
 }
 
-// TestALBAdvancesIndependentGroups exercises a pass with creation and membership pending.
+// TestALBAdvancesIndependentGroups covers creation, attribute updates and membership in one pass.
 func TestALBAdvancesIndependentGroups(t *testing.T) {
 	l := testBaseListener("alb-test", constant.ProtocolHTTP, 80)
 	l.UID = "owner"
-	want := albEnsureWant{Groups: []albGroupWant{{Scope: "starting", Protocol: constant.ProtocolHTTP}}}
+	want := albEnsureWant{Groups: []albGroupWant{
+		{Scope: "starting", Protocol: constant.ProtocolHTTP},
+		{Scope: "attribute", Protocol: constant.ProtocolHTTP, Scheduler: "Wrr",
+			Backends: []networkextensionv1.ListenerBackend{{IP: "192.0.2.10", Port: 8080, Weight: 10}}},
+	}}
 	groups := []nlbReply{{
 		"ServerGroupId": "sgp-starting", "ServerGroupStatus": "Creating", "Tags": albTestTags("owner"),
 		"ServerGroupName": serverGroupName("owner", "starting", constant.ProtocolHTTP),
+	}, {
+		"ServerGroupId": "sgp-attribute", "ServerGroupStatus": aliyunAvailable, "Tags": albTestTags("owner"),
+		"ServerGroupName": serverGroupName("owner", "attribute", constant.ProtocolHTTP),
+		"VpcId":           "vpc-target", "Scheduler": "Wlc",
 	}}
 	for _, scope := range []string{"first", "second"} {
 		want.Groups = append(want.Groups, albGroupWant{Scope: scope, Protocol: constant.ProtocolHTTP,
@@ -492,6 +507,8 @@ func TestALBAdvancesIndependentGroups(t *testing.T) {
 	steps := []nlbStep{
 		{action: "ListListeners", reply: nlbReply{}},
 		{action: "ListServerGroups", reply: nlbReply{"ServerGroups": groups}},
+		{action: nlbActionUpdateGroup, reply: nlbReply{},
+			params: map[string]string{"ServerGroupId": "sgp-attribute", "Scheduler": "Wrr"}},
 		{action: "DescribeVpcs", reply: nlbReply{"Vpcs": nlbReply{"Vpc": []nlbReply{{
 			"VpcId": "vpc-target", "CidrBlock": "192.0.2.0/24",
 		}}}}},
@@ -536,7 +553,13 @@ func TestALBRouteSwitch(t *testing.T) {
 				action := p.Get("Action")
 				if action == "ListRules" {
 					expectParams(t, action, p, map[string]string{"ListenerIds.1": "lsn-test", "Direction": "Request"})
-					writeJSON(t, w, nlbReply{"Rules": albTestRules(tc.ruleGroup)})
+					rules := albTestRules(tc.ruleGroup)
+					rules[0]["Priority"] = 4
+					rules = append(rules, nlbReply{
+						"ListenerId": "lsn-test", "Priority": 1, "RuleId": "foreign", "RuleStatus": aliyunAvailable,
+						"RuleConditions": []nlbReply{{"Type": "Path", "PathConfig": nlbReply{"Values": []string{"/foreign"}}}},
+					})
+					writeJSON(t, w, nlbReply{"Rules": rules})
 					return
 				}
 				wrote = action
@@ -562,17 +585,73 @@ func TestALBRouteSwitch(t *testing.T) {
 	}
 }
 
-// TestALBRejectsForeignRoute checks that a rule owned by another Listener is left untouched.
+// TestALBRuleOrder checks the order of rule writes across pending readbacks.
+func TestALBRuleOrder(t *testing.T) {
+	rules := albTestRules("sgp-old")
+	deleting := albTestRules("sgp-old")
+	deleting[1]["RuleStatus"] = aliyunDeleting
+	replacement := func(status string) nlbReply {
+		return nlbReply{
+			"Priority": 2, "RuleId": "replacement", "RuleStatus": status, "Tags": albTestTags("owner"),
+			"RuleActions":    []nlbReply{albTestForward("sgp-new")},
+			"RuleConditions": []nlbReply{{"Type": "Path", "PathConfig": nlbReply{"Values": []string{"/replacement"}}}},
+		}
+	}
+	steps := []nlbStep{
+		{action: "ListRules", reply: nlbReply{"Rules": rules}},
+		{action: "DeleteRule", params: map[string]string{"RuleId": "rule-7"}, reply: nlbReply{}},
+		{action: "ListRules", reply: nlbReply{"Rules": deleting}},
+		{action: "ListRules", reply: nlbReply{"Rules": rules[:1]}},
+		{action: "CreateRule", params: map[string]string{
+			"Priority": "2", "RuleConditions.1.PathConfig.Values.1": "/replacement",
+		}, reply: nlbReply{}},
+		{action: "ListRules", reply: nlbReply{"Rules": []nlbReply{rules[0], replacement("Provisioning")}}},
+		{action: "ListRules", reply: nlbReply{"Rules": []nlbReply{rules[0], replacement(aliyunAvailable)}}},
+		{action: "UpdateRulesAttribute", params: map[string]string{
+			"Rules.1.RuleId": "sibling", "Rules.1.Priority": "8",
+		}, reply: nlbReply{}},
+	}
+	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		require.NotEmpty(t, steps, p.Get("Action"))
+		step := steps[0]
+		steps = steps[1:]
+		require.Equal(t, step.action, p.Get("Action"))
+		expectParams(t, step.action, p, step.params)
+		writeJSON(t, w, step.reply)
+	})
+	want := []albRouteWant{
+		{Key: albRouteKey{Path: "/sibling"}, Priority: 8},
+		{Key: albRouteKey{Path: "/replacement"}, Group: 1, Priority: 2},
+	}
+	for range 5 {
+		err := lb.syncALBRules(sdkTestRegion, "test", "lsn-test", "owner", want, []string{"sgp-sibling", "sgp-new"})
+		assertALBPending(t, err)
+	}
+	require.Empty(t, steps)
+}
+
+// TestALBRejectsForeignRoute checks for conflicts before any rule writes.
 func TestALBRejectsForeignRoute(t *testing.T) {
 	rules := albTestRules("sgp-old")
-	rules[2]["Tags"] = albTestTags("other")
-	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "ListRules", parseRequest(t, r).Get("Action"))
-		writeJSON(t, w, nlbReply{"Rules": rules})
-	})
-	want := []albRouteWant{{Key: albRouteKey{Host: "web.example.invalid", Path: "/games"}}}
-	err := lb.syncALBRules(sdkTestRegion, "test", "lsn-test", "owner", want, []string{"sgp-new"})
-	require.ErrorContains(t, err, "an unmanaged ALB rule already uses")
+	rules[1]["Tags"] = albTestTags("other")
+	for _, tc := range []struct {
+		name string
+		want albRouteWant
+		err  string
+	}{
+		{"same route", albRouteWant{Key: albRouteKey{Host: "web.example.invalid", Path: "/games"}}, "an unmanaged ALB rule already uses"},
+		{"same priority", albRouteWant{Key: albRouteKey{Path: "/new"}, Priority: 7}, "rule rule-7 occupies priority 7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, "ListRules", parseRequest(t, r).Get("Action"))
+				writeJSON(t, w, nlbReply{"Rules": rules})
+			})
+			err := lb.syncALBRules(sdkTestRegion, "test", "lsn-test", "owner", []albRouteWant{tc.want}, []string{"sgp-new"})
+			require.ErrorContains(t, err, tc.err)
+		})
+	}
 }
 
 func assertALBRuleWrite(t *testing.T, action string, p url.Values) {
@@ -603,26 +682,38 @@ func assertALBRuleWrite(t *testing.T, action string, p url.Values) {
 }
 
 func albTestRules(group string) []nlbReply {
-	rules := []nlbReply{{"ListenerId": "lsn-test", "Priority": 4, "RuleId": "sibling", "RuleStatus": aliyunAvailable,
+	rules := []nlbReply{{"ListenerId": "lsn-test", "Priority": 1, "RuleId": "sibling", "RuleStatus": aliyunAvailable, "Tags": albTestTags("owner"),
 		"RuleActions":    []nlbReply{albTestForward("sgp-sibling")},
 		"RuleConditions": []nlbReply{{"Type": "Path", "PathConfig": nlbReply{"Values": []string{"/sibling"}}}},
-		"Tags":           albTestTags("owner"),
-	}, {
-		"ListenerId": "lsn-test", "Priority": 1, "RuleId": "foreign", "RuleStatus": aliyunAvailable,
-		"RuleConditions": []nlbReply{{"Type": "Path", "PathConfig": nlbReply{"Values": []string{"/foreign"}}}},
 	}}
 	if group == "" {
 		return rules
 	}
 	return append(rules, nlbReply{
-		"ListenerId": "lsn-test", "Priority": 7, "RuleId": "rule-7", "RuleStatus": aliyunAvailable,
+		"ListenerId": "lsn-test", "Priority": 7, "RuleId": "rule-7", "RuleStatus": aliyunAvailable, "Tags": albTestTags("owner"),
 		"RuleActions": []nlbReply{albTestForward(group)},
-		"Tags":        albTestTags("owner"),
 		"RuleConditions": []nlbReply{
 			{"Type": "Host", "HostConfig": nlbReply{"Values": []string{"web.example.invalid"}}},
 			{"Type": "Path", "PathConfig": nlbReply{"Values": []string{"/games"}}},
 		},
 	})
+}
+
+// TestALBFindSharedPort covers the two listener identities allowed on one ALB port.
+func TestALBFindSharedPort(t *testing.T) {
+	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		expectParams(t, "list shared port", parseRequest(t, r), map[string]string{"Action": "ListListeners"})
+		writeJSON(t, w, nlbReply{"Listeners": []nlbReply{
+			{"ListenerId": "lsn-https", "ListenerPort": 443, "ListenerProtocol": "HTTPS", "Tags": albTestTags("https-owner")},
+			{"ListenerId": "lsn-quic", "ListenerPort": 443, "ListenerProtocol": "QUIC", "Tags": albTestTags("quic-owner")},
+		}})
+	})
+	l := testBaseListener("alb-test", "QUIC", 443)
+	cur, err := lb.findALBListener(sdkTestRegion, l, "quic-owner")
+	require.NoError(t, err)
+	require.Equal(t, "lsn-quic", dara.StringValue(cur.ListenerId))
+	_, err = lb.findALBListener(sdkTestRegion, l, "other-owner")
+	require.ErrorContains(t, err, "occupied")
 }
 
 // TestALBGroupRequiredConfig verifies the two explicit disabled settings required by CreateServerGroup.
@@ -643,7 +734,7 @@ func TestALBGroupRequiredConfig(t *testing.T) {
 			t.Errorf("unexpected action %q", action)
 		}
 	})
-	assertALBPending(t, lb.createALBGroup(sdkTestRegion, "alb-test", "owner", "test", "bcs-test", constant.ProtocolHTTP))
+	assertALBPending(t, lb.createALBGroup(sdkTestRegion, "alb-test", "owner", "test", "bcs-test", albGroupWant{Protocol: constant.ProtocolHTTP}))
 }
 
 // TestALBMemberWeightReadback checks that a local member is added, updated, and then left unchanged.
@@ -788,7 +879,7 @@ func TestALBRulePriorityConflict(t *testing.T) {
 		w.WriteHeader(http.StatusBadRequest)
 		writeJSON(t, w, nlbReply{"Code": "Conflict.Priority"})
 	})
-	err := lb.createALBRule(sdkTestRegion, "test", "lsn-test", "owner", "sgp-test", albRouteKey{Path: "/test"}, 1)
+	err := lb.createALBRule(sdkTestRegion, "owner", "lsn-test", "owner", "sgp-test", albRouteKey{Path: "/test"}, 1)
 	assertALBPending(t, err)
 }
 
@@ -882,12 +973,77 @@ func TestALBMemberVPC(t *testing.T) {
 	}
 }
 
+// TestALBVPCCache keeps successful CIDR reads under the correct regional VPC key.
+func TestALBVPCCache(t *testing.T) {
+	var calls int
+	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		p := parseRequest(t, r)
+		expectParams(t, "vpc network", p, map[string]string{"Action": "DescribeVpcs", "VpcId": "vpc-example"})
+		writeJSON(t, w, nlbReply{"Vpcs": nlbReply{"Vpc": []nlbReply{{"CidrBlock": "192.0.2.0/24"}}}})
+	})
+	for _, region := range []string{"cn-hangzhou", "cn-hangzhou", "cn-beijing"} {
+		cidrs, err := lb.albVPCCIDRs(region, "vpc-example")
+		require.NoError(t, err)
+		require.Equal(t, []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, cidrs)
+	}
+	require.Equal(t, 2, calls)
+}
+
+// TestALBVPCClientReuse checks whether CIDR misses reuse SDK clients by region and identity.
+func TestALBVPCClientReuse(t *testing.T) {
+	first := func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, nlbReply{"Vpcs": nlbReply{"Vpc": []nlbReply{{"CidrBlock": "192.0.2.0/24"}}}})
+	}
+	second := func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(t, w, nlbReply{"Vpcs": nlbReply{"Vpc": []nlbReply{{"CidrBlock": "198.51.100.0/24"}}}})
+	}
+	lb := newAliyunTestClient(t, first)
+	_, err := lb.albVPCCIDRs(sdkTestRegion, "vpc-first")
+	require.NoError(t, err)
+	lb.albVPCCIDRCache.Flush()
+	// A newly built SDK client will pick up the replacement transport.
+	lb.testHTTPClient = localHTTPClient{handler: http.HandlerFunc(second)}
+	other := newAliyunTestClient(t, second)
+	other.accessKeyID = "other-test-id"
+	for _, tc := range []struct {
+		name, region, vpc, want string
+		client                  *aliyun
+	}{
+		{"cleared CIDR", sdkTestRegion, "vpc-first", "192.0.2.0/24", lb},
+		{"different VPC", sdkTestRegion, "vpc-second", "192.0.2.0/24", lb},
+		{"different region", "cn-beijing", "vpc-first", "198.51.100.0/24", lb},
+		{"different identity", sdkTestRegion, "vpc-first", "198.51.100.0/24", other},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cidrs, err := tc.client.albVPCCIDRs(tc.region, tc.vpc)
+			require.NoError(t, err)
+			require.Equal(t, []netip.Prefix{netip.MustParsePrefix(tc.want)}, cidrs)
+		})
+	}
+}
+
+// TestALBRemoteRanges validates the supported remote ranges after checking the local VPC.
+func TestALBRemoteRanges(t *testing.T) {
+	local := []netip.Prefix{netip.MustParsePrefix("2001:db8::/32")}
+	for _, ip := range []string{"10.1.2.3", "100.64.2.3", "172.16.2.3", "192.168.2.3"} {
+		flags, err := albRemoteFlags([]networkextensionv1.ListenerBackend{{IP: ip, Port: 80}}, local)
+		require.NoError(t, err)
+		require.True(t, flags[memberKey{ip, 80}])
+	}
+	_, err := albRemoteFlags([]networkextensionv1.ListenerBackend{{IP: "192.0.2.10", Port: 80}}, local)
+	require.ErrorContains(t, err, "supported remote IP ranges")
+	flags, err := albRemoteFlags([]networkextensionv1.ListenerBackend{{IP: "2001:db8::1", Port: 80}}, local)
+	require.NoError(t, err)
+	require.False(t, flags[memberKey{"2001:db8::1", 80}])
+}
+
 func testALBMemberVPC(t *testing.T, vpcCode string) {
 	t.Helper()
 	wanted := []albGroupWant{{Protocol: constant.ProtocolHTTP, Backends: []networkextensionv1.ListenerBackend{
 		{IP: "192.0.2.10", Port: 8080, Weight: 10},
 		{IP: "198.51.100.10", Port: 8080, Weight: 10},
-		{IP: "203.0.113.10", Port: 8080, Weight: 10},
+		{IP: "100.64.0.10", Port: 8080, Weight: 10},
 	}}}
 	groups := []*albGroup{{ServerGroupName: dara.String(serverGroupName("owner", "", constant.ProtocolHTTP)),
 		ServerGroupStatus: dara.String(aliyunAvailable), ServerGroupId: dara.String("sgp-test"), VpcId: dara.String("vpc-target")}}
@@ -914,7 +1070,7 @@ func testALBMemberVPC(t *testing.T, vpcCode string) {
 			for i, backend := range wanted[0].Backends {
 				key := "Servers." + strconv.Itoa(i+1) + "."
 				expectParams(t, action, p, map[string]string{key + "ServerIp": backend.IP,
-					key + "RemoteIpEnabled": strconv.FormatBool(backend.IP == "203.0.113.10")})
+					key + "RemoteIpEnabled": strconv.FormatBool(backend.IP == "100.64.0.10")})
 			}
 			writeJSON(t, w, nlbReply{})
 		default:
@@ -940,7 +1096,7 @@ func testALBMemberVPC(t *testing.T, vpcCode string) {
 
 // TestALBRemoteMemberReadback verifies change, failure and eventual state for the same IP and port.
 func TestALBRemoteMemberReadback(t *testing.T) {
-	const ip = "203.0.113.10"
+	const ip = "100.64.0.10"
 	var state, write string
 	lb := albRemoteChangeClient(t, &state, &write, ip)
 	for _, tc := range []struct{ state, action, code string }{
@@ -1002,31 +1158,724 @@ func albRemoteChangeClient(t *testing.T, state, write *string, ip string) *aliyu
 	})
 }
 
-// TestALBListenerDeleterLookup ensures an alb- target uses ALB during stale cache recheck.
-func TestALBListenerDeleterLookup(t *testing.T) {
-	const id = "alb-test"
-	var lookups, removes int
-	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-		lookups++
-		p := parseRequest(t, r)
-		expectParams(t, p.Get("Action"), p, map[string]string{"Action": "GetLoadBalancerAttribute", "LoadBalancerId": id})
-		if p.Has("RegionId") {
-			t.Error("ALB read used the NLB request's RegionId parameter")
-		}
-		w.WriteHeader(http.StatusNotFound)
-		writeJSON(t, w, nlbReply{"Code": albLBNotFound})
-	})
-	cache := gocache.New(gocache.NoExpiration, 0)
-	key := cloud.LBCacheKey(constant.CloudAliyun, lb, "default", sdkTestRegion, id)
-	cache.SetDefault(key, &cloud.LoadBalanceObject{LbID: id, Region: sdkTestRegion})
-	err := ListenerDeleter(lb, cache, nil)("default", sdkTestRegion, id, func() error {
-		removes++
-		if removes == 1 {
-			return errors.New("readback failed")
-		}
-		return nil
-	})
-	if _, hit := cache.Get(key); err != nil || lookups != 1 || removes != 2 || hit {
-		t.Fatalf("recheck err=%v lookups=%d removes=%d cached=%t", err, lookups, removes, hit)
+// TestALBMutualTLSReadback covers create, update, rotation, and inactive retained CA bindings.
+func TestALBMutualTLSReadback(t *testing.T) {
+	for _, tc := range []struct {
+		name, action, fromServer, fromCA, server, ca string
+		fromEnabled, http2                           bool
+	}{
+		{name: "create mutual", action: nlbActionCreateListener, server: "server-1", ca: "ca-1"},
+		{name: "enable mutual", action: nlbActionUpdateListener, fromServer: "server-1", server: "server-1", ca: "ca-1"},
+		{name: "rotate pair", action: nlbActionUpdateListener, fromServer: "server-1", fromCA: "ca-1", fromEnabled: true,
+			server: "server-2", ca: "ca-2"},
+		{name: "stable pair", fromServer: "server-2", fromCA: "ca-2", fromEnabled: true, server: "server-2", ca: "ca-2"},
+		{name: "disable mutual", action: nlbActionUpdateListener, fromServer: "server-2", fromCA: "ca-2", fromEnabled: true, server: "server-2"},
+		{name: "stable disabled", fromServer: "server-2", fromCA: "ca-2", server: "server-2"},
+		{name: "enable HTTP2 for RPC", action: nlbActionUpdateListener, fromServer: "server-2", server: "server-2", http2: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := testBaseListener("alb-test", constant.ProtocolHTTPS, 443)
+			want := albEnsureWant{Protocol: constant.ProtocolHTTPS, CertID: tc.server, CAID: tc.ca, HTTP2: tc.http2}
+			actual := nlbReply{"Certificates": []nlbReply{{"CertificateId": tc.fromServer}}, "CaEnabled": tc.fromEnabled}
+			if tc.fromCA != "" {
+				actual["CaCertificates"] = []nlbReply{{"CertificateId": tc.fromCA}}
+			}
+			lb := albTLSReadbackClient(t, tc.action, want, actual)
+			var current *albListener
+			if tc.fromServer != "" {
+				current = &albListener{ListenerId: dara.String("lsn-test"), ListenerStatus: dara.String(aliyunRunning),
+					ListenerProtocol: dara.String("HTTPS")}
+			}
+			id, err := lb.ensureALBListener(sdkTestRegion, l, want, current, "sg-default")
+			if tc.action == "" {
+				require.NoError(t, err)
+				require.Equal(t, "lsn-test", id)
+			} else {
+				assertALBPending(t, err)
+			}
+		})
 	}
+}
+
+func albTLSReadbackClient(t *testing.T, write string, want albEnsureWant, actual nlbReply) *aliyun {
+	t.Helper()
+	var writes []string
+	t.Cleanup(func() { require.Equal(t, write, strings.Join(writes, ",")) })
+	return newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		switch action := p.Get("Action"); action {
+		case "GetListenerAttribute":
+			writeJSON(t, w, actual)
+		case "ListListenerCertificates":
+			writeJSON(t, w, nlbReply{})
+		case nlbActionCreateListener, nlbActionUpdateListener:
+			writes = append(writes, action)
+			assertALBTLSWrite(t, action, p, want, actual)
+			writeJSON(t, w, nlbReply{"ListenerId": "lsn-test"})
+		default:
+			t.Fatalf("unexpected TLS action %s", action)
+		}
+	})
+}
+
+func assertALBTLSWrite(t *testing.T, action string, p url.Values, want albEnsureWant, actual nlbReply) {
+	t.Helper()
+	if action == nlbActionCreateListener || actual["Certificates"].([]nlbReply)[0]["CertificateId"] != want.CertID {
+		expectParams(t, action, p, map[string]string{"Certificates.1.CertificateId": want.CertID})
+	} else {
+		rejectParams(t, action, p, "Certificates.")
+	}
+	if want.CAID != "" {
+		expectParams(t, action, p, map[string]string{"CaCertificates.1.CertificateId": want.CAID, "CaEnabled": "true"})
+	} else if actual["CaEnabled"] == true {
+		expectParams(t, action, p, map[string]string{"CaEnabled": "false"})
+		rejectParams(t, action, p, "CaCertificates.")
+	}
+	if want.HTTP2 {
+		expectParams(t, action, p, map[string]string{"Http2Enabled": "true"})
+	}
+}
+
+// TestALBSNIConsistentBindings checks both the attachment and cleanup batches with paged certificate readback.
+func TestALBSNIConsistentBindings(t *testing.T) {
+	tests := []struct {
+		name, action, first, second, expected string
+		current, desired                      int
+	}{
+		{"stable shared", "", "default-id", "default-id", "", 1, 1},
+		{"associate first batch", "AssociateAdditionalCertificatesWithListener", "default-id", "default-id", "cert-00", 0, 23},
+		{"associate remaining page", "AssociateAdditionalCertificatesWithListener", "default-id", "default-id", "cert-21", 21, 23},
+		{"remove stale while keeping shared", "DissociateAdditionalCertificatesFromListener", "default-id", "default-id", "cert-01", 3, 1},
+		{"restore single", "DissociateAdditionalCertificatesFromListener", "default-id", "default-id", "cert-00", 23, 0},
+		{"promote existing additional", "DissociateAdditionalCertificatesFromListener", "default-id", "cert-00", "cert-00", 1, 0},
+		{"rotate default", "UpdateListenerAttribute", "default-id", "server-new", "server-new", 1, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			want := albEnsureWant{Protocol: "HTTPS", CertID: tc.second}
+			for n := range tc.desired {
+				want.AdditionalCerts = append(want.AdditionalCerts, fmt.Sprintf("cert-%02d", n))
+			}
+			client := albSNITestClient(t, tc.first, tc.current, tc.action, tc.expected)
+			id, err := client.syncALBListenerTLS(sdkTestRegion, "test", "lsn-test", want)
+			if tc.action == "" {
+				require.NoError(t, err)
+				require.Equal(t, "lsn-test", id)
+			} else {
+				assertALBPending(t, err)
+			}
+		})
+	}
+}
+
+func albSNITestClient(t *testing.T, defaultID string, count int, write, first string) *aliyun {
+	t.Helper()
+	var pages int
+	var writes []string
+	t.Cleanup(func() { require.Equal(t, write, strings.Join(writes, ",")); require.Equal(t, 2, pages) })
+	return newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		switch action := p.Get("Action"); action {
+		case "GetListenerAttribute":
+			writeJSON(t, w, nlbReply{"Certificates": []nlbReply{{"CertificateId": defaultID}}})
+		case "ListListenerCertificates":
+			pages++
+			expectParams(t, action, p, map[string]string{"ListenerId": "lsn-test", "CertificateType": "Server"})
+			writeJSON(t, w, albSNITestPage(defaultID, count, p.Get("NextToken") != ""))
+		case write:
+			writes = append(writes, action)
+			expectParams(t, action, p, map[string]string{"Certificates.1.CertificateId": first})
+			require.NotEmpty(t, p.Get("ClientToken"))
+			rejectParams(t, action, p, "Certificates.21.")
+			if count == 23 && action == "DissociateAdditionalCertificatesFromListener" {
+				expectParams(t, action, p, map[string]string{"Certificates.20.CertificateId": "cert-19"})
+			}
+			if count == 0 {
+				expectParams(t, action, p, map[string]string{"Certificates.15.CertificateId": "cert-14"})
+				rejectParams(t, action, p, "Certificates.16.")
+			}
+			writeJSON(t, w, nlbReply{})
+		default:
+			t.Fatalf("unexpected certificate action %s", action)
+		}
+	})
+}
+
+func albSNITestPage(defaultID string, count int, next bool) nlbReply {
+	if !next {
+		return nlbReply{"NextToken": "page-2", "Certificates": []nlbReply{{"CertificateId": defaultID, "IsDefault": true}}}
+	}
+	certs := make([]nlbReply, count)
+	for n := range count {
+		certs[n] = nlbReply{"CertificateId": fmt.Sprintf("cert-%02d", n), "Status": "Associated"}
+	}
+	return nlbReply{"Certificates": certs}
+}
+
+// TestALBSNIKeepsDefault verifies that a lower-sorting SNI certificate remains an additional binding.
+func TestALBSNIKeepsDefault(t *testing.T) {
+	const attach = "AssociateAdditionalCertificatesWithListener"
+	const detach = "DissociateAdditionalCertificatesFromListener"
+	server := nlbReply{"CertificateId": "z", "IsDefault": true}
+	additional := nlbReply{"CertificateId": "a", "Status": "Associated"}
+	var bindings []nlbReply
+	var writes []string
+	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		switch action := p.Get("Action"); action {
+		case "GetListenerAttribute":
+			writeJSON(t, w, nlbReply{"Certificates": []nlbReply{server}})
+		case "ListListenerCertificates":
+			writeJSON(t, w, nlbReply{"Certificates": bindings})
+		default:
+			writes = append(writes, action)
+			expectParams(t, action, p, map[string]string{"Certificates.1.CertificateId": "a"})
+			rejectParams(t, action, p, "Certificates.2.")
+			writeJSON(t, w, nlbReply{})
+		}
+	})
+	expanded := albEnsureWant{Protocol: constant.ProtocolHTTPS, CertID: "a", AdditionalCerts: []string{"z"}}
+	single := albEnsureWant{Protocol: constant.ProtocolHTTPS, CertID: "z"}
+	for _, step := range []struct {
+		want     albEnsureWant
+		bindings []nlbReply
+		action   string
+	}{
+		{expanded, []nlbReply{server}, attach},
+		{expanded, []nlbReply{server, additional}, ""},
+		{single, []nlbReply{server, additional}, detach},
+		{single, []nlbReply{server}, ""},
+	} {
+		bindings, writes = step.bindings, nil
+		id, err := lb.syncALBListenerTLS(sdkTestRegion, "test", "lsn-test", step.want)
+		require.Equal(t, []string{"z"}, expanded.AdditionalCerts)
+		if step.action == "" {
+			require.Empty(t, writes)
+			require.NoError(t, err)
+			require.Equal(t, "lsn-test", id)
+		} else {
+			require.Equal(t, []string{step.action}, writes)
+			assertALBPending(t, err)
+		}
+	}
+}
+
+// TestALBSNIRotationReadback keeps the old binding until the replacement is associated.
+func TestALBSNIRotationReadback(t *testing.T) {
+	old := nlbReply{"CertificateId": "old", "Status": "Associated"}
+	next := nlbReply{"CertificateId": "new", "Status": "Associated"}
+	pending := nlbReply{"CertificateId": "new", "Status": "Associating"}
+	readbacks := [][]nlbReply{{old}, {old, pending}, {old, next}, {next}}
+	var reads int
+	var writes []string
+	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		switch action := p.Get("Action"); action {
+		case "GetListenerAttribute":
+			writeJSON(t, w, nlbReply{"Certificates": []nlbReply{{"CertificateId": "default"}}})
+		case "ListListenerCertificates":
+			writeJSON(t, w, nlbReply{"Certificates": readbacks[reads]})
+			reads++
+		case "AssociateAdditionalCertificatesWithListener":
+			require.Equal(t, 1, reads)
+			require.Equal(t, "new", p.Get("Certificates.1.CertificateId"))
+			writes = append(writes, "new")
+			writeJSON(t, w, nlbReply{})
+		case "DissociateAdditionalCertificatesFromListener":
+			require.Equal(t, 3, reads)
+			require.Equal(t, "old", p.Get("Certificates.1.CertificateId"))
+			writes = append(writes, "old")
+			writeJSON(t, w, nlbReply{})
+		default:
+			t.Fatalf("unexpected certificate action %s", action)
+		}
+	})
+	want := albEnsureWant{Protocol: "HTTPS", CertID: "default", AdditionalCerts: []string{"new"}}
+	for range 3 {
+		_, err := lb.syncALBListenerTLS(sdkTestRegion, "test", "lsn-test", want)
+		assertALBPending(t, err)
+	}
+	id, err := lb.syncALBListenerTLS(sdkTestRegion, "test", "lsn-test", want)
+	require.NoError(t, err)
+	require.Equal(t, "lsn-test", id)
+	require.Equal(t, []string{"new", "old"}, writes)
+}
+
+// TestALBQUICDefaultForward verifies that standalone QUIC sends a single certificate and an HTTP group action.
+func TestALBQUICDefaultForward(t *testing.T) {
+	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		expectParams(t, "create QUIC", p, map[string]string{
+			"Action": "CreateListener", "ListenerProtocol": "QUIC", "Certificates.1.CertificateId": "server-id",
+			"DefaultActions.1.ForwardGroupConfig.ServerGroupTuples.1.ServerGroupId": "sg-http",
+		})
+		rejectParams(t, "create QUIC", p, "CaEnabled", "CaCertificates.", "Http2Enabled", "QuicConfig.")
+		writeJSON(t, w, nlbReply{"ListenerId": "lsn-quic"})
+	})
+	l := testBaseListener("alb-test", "QUIC", 443)
+	l.Spec.Certificate = &networkextensionv1.IngressListenerCertificate{Mode: certSingle, CertID: "server-id"}
+	want := normalizeALBEnsure(l)
+	require.Equal(t, constant.ProtocolHTTP, want.Groups[0].Protocol)
+	assertALBPending(t, lb.createALBListener(sdkTestRegion, l, want, "sg-http"))
+}
+
+// TestALBPriorityMoves checks direct updates, an explicit swap, and no-op readback.
+func TestALBPriorityMoves(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		a, b         int32
+		wantA, wantB int32
+		updates      map[string]string
+	}{
+		{"empty slot", 7, 8, 9, 0, map[string]string{"Rules.1.RuleId": "rule-7", "Rules.1.Priority": "9"}},
+		{"swap explicit priorities", 7, 8, 8, 7, map[string]string{
+			"Rules.1.RuleId": "rule-7", "Rules.1.Priority": "8",
+			"Rules.2.RuleId": "sibling", "Rules.2.Priority": "7",
+		}},
+		{"existing explicit remains", 8, 7, 8, 7, nil},
+		{"displace automatic only on conflict", 7, 8, 8, 0, map[string]string{
+			"Rules.1.RuleId": "rule-7", "Rules.1.Priority": "8",
+			"Rules.2.RuleId": "sibling", "Rules.2.Priority": "1",
+		}},
+		{"existing auto remains", 7, 8, 0, 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := albTestRules("sgp-new")
+			rules[0]["Priority"], rules[1]["Priority"] = tc.b, tc.a
+			writes := 0
+			lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				p := parseRequest(t, r)
+				switch action := p.Get("Action"); action {
+				case "ListRules":
+					writeJSON(t, w, nlbReply{"Rules": rules})
+				case "UpdateRulesAttribute":
+					writes++
+					expectParams(t, action, p, tc.updates)
+					rejectParams(t, action, p, "Rules.1.RuleConditions.", "Rules.1.RuleActions.", "Rules.3.")
+					writeJSON(t, w, nlbReply{})
+				default:
+					t.Fatalf("unexpected priority action %s", action)
+				}
+			})
+			want := []albRouteWant{
+				{Key: albRouteKey{Host: "web.example.invalid", Path: "/games"}, Group: 0, Priority: tc.wantA},
+				{Key: albRouteKey{Path: "/sibling"}, Group: 1, Priority: tc.wantB},
+			}
+			err := lb.syncALBRules(sdkTestRegion, "test", "lsn-test", "owner", want, []string{"sgp-new", "sgp-sibling"})
+			if tc.updates == nil {
+				require.NoError(t, err)
+				require.Zero(t, writes)
+				return
+			}
+			assertALBPending(t, err)
+			require.Equal(t, 1, writes)
+		})
+	}
+}
+
+// TestALBPriorityGuards checks reservations and a full listener.
+func TestALBPriorityGuards(t *testing.T) {
+	used := make(map[int32]*albRule, albMaxRulePriority)
+	for i := int32(1); i <= albMaxRulePriority; i++ {
+		used[i] = &albRule{}
+	}
+	occupant := used[1]
+	occupant.Priority = dara.Int32(1)
+	occupant.RuleStatus = dara.String(aliyunAvailable)
+	a := &aliyun{}
+	key := albRouteKey{Path: "/sibling"}
+	require.ErrorContains(t, a.syncALBPriorities(sdkTestRegion, "test", "lsn-test", []albRouteWant{{Key: key}},
+		map[albRouteKey]*albRule{key: occupant}, used, map[int32]bool{1: true}), "no spare")
+	delete(used, 2)
+	delete(used, 3)
+	require.Equal(t, int32(3), albFreePriority(used, map[int32]bool{2: true}))
+}
+
+// TestALBRuleOwnership checks ownership by Listener UID.
+func TestALBRuleOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		tag   string
+		owned bool
+	}{
+		{"other", false},
+		{"owner", true},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			var rule albRule
+			require.NoError(t, dara.Convert(nlbReply{"Tags": albTestTags(tc.tag)}, &rule))
+			require.Equal(t, tc.owned, ownedALBRule(&rule, "owner"))
+		})
+	}
+}
+
+// TestALBUpstreamSDKValues checks protocol-specific create requests and noncolliding group identities.
+func TestALBUpstreamSDKValues(t *testing.T) {
+	for _, protocol := range []string{"HTTP", "HTTPS", "gRPC"} {
+		t.Run(protocol, func(t *testing.T) {
+			uid, scope := "owner", "route|app.example.invalid|/app"
+			name := serverGroupName(uid, scope, protocol)
+			lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				p := parseRequest(t, r)
+				switch action := p.Get("Action"); action {
+				case "GetLoadBalancerAttribute":
+					writeJSON(t, w, nlbReply{"LoadBalancerId": "alb-test", "VpcId": "vpc", "LoadBalancerName": "alias", "AddressType": "Intranet"})
+				case "CreateServerGroup":
+					expectParams(t, action, p, map[string]string{
+						"ServerGroupName": name, "Protocol": protocol, "HealthCheckConfig.HealthCheckEnabled": "false",
+					})
+					writeJSON(t, w, nlbReply{"ServerGroupId": "sgp-next"})
+				default:
+					t.Fatalf("unexpected action %s", action)
+				}
+			})
+			assertALBPending(t, lb.createALBGroup(sdkTestRegion, "alb-test", uid, "test", name, albGroupWant{Protocol: protocol}))
+			require.NotEqual(t, serverGroupName(uid, scope, "UDP"), name)
+		})
+	}
+}
+
+// TestALBGroupAttributeWrite covers one HTTP group changing probe, cookie persistence, and keepalive.
+func TestALBGroupAttributeWrite(t *testing.T) {
+	h := &networkextensionv1.ListenerHealthCheck{Enabled: true, Timeout: 5, IntervalTime: 7,
+		HealthNum: 3, UnHealthNum: 4, HealthCheckPort: 8081, HTTPCheckPath: "/health", HTTPCheckMethod: "GET", HTTPCode: 6}
+	attr := &networkextensionv1.IngressListenerAttribute{
+		BackendInsecure: true, LbPolicy: "IP_HASH", SessionTime: 60, KeepAliveEnable: 1, HealthCheck: h,
+	}
+	rule := networkextensionv1.ListenerRule{ListenerAttribute: attr,
+		TargetGroup: &networkextensionv1.ListenerTargetGroup{TargetGroupProtocol: "HTTP"}}
+	want := normalizeALBGroup(rule, albRouteKey{Path: "/"})
+	found := &albGroup{ServerGroupId: dara.String("sgp-test"), Scheduler: dara.String("Wrr"),
+		UpstreamKeepaliveEnabled: dara.Bool(false)}
+	var writes int
+	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		writes++
+		expectALBGroupWrite(t, p, writes == 1)
+		writeJSON(t, w, nlbReply{})
+	})
+	assertALBPending(t, lb.syncALBGroupAttr(sdkTestRegion, "test", want, found))
+	found.Scheduler, found.UpstreamKeepaliveEnabled = dara.String("Sch"), dara.Bool(true)
+	found.HealthCheckConfig = albTestProbeReadback(want.Health)
+	found.StickySessionConfig = &albsdk.ListServerGroupsResponseBodyServerGroupsStickySessionConfig{
+		StickySessionEnabled: dara.Bool(true), StickySessionType: dara.String("Insert"), CookieTimeout: dara.Int32(60),
+	}
+	require.NoError(t, lb.syncALBGroupAttr(sdkTestRegion, "test", want, found))
+
+	attr.SessionTime, attr.KeepAliveEnable, h.Enabled = 0, 0, false
+	want = normalizeALBGroup(rule, albRouteKey{Path: "/"})
+	assertALBPending(t, lb.syncALBGroupAttr(sdkTestRegion, "test", want, found))
+	found.UpstreamKeepaliveEnabled = dara.Bool(false)
+	found.HealthCheckConfig.HealthCheckEnabled = dara.Bool(false)
+	found.StickySessionConfig.StickySessionEnabled = dara.Bool(false)
+	require.NoError(t, lb.syncALBGroupAttr(sdkTestRegion, "test", want, found))
+	require.Equal(t, 2, writes)
+}
+
+// TestALBProbeRestoreDefaults covers removing the probe, then enabling it with omitted settings.
+func TestALBProbeRestoreDefaults(t *testing.T) {
+	group := &albGroup{ServerGroupId: dara.String("sgp-test"), Scheduler: dara.String("Wrr"),
+		HealthCheckConfig: albTestProbeReadback(&probeConfig{Enabled: true, Protocol: dara.String("HTTP"),
+			Interval: dara.Int32(5), Timeout: dara.Int32(3), Healthy: dara.Int32(2), Unhealthy: dara.Int32(2),
+			Port: dara.Int32(8080), HTTPPath: dara.String("/custom-health"), HTTPMethod: dara.String("HEAD"),
+			HTTPCodes: []*string{dara.String("http_2xx")}}),
+	}
+	var writes []url.Values
+	lb := newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writes = append(writes, parseRequest(t, r))
+		writeJSON(t, w, nlbReply{})
+	})
+	rule := networkextensionv1.ListenerRule{TargetGroup: &networkextensionv1.ListenerTargetGroup{TargetGroupProtocol: "gRPC"}}
+	key := albRouteKey{Path: "/"}
+	want := normalizeALBGroup(rule, key)
+	assertALBPending(t, lb.syncALBGroupAttr(sdkTestRegion, "test", want, group))
+	group.HealthCheckConfig.HealthCheckEnabled = dara.Bool(false)
+	require.NoError(t, lb.syncALBGroupAttr(sdkTestRegion, "test", want, group))
+	require.Len(t, writes, 1)
+	expectParams(t, "disable probe", writes[0], map[string]string{
+		"Action": "UpdateServerGroupAttribute", "HealthCheckConfig.HealthCheckEnabled": "false",
+	})
+	rejectParams(t, "disable probe", writes[0], "HealthCheckConfig.HealthCheckConnectPort", "HealthCheckConfig.HealthCheckPath",
+		"HealthCheckConfig.HealthCheckInterval", "HealthCheckConfig.HealthCheckTimeout", "HealthCheckConfig.HealthyThreshold",
+		"HealthCheckConfig.UnhealthyThreshold")
+
+	rule.ListenerAttribute = &networkextensionv1.IngressListenerAttribute{
+		HealthCheck: &networkextensionv1.ListenerHealthCheck{Enabled: true, HealthCheckProtocol: "HTTP"},
+	}
+	want = normalizeALBGroup(rule, key)
+	assertALBPending(t, lb.syncALBGroupAttr(sdkTestRegion, "test", want, group))
+	require.Len(t, writes, 2)
+	expectParams(t, "restore probe defaults", writes[1], map[string]string{
+		"Action": "UpdateServerGroupAttribute", "ServerGroupId": "sgp-test",
+		"HealthCheckConfig.HealthCheckEnabled": "true", "HealthCheckConfig.HealthCheckProtocol": "HTTP",
+		"HealthCheckConfig.HealthCheckConnectPort": "0", "HealthCheckConfig.HealthCheckInterval": "2",
+		"HealthCheckConfig.HealthCheckTimeout": "5", "HealthCheckConfig.HealthyThreshold": "3",
+		"HealthCheckConfig.UnhealthyThreshold": "3", "HealthCheckConfig.HealthCheckPath": "/",
+		"HealthCheckConfig.HealthCheckMethod": "HEAD", "HealthCheckConfig.HealthCheckCodes.1": "http_2xx",
+	})
+	group.HealthCheckConfig.HealthCheckEnabled = dara.Bool(true)
+	require.NotNil(t, albGroupAttrDiff(want, group))
+
+	group.HealthCheckConfig = albTestProbeReadback(&probeConfig{Enabled: true, Protocol: dara.String("HTTP"),
+		Interval: dara.Int32(2), Timeout: dara.Int32(5), Healthy: dara.Int32(3), Unhealthy: dara.Int32(3),
+		Port: dara.Int32(0), HTTPPath: dara.String("/"), HTTPMethod: dara.String("HEAD"),
+		HTTPCodes: []*string{dara.String("http_2xx")}})
+	require.NoError(t, lb.syncALBGroupAttr(sdkTestRegion, "test", want, group))
+	require.Len(t, writes, 2)
+}
+
+func albTestProbeReadback(p *probeConfig) *albsdk.ListServerGroupsResponseBodyServerGroupsHealthCheckConfig {
+	return &albsdk.ListServerGroupsResponseBodyServerGroupsHealthCheckConfig{
+		HealthCheckEnabled: dara.Bool(p.Enabled), HealthCheckProtocol: p.Protocol,
+		HealthCheckTimeout: p.Timeout, HealthCheckInterval: p.Interval, HealthCheckMethod: p.HTTPMethod,
+		HealthCheckPath: p.HTTPPath, HealthCheckCodes: p.HTTPCodes, HealthyThreshold: p.Healthy,
+		UnhealthyThreshold: p.Unhealthy, HealthCheckConnectPort: p.Port,
+	}
+}
+
+func expectALBGroupWrite(t *testing.T, p url.Values, enabled bool) {
+	t.Helper()
+	b := strconv.FormatBool(enabled)
+	expectParams(t, "update ALB group", p, map[string]string{
+		"Action": "UpdateServerGroupAttribute", "ServerGroupId": "sgp-test",
+		"HealthCheckConfig.HealthCheckEnabled": b, "StickySessionConfig.StickySessionEnabled": b, "UpstreamKeepaliveEnabled": b,
+	})
+	if !enabled {
+		rejectParams(t, "disable group options", p, "Scheduler", "HealthCheckConfig.HealthCheckPath", "StickySessionConfig.CookieTimeout")
+		return
+	}
+	expectParams(t, "enable group options", p, map[string]string{
+		"Scheduler": "Sch", "StickySessionConfig.StickySessionType": "Insert", "StickySessionConfig.CookieTimeout": "60",
+		"HealthCheckConfig.HealthCheckProtocol": "HTTP", "HealthCheckConfig.HealthCheckTimeout": "5",
+		"HealthCheckConfig.HealthCheckInterval": "7", "HealthCheckConfig.HealthyThreshold": "3",
+		"HealthCheckConfig.UnhealthyThreshold": "4", "HealthCheckConfig.HealthCheckConnectPort": "8081",
+		"HealthCheckConfig.HealthCheckMethod": "GET", "HealthCheckConfig.HealthCheckPath": "/health",
+		"HealthCheckConfig.HealthCheckCodes.1": "http_2xx", "HealthCheckConfig.HealthCheckCodes.2": "http_3xx",
+	})
+}
+
+// TestALBHealthRouteMetrics proves that two rule IDs using the same group keep independent health samples.
+func TestALBHealthRouteMetrics(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		t.Run(strconv.FormatBool(failed), func(t *testing.T) {
+			l := testBaseListener("alb-test", "HTTPS", 443)
+			l.Status.ListenerID = "lsn-metrics"
+			l.Labels = map[string]string{networkextensionv1.LabelKeyForLoadbalanceRegion: sdkTestRegion}
+			l.Spec.Rules = []networkextensionv1.ListenerRule{
+				{Domain: "app.example.invalid", Path: "/one"}, {Domain: "app.example.invalid", Path: "/two"},
+			}
+			scheme := runtime.NewScheme()
+			require.NoError(t, networkextensionv1.AddToScheme(scheme))
+			lb := albHealthTestClient(t, string(l.UID), failed)
+			lb.kubeClient = k8sfake.NewFakeClientWithScheme(scheme, l)
+			result, err := lb.DescribeBackendStatus(sdkTestRegion, l.Namespace, []string{"alb-test"})
+			if failed {
+				require.ErrorContains(t, err, "GetListenerHealthStatus")
+				require.Nil(t, result)
+				return
+			}
+			assertALBHealthMetrics(t, result["alb-test"], l.Namespace)
+		})
+	}
+}
+
+func assertALBHealthMetrics(t *testing.T, rows []*cloud.BackendHealthStatus, ns string) {
+	t.Helper()
+	require.Len(t, rows, 2)
+	statusByPath := make(map[string]string)
+	for _, row := range rows {
+		require.Equal(t, "app.example.invalid", row.Host)
+		require.Equal(t, 443, row.ListenerPort)
+		require.Equal(t, "lsn-metrics", row.ListenerID)
+		require.Equal(t, "HTTPS", row.Protocol)
+		require.Equal(t, "192.0.2.1", row.IP)
+		require.Equal(t, 8080, row.Port)
+		require.Equal(t, ns, row.Namespace)
+		statusByPath[row.Path] = row.Status
+	}
+	require.Equal(t, map[string]string{"/one": cloud.BackendHealthStatusUnhealthy, "/two": cloud.BackendHealthStatusHealthy}, statusByPath)
+}
+
+func albHealthTestClient(t *testing.T, uid string, failed bool) *aliyun {
+	t.Helper()
+	return newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		switch action := p.Get("Action"); action {
+		case "ListListeners":
+			writeJSON(t, w, nlbReply{"Listeners": []nlbReply{
+				{"ListenerId": "lsn-metrics", "ListenerPort": 443, "ListenerProtocol": "HTTPS", "Tags": albTestTags(uid)},
+				{"ListenerId": "lsn-other", "ListenerPort": 444, "ListenerProtocol": "HTTPS", "Tags": albTestTags("other")},
+			}})
+		case "ListRules":
+			expectParams(t, action, p, map[string]string{"ListenerIds.1": "lsn-metrics"})
+			writeJSON(t, w, nlbReply{"Rules": albMetricRules(uid)})
+		case "GetListenerHealthStatus":
+			expectParams(t, action, p, map[string]string{"IncludeRule": "true", "ListenerId": "lsn-metrics"})
+			rejectParams(t, action, p, "MaxResults")
+			if failed {
+				w.WriteHeader(http.StatusBadRequest)
+				writeJSON(t, w, nlbReply{"Code": "Error.TestHealth"})
+			} else {
+				writeJSON(t, w, albMetricPage(p.Get("NextToken")))
+			}
+		case "ListServerGroupServers":
+			expectParams(t, action, p, map[string]string{"ServerGroupId": "sgp-metrics"})
+			m := nlbReply{"ServerIp": "192.0.2.1", "Port": 8080}
+			writeJSON(t, w, nlbReply{"Servers": []nlbReply{m, m}})
+		default:
+			t.Fatalf("unexpected action %s", action)
+		}
+	})
+}
+
+func albMetricRules(uid string) []nlbReply {
+	var rules []nlbReply
+	for _, rule := range []struct{ id, path, uid string }{
+		{"one", "/one", uid}, {"two", "/two", uid}, {"other", "/two", "other"},
+	} {
+		rules = append(rules, nlbReply{"RuleId": "rule-" + rule.id, "Tags": albTestTags(rule.uid), "RuleConditions": []nlbReply{
+			{"Type": "Host", "HostConfig": nlbReply{"Values": []string{"app.example.invalid"}}},
+			{"Type": "Path", "PathConfig": nlbReply{"Values": []string{rule.path}}},
+		}})
+	}
+	return rules
+}
+
+func albMetricPage(token string) nlbReply {
+	g := nlbReply{"ServerGroupId": "sgp-metrics", "HealthCheckEnabled": "on", "ActionType": albForwardGroup}
+	if token != "" {
+		return nlbReply{"RuleHealthStatus": []nlbReply{
+			{"RuleId": "rule-two", "ServerGroupInfos": []nlbReply{g}},
+			{"RuleId": "rule-other", "ServerGroupInfos": []nlbReply{{"ServerGroupId": "other-group"}}},
+		}}
+	}
+	g["NonNormalServers"] = []nlbReply{{"ServerIp": "192.0.2.1", "Port": 8080, "Status": "Unhealthy"}}
+	return nlbReply{"NextToken": "page-two", "RuleHealthStatus": []nlbReply{
+		{"RuleId": "rule-one", "ServerGroupInfos": []nlbReply{g}},
+	}}
+}
+
+// TestALBUpstreamSwitchSequence verifies that a new protocol group is populated before redirection and that cleanup waits for readback.
+func TestALBUpstreamSwitchSequence(t *testing.T) {
+	for _, tc := range []struct{ name, from, to string }{
+		{"HTTP to HTTPS", "HTTP", "HTTPS"}, {"HTTPS back to HTTP", "HTTPS", "HTTP"},
+		{"HTTP to gRPC", "HTTP", "gRPC"}, {"gRPC back to HTTP", "gRPC", "HTTP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := testBaseListener("alb-test", "HTTPS", 443)
+			l.Spec.TargetGroup = nil
+			l.Spec.Certificate = &networkextensionv1.IngressListenerCertificate{Mode: certSingle, CertID: "server-id"}
+			l.Spec.Rules = []networkextensionv1.ListenerRule{{Path: "/app", TargetGroup: &networkextensionv1.ListenerTargetGroup{
+				TargetGroupProtocol: tc.to, Backends: []networkextensionv1.ListenerBackend{{IP: "192.0.2.10", Port: 8080, Weight: 10}},
+			}}}
+			uid := string(l.UID)
+			from, to := serverGroupName(uid, "route||/app", tc.from), serverGroupName(uid, "route||/app", tc.to)
+			for phase, action := range []string{"CreateServerGroup", "AddServersToServerGroup", "UpdateRuleAttribute", "DeleteServerGroup", ""} {
+				lb := albProtocolSwitchClient(t, l, phase, from, to, action, tc.to)
+				id, err := lb.ensureListenerTask(sdkTestRegion, l).run()
+				if action == "" {
+					require.NoError(t, err)
+					require.Equal(t, "lsn-test", id)
+				} else {
+					assertALBPending(t, err)
+				}
+			}
+		})
+	}
+}
+
+func albProtocolSwitchClient(t *testing.T, l *networkextensionv1.Listener, phase int, from, to, want, protocol string) *aliyun {
+	t.Helper()
+	var writes []string
+	t.Cleanup(func() { require.Equal(t, want, strings.Join(writes, ","), "phase %d", phase) })
+	return newAliyunTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		p := parseRequest(t, r)
+		if p.Get("Action") == want {
+			writes = append(writes, want)
+			assertALBProtocolWrite(t, p, want, to, protocol)
+			writeJSON(t, w, nlbReply{"ServerGroupId": "sgp-next"})
+			return
+		}
+		reply := albProtocolReadback(t, p, l, phase, from, to)
+		writeJSON(t, w, reply)
+	})
+}
+
+func assertALBProtocolWrite(t *testing.T, p url.Values, action, groupName, protocol string) {
+	t.Helper()
+	switch action {
+	case "CreateServerGroup":
+		expectParams(t, action, p, map[string]string{"ServerGroupName": groupName, "Protocol": protocol})
+	case "AddServersToServerGroup":
+		expectParams(t, action, p, map[string]string{"ServerGroupId": "sgp-next", "Servers.1.ServerIp": "192.0.2.10"})
+	case "UpdateRuleAttribute":
+		expectParams(t, action, p, map[string]string{
+			"RuleId": "rule-original", "RuleActions.1.ForwardGroupConfig.ServerGroupTuples.1.ServerGroupId": "sgp-next",
+		})
+		rejectParams(t, action, p, "Priority")
+	case "DeleteServerGroup":
+		expectParams(t, action, p, map[string]string{"ServerGroupId": "sgp-old"})
+	}
+}
+
+func albProtocolReadback(t *testing.T, p url.Values, l *networkextensionv1.Listener, phase int, from, to string) nlbReply {
+	t.Helper()
+	switch action := p.Get("Action"); action {
+	case "ListListeners":
+		return nlbReply{"Listeners": []nlbReply{{"ListenerId": "lsn-test", "ListenerPort": 443, "ListenerProtocol": "HTTPS",
+			"ListenerStatus": aliyunRunning, "Tags": albTestTags(string(l.UID))}}}
+	case "ListServerGroups":
+		return albSwitchGroups(string(l.UID), phase, from, to)
+	case "ListServerGroupServers":
+		return albSwitchMembers(p.Get("ServerGroupId"), phase)
+	case "GetLoadBalancerAttribute":
+		return nlbReply{"LoadBalancerId": "alb-test", "VpcId": "vpc-target", "AddressType": "Intranet"}
+	case "DescribeVpcs":
+		return nlbReply{"Vpcs": nlbReply{"Vpc": []nlbReply{{"VpcId": "vpc-target", "CidrBlock": "192.0.2.0/24"}}}}
+	case "GetListenerAttribute":
+		return nlbReply{"Http2Enabled": true, "Certificates": []nlbReply{{"CertificateId": "server-id"}}}
+	case "ListListenerCertificates":
+		return nlbReply{}
+	case "ListRules":
+		return albSwitchRules(phase, string(l.UID))
+	default:
+		t.Fatalf("unexpected phase %d action %s", phase, action)
+		return nil
+	}
+}
+
+// albSwitchGroups represents the five independent readbacks around create, membership, routing and cleanup.
+func albSwitchGroups(uid string, phase int, from, to string) nlbReply {
+	groups := []nlbReply{albSwitchGroup(uid, serverGroupName(uid, "default", "HTTP"), "sgp-default")}
+	if phase < 4 {
+		groups = append(groups, albSwitchGroup(uid, from, "sgp-old"))
+	}
+	if phase > 0 {
+		groups = append(groups, albSwitchGroup(uid, to, "sgp-next"))
+	}
+	return nlbReply{"ServerGroups": groups}
+}
+
+func albSwitchGroup(uid, name, id string) nlbReply {
+	return nlbReply{"ServerGroupId": id, "ServerGroupName": name, "VpcId": "vpc-target",
+		"ServerGroupStatus": aliyunAvailable, "Tags": albTestTags(uid)}
+}
+
+func albSwitchMembers(id string, phase int) nlbReply {
+	if id != "sgp-next" || phase < 2 {
+		return nlbReply{}
+	}
+	return nlbReply{"Servers": []nlbReply{{"ServerIp": "192.0.2.10", "Port": 8080, "Weight": 10,
+		"Status": aliyunAvailable, "RemoteIpEnabled": false}}}
+}
+
+func albSwitchRules(phase int, uid string) nlbReply {
+	g := "sgp-old"
+	if phase >= 3 {
+		g = "sgp-next"
+	}
+	return nlbReply{"Rules": []nlbReply{{"RuleId": "rule-original", "Priority": 7, "RuleStatus": aliyunAvailable, "Tags": albTestTags(uid),
+		"RuleActions": []nlbReply{albTestForward(g)}, "RuleConditions": []nlbReply{
+			{"Type": "Path", "PathConfig": nlbReply{"Values": []string{"/app"}}},
+		},
+	}}}
 }

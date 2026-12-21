@@ -21,6 +21,7 @@ import (
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 
+	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/namespacedssl"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/cloud/tencentcloud"
 	"github.com/Tencent/bk-bcs/bcs-runtime/bcs-k8s/bcs-network/bcs-ingress-controller/internal/constant"
@@ -34,8 +35,14 @@ type CertificateChecker struct {
 	cli            client.Client
 	sslClient      tencentcloud.SSLClient
 	namespacedSSL  *namespacedssl.NamespacedSSL
+	expiryReader   cloud.CertificateExpiryReader
 	opts           *option.ControllerOption
 	lastBindingSet map[string]struct{}
+}
+
+// NewCertificateExpiryChecker creates a checker using the provider certificate metadata reader.
+func NewCertificateExpiryChecker(cli client.Client, reader cloud.CertificateExpiryReader) *CertificateChecker {
+	return &CertificateChecker{cli: cli, expiryReader: reader, lastBindingSet: make(map[string]struct{})}
 }
 
 // NewCertificateChecker creates a certificate expiry checker.
@@ -54,9 +61,9 @@ func NewCertificateChecker(cli client.Client, sslClient tencentcloud.SSLClient,
 const CertificateCheckerRegisterInterval = CheckPer60Min
 
 // ShouldRegisterCertificateChecker reports whether CertificateChecker should be registered.
-// Registration requires Tencent Cloud and explicit --certificate_check_enabled=true.
+// The Tencent SSL client requires explicit --certificate_check_enabled=true.
 func ShouldRegisterCertificateChecker(cloud string, enabled bool) bool {
-	return cloud == constant.CloudTencent && enabled
+	return enabled && cloud == constant.CloudTencent
 }
 
 // Run executes one certificate expiry check round.
@@ -81,13 +88,18 @@ type nsCertGroup struct {
 }
 
 func (c *CertificateChecker) queryCertExpiry(bindings []CertificateBinding) (map[string]int64, map[string]struct{}) {
-	expiryMap := make(map[string]int64)
-	failedCerts := make(map[string]struct{})
-
+	if c.expiryReader != nil {
+		return c.queryScopedCertExpiry(bindings), nil
+	}
 	if c.opts != nil && c.opts.IsNamespaceScope && c.namespacedSSL != nil {
 		return c.queryByNamespace(bindings)
 	}
+	return c.queryTencentCertExpiry(bindings)
+}
 
+func (c *CertificateChecker) queryTencentCertExpiry(bindings []CertificateBinding) (map[string]int64, map[string]struct{}) {
+	expiryMap := make(map[string]int64)
+	failedCerts := make(map[string]struct{})
 	certIDs := collectUniqueCertIDs(bindings)
 	if len(certIDs) == 0 {
 		return expiryMap, failedCerts
@@ -117,6 +129,20 @@ func (c *CertificateChecker) queryCertExpiry(bindings []CertificateBinding) (map
 		}
 	}
 	return expiryMap, failedCerts
+}
+
+func (c *CertificateChecker) queryScopedCertExpiry(bindings []CertificateBinding) map[string]int64 {
+	expiry := make(map[string]int64)
+	for _, group := range groupCertsByNamespace(bindings) {
+		result, err := c.expiryReader.DescribeCertificateExpiry(group.namespace, group.certIDs)
+		if err != nil {
+			blog.Errorf("query certificate metadata in namespace %s failed: %s", group.namespace, err)
+		}
+		for id, end := range result {
+			expiry[group.namespace+"\x00"+id] = end
+		}
+	}
+	return expiry
 }
 
 func (c *CertificateChecker) queryByNamespace(bindings []CertificateBinding) (map[string]int64, map[string]struct{}) {
@@ -199,7 +225,11 @@ func (c *CertificateChecker) updateMetrics(bindings []CertificateBinding,
 			metrics.SetCertificateQuerySuccess(ownerKind, ns, name, certID, role, scope, protocol, port, domain, 0)
 			continue
 		}
-		endUnix, ok := expiryMap[b.CertID]
+		expiryKey := b.CertID
+		if c.expiryReader != nil {
+			expiryKey = b.OwnerNamespace + "\x00" + b.CertID
+		}
+		endUnix, ok := expiryMap[expiryKey]
 		if !ok || endUnix <= 0 {
 			blog.Infof("binding %s has no valid expiry for cert %s", b.BindingKey(), b.CertID)
 			metrics.DeleteCertificateDaysUntilExpiry(ownerKind, ns, name, certID, role, scope, protocol, port, domain)
