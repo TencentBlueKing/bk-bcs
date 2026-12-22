@@ -3173,6 +3173,7 @@ plugin:
 projects:
   cloudToken:
     add: New voucher
+    validateSuccess: Cloud credentials verified
     search: 'Search name, secretid, cluster ID'
     cluster: Associated cluster
     nameRegex: 'Only support English, numbers and characters (-)'
