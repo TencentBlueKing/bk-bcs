@@ -409,7 +409,7 @@
             <LoadingIcon
               v-if="nodeLoadingStatus.includes(row.status)"
             >
-              <span class="bcs-ellipsis">{{ nodeStatusMap[row.status.toLowerCase()] }}</span>
+              <span class="bcs-ellipsis">{{ nodeStatusMap[row.status.toLowerCase()] || row.status }}</span>
             </LoadingIcon>
             <StatusIcon
               :status="row.status"
@@ -422,7 +422,7 @@
                   content: row.failedReason,
                   disabled: !row.failedReason
                 }">
-                {{ nodeStatusMap[row.status.toLowerCase()] }}</span>
+                {{ nodeStatusMap[row.status.toLowerCase()] || row.status }}</span>
             </StatusIcon>
           </template>
         </bcs-table-column>
@@ -1029,6 +1029,7 @@ export default defineComponent({
       'remove-ca-failure': 'red',
       'apply-failure': 'red',
       'check-failure': 'red',
+      'upgrade-failure': 'red',
       removable: '',
       notready: 'red',
       unknown: '',
@@ -1046,6 +1047,7 @@ export default defineComponent({
       'remove-ca-failure': window.i18n.t('cluster.nodeList.status.scaleOKButRemoveFailed'),
       'apply-failure': window.i18n.t('cluster.nodeList.status.applyFailure'),
       'check-failure': window.i18n.t('cluster.nodeList.status.checkFailure'),
+      'upgrade-failure': window.i18n.t('cluster.nodeList.status.upgradeFailure'),
       removable: window.i18n.t('generic.status.removable'),
       notready: window.i18n.t('generic.status.notReady'),
       unknown: window.i18n.t('generic.status.unknown1'),

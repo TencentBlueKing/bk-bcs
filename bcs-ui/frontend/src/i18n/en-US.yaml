@@ -2161,6 +2161,7 @@ cluster:
       applying: Applying
       upgrading: Upgrading
       checkFailure: Check failed
+      upgradeFailure: Upgrade failed
     create:
       text: Nodes
       text1: Nodes

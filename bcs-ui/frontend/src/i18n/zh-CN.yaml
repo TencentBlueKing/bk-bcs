@@ -1750,6 +1750,7 @@ cluster:
       applying: 资源申请中
       upgrading: 升级中
       checkFailure: 校验失败
+      upgradeFailure: 升级失败
     create:
       text: 添加节点
       text1: 去添加节点
