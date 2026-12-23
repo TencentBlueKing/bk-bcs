@@ -1,3 +1,4 @@
+<!-- eslint-disable max-len -->
 <template>
   <BcsContent
     :padding="0"
@@ -23,6 +24,7 @@
           <BasicInfo
             :cloud-i-d="cloudID"
             ref="basicRef"
+            @region-change="handleRegionChange"
             @next="nextStep"
             @cancel="handleCancel" />
         </bcs-tab-panel>
@@ -38,10 +40,30 @@
           </template>
           <Network
             :region="clusterData.region"
+            :region-name="selectedRegionName"
+            :cloud-account-i-d="clusterData.cloudAccountID"
+            :cloud-i-d="cloudID"
+            ref="netRef"
+            @pre="preStep"
+            @next="nextStep"
+            @cancel="handleCancel" />
+        </bcs-tab-panel>
+        <!-- Master配置 -->
+        <bcs-tab-panel :name="steps[2].name" :disabled="steps[2].disabled">
+          <template #label>
+            <StepTabLabel
+              :title="$t('cluster.detail.title.controlConfig')"
+              :step-num="3"
+              :active="activeTabName === steps[2].name"
+              :disabled="steps[2].disabled"
+              :is-error="steps[2].isErr" />
+          </template>
+          <Master
+            :region="clusterData.region"
             :cloud-account-i-d="clusterData.cloudAccountID"
             :cloud-i-d="cloudID"
             :submitting="submitting"
-            ref="netRef"
+            ref="masterRef"
             @pre="preStep"
             @confirm="handleShowConfirmDialog"
             @cancel="handleCancel" />
@@ -51,10 +73,13 @@
   </BcsContent>
 </template>
 <script lang="ts" setup>
-import { merge } from 'lodash';
-import { computed, ref, watch } from 'vue';
+import { mergeWith } from 'lodash';
+import { computed, provide, ref, watch } from 'vue';
+
+import { ClusterDataInjectKey, DeepPartial, IClusterData } from '../../../types/types';
 
 import BasicInfo from './basic.vue';
+import Master from './master.vue';
 import Network from './network.vue';
 
 import { createCluster } from '@/api/modules/cluster-manager';
@@ -72,10 +97,32 @@ const cloudID: CloudID = 'zenlayer';
 const steps = ref([
   { name: 'basicInfo', disabled: false, isErr: false },
   { name: 'network', disabled: true, isErr: false },
+  { name: 'master', disabled: true, isErr: false },
 ]);
 
 const activeTabName = ref<typeof steps.value[number]['name']>('basicInfo');
-const clusterData = ref<Record<string, any>>({});
+const clusterData = ref<DeepPartial<IClusterData>>({});
+const selectedRegionName = ref('');
+
+provide(ClusterDataInjectKey, clusterData);
+
+const mergeClusterPayload = (...sources: Array<Record<string, any>>) => mergeWith(
+  {},
+  ...sources,
+  (_objValue: unknown, srcValue: unknown) => (Array.isArray(srcValue) ? [...srcValue] : undefined),
+);
+
+const applyStepData = (data: Record<string, any>) => {
+  const merged = mergeClusterPayload(clusterData.value, data);
+  // clusterTags 需要整体替换，避免删除已有标签键时被 lodash merge 保留
+  if (data.clusterBasicSettings && 'clusterTags' in data.clusterBasicSettings) {
+    merged.clusterBasicSettings = {
+      ...merged.clusterBasicSettings,
+      clusterTags: { ...(data.clusterBasicSettings.clusterTags || {}) },
+    };
+  }
+  clusterData.value = merged;
+};
 
 watch(activeTabName, () => {
   const tabItem = steps.value.find(item => item.name === activeTabName.value);
@@ -83,6 +130,10 @@ watch(activeTabName, () => {
     tabItem.isErr = false;
   }
 });
+
+const handleRegionChange = ({ regionName }: { region: string; regionName: string }) => {
+  selectedRegionName.value = regionName || '';
+};
 
 const preStep = () => {
   const index = steps.value.findIndex(step => activeTabName.value === step.name);
@@ -92,7 +143,7 @@ const preStep = () => {
 };
 
 const nextStep = (data: Record<string, any> = {}) => {
-  clusterData.value = merge({}, clusterData.value, data);
+  applyStepData(data);
   const index = steps.value.findIndex(step => activeTabName.value === step.name);
   if (index > -1 && index + 1 < steps.value.length) {
     steps.value[index + 1].disabled = false;
@@ -106,6 +157,7 @@ const handleCancel = () => {
 
 const basicRef = ref<any>();
 const netRef = ref<any>();
+const masterRef = ref<any>();
 const validate = async () => {
   const list = [
     basicRef.value.validate().then((result: boolean) => {
@@ -114,6 +166,10 @@ const validate = async () => {
     }),
     netRef.value.validate().then((result: boolean) => {
       steps.value[1].isErr = !result;
+      return result;
+    }),
+    masterRef.value.validate().then((result: boolean) => {
+      steps.value[2].isErr = !result;
       return result;
     }),
   ];
@@ -125,8 +181,8 @@ const submitting = ref(false);
 const { curProject } = useProject();
 const user = computed(() => $store.state.user);
 
-const handleShowConfirmDialog = async (networkPayload: Record<string, any> = {}) => {
-  clusterData.value = merge({}, clusterData.value, networkPayload);
+const handleShowConfirmDialog = async (masterPayload: Record<string, any> = {}) => {
+  applyStepData(masterPayload);
   const valid = await validate();
   if (!valid) return;
 
@@ -136,14 +192,14 @@ const handleShowConfirmDialog = async (networkPayload: Record<string, any> = {})
     title: $i18n.t('cluster.create.button.confirmCreateCluster.text'),
     defaultInfo: true,
     confirmFn: async () => {
-      await handleCreateCluster(networkPayload);
+      await handleCreateCluster(masterPayload);
     },
   });
 };
 
-const handleCreateCluster = async (networkPayload: Record<string, any>) => {
+const handleCreateCluster = async (masterPayload: Record<string, any>) => {
   submitting.value = true;
-  const params = merge(
+  const params = mergeClusterPayload(
     {
       projectID: curProject.value.projectID,
       businessID: String(curProject.value.businessID),
@@ -156,10 +212,10 @@ const handleCreateCluster = async (networkPayload: Record<string, any>) => {
       creator: user.value.username,
     },
     clusterData.value,
-    networkPayload,
+    masterPayload,
   );
-  // Ensure auto-network mode omits VPC/subnet fields even if the user switched back from existing VPC.
-  if (!networkPayload.vpcID) {
+  // 若用户从「已有 VPC」切回「自动创建 VPC」，确保清空 VPC 与子网相关字段
+  if (!params.vpcID) {
     params.vpcID = '';
     if (params.clusterBasicSettings) {
       params.clusterBasicSettings.subnetID = '';
@@ -195,6 +251,19 @@ const handleCreateCluster = async (networkPayload: Record<string, any>) => {
 >>> .k8s-form .bk-form-content {
   max-width: 600px;
   padding-right: 24px;
+}
+>>> .prefix {
+  display: inline-block;
+  height: 32px;
+  line-height: 32px;
+  background: #F0F1F5;
+  border: 1px solid #C4C6CC;
+  border-radius: 2px 0 0 2px;
+  padding: 0 8px;
+  font-size: 12px;
+  &.disabled {
+    border-color: #dcdee5;
+  }
 }
 .add-zenlayer-cluster {
   >>> .bk-form-item + .bk-form-item {

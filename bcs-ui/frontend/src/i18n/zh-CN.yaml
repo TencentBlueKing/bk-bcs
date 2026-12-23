@@ -3078,7 +3078,9 @@ googleCloud:
 createZenlayerCloud:
   desc: 通过 Zenlayer 云账号创建新的托管 ZKS 集群
   label:
+    zksDesc: Zenlayer 提供高可用的全托管 Kubernetes 控制面，免去 Master 节点运维成本。
     clusterSpec: 控制面规格
+    specEmpty: 当前地域暂无可用的控制面规格
     noPrice: 暂未定价
     networkMode: 网络模式
     clusterSubnet: 集群子网
@@ -3087,7 +3089,8 @@ createZenlayerCloud:
     serviceCidr: Service CIDR
     proxyMode: 启用 IPVS
     platformDefault: 平台默认
-    endpointPublicAccess: API Server 公网访问
+    endpointPublicAccess: API Server 访问入口
+    endpointAccessDesc: 选择蓝鲸容器管理平台及外部客户端连接 ZKS API Server 的网络方式
     natGatewayEnabled: NAT 公网出口
   networkMode:
     auto: 自动创建 VPC 与子网
@@ -3096,6 +3099,7 @@ createZenlayerCloud:
     clusterName: 1~63个字符，可包含字母、数字、中文和短划线，不能以短划线开头
     clusterSpec: 请选择控制面规格
     version: 请选择 Kubernetes 版本
+    vpc: 请选择私有网络 VPC
     podSubnets: 请选择 1~5 个 Pod 子网
     securityGroup: 可选，留空由 ZKS 自动创建
     serviceCidr: 可选，留空使用平台默认网段

@@ -3808,7 +3808,9 @@ googleCloud:
 createZenlayerCloud:
   desc: Create a new managed ZKS cluster using a Zenlayer cloud account
   label:
+    zksDesc: Zenlayer manages a highly available Kubernetes control plane without requiring Master node maintenance.
     clusterSpec: Control plane spec
+    specEmpty: No control plane specs available in the selected region
     noPrice: Pricing unavailable
     networkMode: Network mode
     clusterSubnet: Cluster subnet
@@ -3817,7 +3819,8 @@ createZenlayerCloud:
     serviceCidr: Service CIDR
     proxyMode: Enable IPVS
     platformDefault: Platform default
-    endpointPublicAccess: Public API Server access
+    endpointPublicAccess: API Server endpoint access
+    endpointAccessDesc: Choose how the BCS platform and clients connect to the ZKS API Server
     natGatewayEnabled: NAT gateway egress
   networkMode:
     auto: Auto-create VPC and subnets
@@ -3826,6 +3829,7 @@ createZenlayerCloud:
     clusterName: 1-63 chars; letters, digits, Chinese, or '-', cannot start with '-'
     clusterSpec: Select a control plane spec
     version: Select a Kubernetes version
+    vpc: Select a VPC
     podSubnets: Select 1 to 5 Pod subnets
     securityGroup: Optional; auto-created by ZKS if omitted
     serviceCidr: Optional; platform default CIDR if omitted
