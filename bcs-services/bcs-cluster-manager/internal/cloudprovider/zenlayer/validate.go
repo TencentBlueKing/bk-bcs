@@ -24,6 +24,7 @@ import (
 	proto "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider/zenlayer/api"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/options"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/utils"
 )
@@ -41,10 +42,62 @@ func init() {
 // CloudValidateManager validates Zenlayer cloud accounts and cluster operations.
 type CloudValidateManager struct{}
 
-// CreateClusterValidate create cluster validate
+// CreateClusterValidate validates parameters, ZKS service enablement, and performs a dry-run preflight.
 func (c *CloudValidateManager) CreateClusterValidate(req *proto.CreateClusterReq,
 	opt *cloudprovider.CommonOption) error {
-	return cloudprovider.ErrCloudNotImplemented
+	if c == nil || req == nil || opt == nil || opt.Account == nil {
+		return fmt.Errorf("%s CreateClusterValidate request or options is empty", cloudName)
+	}
+	if opts := options.GetGlobalCMOptions(); opts == nil || !opts.Encrypt.Enabled {
+		return errors.New("credential encryption must be enabled to create a Zenlayer ZKS cluster")
+	}
+	if err := api.ValidateAccountCredentials(opt.Account); err != nil {
+		return fmt.Errorf("%s CreateClusterValidate invalid credential: %w", cloudName, err)
+	}
+	if req.GetCloudAccountID() == "" {
+		return errors.New("a Zenlayer cloud account is required")
+	}
+	if len(req.GetMaster()) > 0 || len(req.GetNodes()) > 0 {
+		return errors.New("managed ZKS cluster creation does not accept pre-existing master or worker node IPs")
+	}
+
+	probeCluster := &proto.Cluster{
+		ClusterName:            req.GetClusterName(),
+		Region:                 req.GetRegion(),
+		VpcID:                  req.GetVpcID(),
+		ClusterBasicSettings:   req.GetClusterBasicSettings(),
+		ClusterAdvanceSettings: req.GetClusterAdvanceSettings(),
+		NetworkSettings:        req.GetNetworkSettings(),
+		ExtraInfo:              req.GetExtraInfo(),
+	}
+	dryRunReq, err := api.BuildCreateClusterRequest(probeCluster, "", true)
+	if err != nil {
+		return fmt.Errorf("%s CreateClusterValidate failed: %w", cloudName, err)
+	}
+
+	cli, err := api.NewZKSClient(opt)
+	if err != nil {
+		return fmt.Errorf("%s CreateClusterValidate NewZKSClient failed: %w", cloudName, err)
+	}
+	enabled, err := cli.CheckServiceStatusEnabled()
+	if err != nil {
+		return fmt.Errorf("%s CreateClusterValidate CheckServiceStatus failed: %w", cloudName, err)
+	}
+	if !enabled {
+		return errors.New("ZKS service is not enabled for this Zenlayer account; please enable it first")
+	}
+	if _, err = cli.CreateCluster(dryRunReq); err != nil {
+		return fmt.Errorf("%s CreateClusterValidate dry-run preflight failed: %w", cloudName, err)
+	}
+
+	req.SystemReinstall = false
+	if req.ClusterCategory == "" {
+		req.ClusterCategory = common.Builder
+	}
+
+	blog.Infof("%s CreateClusterValidate cluster[%s] region[%s] success",
+		cloudName, req.GetClusterName(), req.GetRegion())
+	return nil
 }
 
 // ImportClusterValidate import cluster validate
@@ -124,10 +177,19 @@ func (c *CloudValidateManager) ImportCloudAccountValidate(account *proto.Account
 	return c.CreateCloudAccountValidate(account)
 }
 
-// GetCloudRegionZonesValidate get cloud region zones validate
+// GetCloudRegionZonesValidate validates parameters for querying ZEC availability zones.
 func (c *CloudValidateManager) GetCloudRegionZonesValidate(req *proto.GetCloudRegionZonesRequest,
 	account *proto.Account) error {
-	return cloudprovider.ErrCloudNotImplemented
+	if c == nil || req == nil || account == nil {
+		return fmt.Errorf("%s GetCloudRegionZonesValidate request is empty", cloudName)
+	}
+	if err := api.ValidateAccountCredentials(account); err != nil {
+		return fmt.Errorf("%s GetCloudRegionZonesValidate invalid credential: %w", cloudName, err)
+	}
+	if !api.ValidResourceID(req.GetRegion()) {
+		return errors.New("a valid Zenlayer region is required")
+	}
+	return nil
 }
 
 // ListCloudRegionClusterValidate get cloud region clusters validate
@@ -145,22 +207,46 @@ func (c *CloudValidateManager) ListCloudRegionClusterValidate(req *proto.ListClo
 	return nil
 }
 
-// ListCloudSubnetsValidate list subnets validate
+// ListCloudSubnetsValidate validates parameters for listing ZEC subnets.
 func (c *CloudValidateManager) ListCloudSubnetsValidate(req *proto.ListCloudSubnetsRequest,
 	account *proto.Account) error {
-	return cloudprovider.ErrCloudNotImplemented
+	if c == nil || req == nil || account == nil {
+		return fmt.Errorf("%s ListCloudSubnetsValidate request is empty", cloudName)
+	}
+	if err := api.ValidateAccountCredentials(account); err != nil {
+		return fmt.Errorf("%s ListCloudSubnetsValidate invalid credential: %w", cloudName, err)
+	}
+	if !api.ValidResourceID(req.GetRegion()) || !api.ValidResourceID(req.GetVpcID()) {
+		return errors.New("a valid Zenlayer region and vpcID are required")
+	}
+	return nil
 }
 
-// ListCloudVpcsValidate list vpcs validate
+// ListCloudVpcsValidate validates parameters for listing ZEC VPCs.
 func (c *CloudValidateManager) ListCloudVpcsValidate(req *proto.ListCloudVpcsRequest,
 	account *proto.Account) error {
-	return cloudprovider.ErrCloudNotImplemented
+	if c == nil || req == nil || account == nil {
+		return fmt.Errorf("%s ListCloudVpcsValidate request is empty", cloudName)
+	}
+	if err := api.ValidateAccountCredentials(account); err != nil {
+		return fmt.Errorf("%s ListCloudVpcsValidate invalid credential: %w", cloudName, err)
+	}
+	if req.GetVpcID() != "" && !api.ValidResourceID(req.GetVpcID()) {
+		return errors.New("invalid Zenlayer vpcID")
+	}
+	return nil
 }
 
-// ListSecurityGroupsValidate list SecurityGroups validate
+// ListSecurityGroupsValidate validates parameters for listing ZEC security groups.
 func (c *CloudValidateManager) ListSecurityGroupsValidate(req *proto.ListCloudSecurityGroupsRequest,
 	account *proto.Account) error {
-	return cloudprovider.ErrCloudNotImplemented
+	if c == nil || req == nil || account == nil {
+		return fmt.Errorf("%s ListSecurityGroupsValidate request is empty", cloudName)
+	}
+	if err := api.ValidateAccountCredentials(account); err != nil {
+		return fmt.Errorf("%s ListSecurityGroupsValidate invalid credential: %w", cloudName, err)
+	}
+	return nil
 }
 
 // ListKeyPairsValidate list key pairs validate

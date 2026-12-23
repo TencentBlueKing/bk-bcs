@@ -20,11 +20,27 @@ import (
 )
 
 const (
+	// createClusterTaskTemplate create cluster task name template
+	createClusterTaskTemplate = "zks-create cluster: %s"
 	// importClusterTaskTemplate import cluster task name template
 	importClusterTaskTemplate = "zks-import cluster: %s"
 )
 
 var (
+	// create cluster task steps
+	createZKSClusterStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-CreateZKSClusterTask", cloudName),
+		StepName:   "创建集群",
+	}
+	checkZKSClusterStatusStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-CheckZKSClusterStatusTask", cloudName),
+		StepName:   "检测集群状态",
+	}
+	registerZKSClusterKubeConfigStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-RegisterZKSClusterKubeConfigTask", cloudName),
+		StepName:   "注册集群连接信息",
+	}
+
 	// import cluster task steps
 	registerClusterKubeConfigStep = cloudprovider.StepInfo{
 		StepMethod: fmt.Sprintf("%s-RegisterClusterKubeConfigTask", cloudName),
@@ -35,6 +51,41 @@ var (
 		StepName:   "导入集群节点",
 	}
 )
+
+// CreateClusterTaskOption builds task steps for creating a ZKS cluster.
+type CreateClusterTaskOption struct {
+	Cluster *proto.Cluster
+}
+
+// BuildCreateClusterStep appends the cluster creation step to the task.
+func (cc *CreateClusterTaskOption) BuildCreateClusterStep(task *proto.Task) {
+	createStep := cloudprovider.InitTaskStep(createZKSClusterStep)
+	createStep.Params[cloudprovider.ClusterIDKey.String()] = cc.Cluster.ClusterID
+	createStep.Params[cloudprovider.CloudIDKey.String()] = cc.Cluster.Provider
+
+	task.Steps[createZKSClusterStep.StepMethod] = createStep
+	task.StepSequence = append(task.StepSequence, createZKSClusterStep.StepMethod)
+}
+
+// BuildCheckClusterStatusStep appends the cluster status polling step to the task.
+func (cc *CreateClusterTaskOption) BuildCheckClusterStatusStep(task *proto.Task) {
+	checkStep := cloudprovider.InitTaskStep(checkZKSClusterStatusStep)
+	checkStep.Params[cloudprovider.ClusterIDKey.String()] = cc.Cluster.ClusterID
+	checkStep.Params[cloudprovider.CloudIDKey.String()] = cc.Cluster.Provider
+
+	task.Steps[checkZKSClusterStatusStep.StepMethod] = checkStep
+	task.StepSequence = append(task.StepSequence, checkZKSClusterStatusStep.StepMethod)
+}
+
+// BuildRegisterClsKubeConfigStep appends the kubeconfig registration step to the task.
+func (cc *CreateClusterTaskOption) BuildRegisterClsKubeConfigStep(task *proto.Task) {
+	registerStep := cloudprovider.InitTaskStep(registerZKSClusterKubeConfigStep)
+	registerStep.Params[cloudprovider.ClusterIDKey.String()] = cc.Cluster.ClusterID
+	registerStep.Params[cloudprovider.CloudIDKey.String()] = cc.Cluster.Provider
+
+	task.Steps[registerZKSClusterKubeConfigStep.StepMethod] = registerStep
+	task.StepSequence = append(task.StepSequence, registerZKSClusterKubeConfigStep.StepMethod)
+}
 
 // ImportClusterTaskOption builds task steps for importing a ZKS cluster.
 type ImportClusterTaskOption struct {

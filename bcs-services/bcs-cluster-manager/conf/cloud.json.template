@@ -90,9 +90,12 @@
       "enable": "true",
       "confInfo": {
         "cloudInternalEnable": false,
-        "disableCreateCluster": true,
+        "disableCreateCluster": false,
         "disableImportCluster": false,
         "disableNodeGroup": true
+      },
+      "clusterManagement": {
+        "availableVersion": ["1.36.4-zenlayer.1"]
       },
       "creator": "admin",
       "updater": "admin",

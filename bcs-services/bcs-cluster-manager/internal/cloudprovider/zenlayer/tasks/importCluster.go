@@ -149,12 +149,16 @@ func ImportClusterNodesTask(taskID string, stepName string) error {
 }
 
 func importClusterCredential(data *cloudprovider.CloudDependBasicInfo) error {
+	isExtranet := data.Cluster.GetExtraInfo()[icommon.ImportType] != icommon.InterImport
+	return importClusterCredentialWithMode(data, isExtranet)
+}
+
+func importClusterCredentialWithMode(data *cloudprovider.CloudDependBasicInfo, isExtranet bool) error {
 	cli, err := api.NewZKSClient(data.CmOption)
 	if err != nil {
 		return err
 	}
 
-	isExtranet := data.Cluster.GetExtraInfo()[icommon.ImportType] != icommon.InterImport
 	rawKubeConfig, err := cli.GetClusterKubeConfig(data.Cluster.SystemID, isExtranet, false)
 	if err != nil {
 		return err

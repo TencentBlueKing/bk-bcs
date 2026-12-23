@@ -38,6 +38,11 @@ func newtask() *Task {
 		works: make(map[string]interface{}),
 	}
 
+	// create cluster task
+	task.works[createZKSClusterStep.StepMethod] = tasks.CreateZKSClusterTask
+	task.works[checkZKSClusterStatusStep.StepMethod] = tasks.CheckZKSClusterStatusTask
+	task.works[registerZKSClusterKubeConfigStep.StepMethod] = tasks.RegisterZKSClusterKubeConfigTask
+
 	// import cluster task
 	task.works[registerClusterKubeConfigStep.StepMethod] = tasks.RegisterClusterKubeConfigTask
 	task.works[importClusterNodesStep.StepMethod] = tasks.ImportClusterNodesTask
@@ -178,10 +183,57 @@ func (t *Task) BuildDeleteVirtualClusterTask(cls *proto.Cluster,
 	return nil, cloudprovider.ErrCloudNotImplemented
 }
 
-// BuildCreateClusterTask builds create cluster task.
+// BuildCreateClusterTask builds the async task for creating a managed ZKS cluster.
 func (t *Task) BuildCreateClusterTask(cls *proto.Cluster,
 	opt *cloudprovider.CreateClusterOption) (*proto.Task, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if cls == nil || cls.GetClusterID() == "" {
+		return nil, fmt.Errorf("BuildCreateClusterTask cluster info empty")
+	}
+	if opt == nil || opt.Cloud == nil {
+		return nil, fmt.Errorf("BuildCreateClusterTask TaskOptions is lost")
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	task := &proto.Task{
+		TaskID:         uuid.New().String(),
+		TaskType:       cloudprovider.GetTaskType(cloudName, cloudprovider.CreateCluster),
+		TaskName:       cloudprovider.CreateClusterTask.String(),
+		Status:         cloudprovider.TaskStatusInit,
+		Message:        "task initializing",
+		Start:          nowStr,
+		Steps:          make(map[string]*proto.Step),
+		StepSequence:   make([]string, 0),
+		ClusterID:      cls.ClusterID,
+		ProjectID:      cls.ProjectID,
+		Creator:        opt.Operator,
+		Updater:        opt.Operator,
+		LastUpdate:     nowStr,
+		CommonParams:   make(map[string]string),
+		ForceTerminate: false,
+	}
+	taskName := fmt.Sprintf(createClusterTaskTemplate, cls.ClusterID)
+	task.CommonParams[cloudprovider.TaskNameKey.String()] = taskName
+
+	createTask := &CreateClusterTaskOption{Cluster: cls}
+	// step1: submit CreateCluster request to Zenlayer ZKS
+	createTask.BuildCreateClusterStep(task)
+	// step2: poll task and cluster status until RUNNING
+	createTask.BuildCheckClusterStatusStep(task)
+	// step3: register managed cluster kubeConfig and credential
+	createTask.BuildRegisterClsKubeConfigStep(task)
+	// step4: install cluster watch component
+	common.BuildWatchComponentTaskStep(task, cls, "")
+	// step5: install image pull secret addon if configured
+	common.BuildInstallImageSecretAddonTaskStep(task, cls)
+
+	if len(task.StepSequence) == 0 {
+		return nil, fmt.Errorf("BuildCreateClusterTask task StepSequence empty")
+	}
+	task.CurrentStep = task.StepSequence[0]
+	task.CommonParams[cloudprovider.OperatorKey.String()] = opt.Operator
+	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.CreateClusterJob.String()
+
+	return task, nil
 }
 
 // BuildDeleteClusterTask builds delete cluster task.

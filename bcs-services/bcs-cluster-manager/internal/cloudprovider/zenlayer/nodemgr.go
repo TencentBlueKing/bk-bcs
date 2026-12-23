@@ -77,8 +77,11 @@ func (nm *NodeManager) GetNodeByIP(ip string, opt *cloudprovider.GetNodeOption) 
 	return nil, cloudprovider.ErrCloudNotImplemented
 }
 
-// ListNodesByIP lists nodes by IP set.
+// ListNodesByIP lists nodes by IP set. Managed ZKS creation does not pass pre-existing node IPs.
 func (nm *NodeManager) ListNodesByIP(ips []string, opt *cloudprovider.ListNodesOption) ([]*proto.Node, error) {
+	if len(ips) == 0 {
+		return nil, nil
+	}
 	return nil, cloudprovider.ErrCloudNotImplemented
 }
 
@@ -97,9 +100,44 @@ func (nm *NodeManager) GetCVMImageIDByImageName(imageName string, opt *cloudprov
 	return "", cloudprovider.ErrCloudNotImplemented
 }
 
-// GetZoneList gets zone list by region.
+// GetZoneList queries availability zones from ZEC, filtered by region when provided.
 func (nm *NodeManager) GetZoneList(opt *cloudprovider.GetZoneListOption) ([]*proto.ZoneInfo, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if opt == nil || opt.Account == nil {
+		return nil, fmt.Errorf("%s GetZoneList lost credential info", cloudName)
+	}
+
+	cli, err := api.NewZECClient(&opt.CommonOption)
+	if err != nil {
+		return nil, err
+	}
+
+	items, err := cli.ListZones()
+	if err != nil {
+		return nil, err
+	}
+
+	zones := make([]*proto.ZoneInfo, 0, len(items))
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		if opt.Region != "" && utils.StringPtrToString(item.RegionId) != opt.Region {
+			continue
+		}
+		zoneID := utils.StringPtrToString(item.ZoneId)
+		if !api.ValidResourceID(zoneID) {
+			continue
+		}
+		zoneName := utils.StringPtrToString(item.ZoneName)
+		if zoneName == "" {
+			zoneName = zoneID
+		}
+		zones = append(zones, &proto.ZoneInfo{
+			Zone:     zoneID,
+			ZoneName: zoneName,
+		})
+	}
+	return zones, nil
 }
 
 // ListNodeInstanceType lists available node instance types.

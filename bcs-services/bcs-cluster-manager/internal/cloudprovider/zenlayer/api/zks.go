@@ -17,9 +17,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	zcommon "github.com/zenlayer/zenlayercloud-sdk-go/zenlayercloud/common"
@@ -31,6 +34,7 @@ import (
 	proto "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/clusterops"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/types"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/utils"
 )
@@ -38,11 +42,39 @@ import (
 const (
 	// ClusterStatusRunning indicates a ZKS cluster is running and ready.
 	ClusterStatusRunning = "RUNNING"
+	// ClusterStatusFailed indicates a ZKS cluster failed to create or is abnormal.
+	ClusterStatusFailed = "FAILED"
+	// ClusterStatusDeleted indicates a ZKS cluster has been deleted.
+	ClusterStatusDeleted = "DELETED"
+	// ClusterStatusRecycle indicates a ZKS cluster is in the recycle bin.
+	ClusterStatusRecycle = "RECYCLE"
+	// TaskStatusSuccess indicates an async ZKS cluster task succeeded.
+	TaskStatusSuccess = "SUCCESS"
+	// TaskStatusFailed indicates an async ZKS cluster task failed.
+	TaskStatusFailed = "FAILED"
 	// NodeStatusRunning indicates a ZKS node has joined the cluster.
 	NodeStatusRunning = "RUNNING"
+	// DefaultContainerNetworkType is the default ZKS container network type.
+	DefaultContainerNetworkType = "VPC_NATIVE"
+	// KubernetesVersionQueryModeCreatable queries versions available for new clusters.
+	KubernetesVersionQueryModeCreatable = "CREATABLE"
+	// ExtraInfoNatGatewayEnabledKey controls whether ZKS creates or reuses a NAT gateway.
+	ExtraInfoNatGatewayEnabledKey = "natGatewayEnabled"
+	// ExtraInfoSecurityGroupIDKey allows passing a Zenlayer security group ID via ExtraInfo.
+	ExtraInfoSecurityGroupIDKey = "securityGroupId"
+	// ExtraInfoSubnetIDKey allows passing a Zenlayer cluster subnet ID via ExtraInfo.
+	ExtraInfoSubnetIDKey = "subnetId"
+	// ExtraInfoPodSubnetIDsKey allows passing comma-separated Pod subnet IDs via ExtraInfo.
+	ExtraInfoPodSubnetIDsKey = "podSubnetIds"
 	// TemporaryKubeConfigMinutes is the ZKS temporary kubeconfig duration (7 days).
 	TemporaryKubeConfigMinutes = 10080
 
+	maxClusterNameRunes       = 63
+	maxClientTokenLength      = 64
+	minPodSubnets             = 1
+	maxPodSubnets             = 5
+	minServiceCIDRMask        = 12
+	maxServiceCIDRMask        = 28
 	defaultPageSize           = 100
 	maxPageNum                = 1000000
 	defaultHTTPTimeoutSeconds = 10
@@ -53,6 +85,12 @@ var (
 	validIDPattern         = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 	accessKeyIDPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
 	accessKeySecretPattern = regexp.MustCompile(`^[!-~]{1,256}$`)
+	allowedServiceCIDRs    = []netip.Prefix{
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 0, 0, 0}), 8),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{172, 16, 0, 0}), 12),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{192, 168, 0, 0}), 16),
+		netip.PrefixFrom(netip.AddrFrom4([4]byte{100, 64, 0, 0}), 10),
+	}
 )
 
 // ValidResourceID checks whether a Zenlayer region or cluster identifier matches expected format.
@@ -74,13 +112,238 @@ func ValidateAccountCredentials(account *proto.Account) error {
 	return nil
 }
 
-// ZKSClient wraps the Zenlayer ZKS SDK client.
-type ZKSClient struct {
-	client *zks.Client
+// ValidateClusterName checks whether a cluster name satisfies Zenlayer ZKS constraints:
+// 1~63 characters containing digits, letters (including Han), or '-', not starting with '-'.
+func ValidateClusterName(name string) error {
+	count := utf8.RuneCountInString(name)
+	if count < 1 || count > maxClusterNameRunes {
+		return fmt.Errorf("ZKS cluster name length must be between 1 and %d characters", maxClusterNameRunes)
+	}
+	if strings.HasPrefix(name, "-") {
+		return errors.New("ZKS cluster name cannot start with '-'")
+	}
+	for _, r := range name {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' {
+			return errors.New("ZKS cluster name may only contain letters, digits, Chinese characters, and '-'")
+		}
+	}
+	return nil
 }
 
-// NewZKSClient initializes a Zenlayer ZKS client from cloudprovider CommonOption.
-func NewZKSClient(opt *cloudprovider.CommonOption) (*ZKSClient, error) {
+// ValidateClientToken validates a Zenlayer idempotency token (printable ASCII, max 64 chars).
+func ValidateClientToken(token string) error {
+	if token == "" {
+		return nil
+	}
+	if len(token) > maxClientTokenLength {
+		return fmt.Errorf("ZKS clientToken length must not exceed %d characters", maxClientTokenLength)
+	}
+	for i := 0; i < len(token); i++ {
+		if token[i] < 0x20 || token[i] > 0x7e {
+			return errors.New("ZKS clientToken must contain only printable ASCII characters")
+		}
+	}
+	return nil
+}
+
+// ValidateServiceCIDR verifies that a custom Service CIDR matches Zenlayer ZKS rules.
+func ValidateServiceCIDR(cidr string) error {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return fmt.Errorf("invalid ZKS serviceCidr %q: %w", cidr, err)
+	}
+	if !prefix.Addr().Is4() {
+		return fmt.Errorf("ZKS serviceCidr %q must be an IPv4 CIDR", cidr)
+	}
+	if prefix != prefix.Masked() {
+		return fmt.Errorf("ZKS serviceCidr %q must be a network address", cidr)
+	}
+	if prefix.Bits() < minServiceCIDRMask || prefix.Bits() > maxServiceCIDRMask {
+		return fmt.Errorf("ZKS serviceCidr %q mask length must be between %d and %d",
+			cidr, minServiceCIDRMask, maxServiceCIDRMask)
+	}
+	for _, allowed := range allowedServiceCIDRs {
+		if allowed.Contains(prefix.Addr()) && prefix.Bits() >= allowed.Bits() {
+			return nil
+		}
+	}
+	return fmt.Errorf("ZKS serviceCidr %q must fall within RFC1918 or RFC6598 IPv4 private ranges", cidr)
+}
+
+// ValidateCreateClusterNetwork checks the mutual requirements of vpcId, subnetId, and podSubnetIds.
+func ValidateCreateClusterNetwork(vpcID, subnetID string, podSubnetIDs []string) error {
+	if vpcID == "" {
+		if subnetID != "" || len(podSubnetIDs) > 0 {
+			return errors.New("subnetId and podSubnetIds must be omitted when vpcId is empty (auto-create VPC)")
+		}
+		return nil
+	}
+	if !ValidResourceID(vpcID) {
+		return fmt.Errorf("invalid ZKS vpcId %q", vpcID)
+	}
+	if !ValidResourceID(subnetID) {
+		return errors.New("a valid cluster subnetId is required when using an existing VPC")
+	}
+	if len(podSubnetIDs) < minPodSubnets || len(podSubnetIDs) > maxPodSubnets {
+		return fmt.Errorf("between %d and %d podSubnetIds are required when using an existing VPC",
+			minPodSubnets, maxPodSubnets)
+	}
+	seen := make(map[string]struct{}, len(podSubnetIDs))
+	for _, id := range podSubnetIDs {
+		if !ValidResourceID(id) {
+			return fmt.Errorf("invalid ZKS podSubnetId %q", id)
+		}
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("duplicate ZKS podSubnetId %q", id)
+		}
+		seen[id] = struct{}{}
+	}
+	return nil
+}
+
+// BuildCreateClusterRequest builds and validates a ZKS CreateClusterRequest from a BCS Cluster definition.
+func BuildCreateClusterRequest(cls *proto.Cluster, clientToken string, dryRun bool) (*zks.CreateClusterRequest, error) {
+	if cls == nil {
+		return nil, errors.New("ZKS cluster specification is empty")
+	}
+	if !ValidResourceID(cls.GetRegion()) {
+		return nil, fmt.Errorf("invalid ZKS region %q", cls.GetRegion())
+	}
+	if err := ValidateClusterName(cls.GetClusterName()); err != nil {
+		return nil, err
+	}
+	clusterSpec := strings.TrimSpace(cls.GetClusterBasicSettings().GetClusterLevel())
+	if !ValidResourceID(clusterSpec) {
+		return nil, errors.New("a valid ZKS clusterSpec (clusterBasicSettings.clusterLevel) is required")
+	}
+	k8sVersion := strings.TrimSpace(cls.GetClusterBasicSettings().GetVersion())
+	if k8sVersion == "" || len(k8sVersion) > 64 {
+		return nil, errors.New("a valid ZKS kubernetesVersion (clusterBasicSettings.version) is required")
+	}
+	if err := ValidateClientToken(clientToken); err != nil {
+		return nil, err
+	}
+
+	extra := cls.GetExtraInfo()
+	vpcID := strings.TrimSpace(cls.GetVpcID())
+	subnetID := strings.TrimSpace(cls.GetClusterBasicSettings().GetSubnetID())
+	if subnetID == "" {
+		subnetID = strings.TrimSpace(extra[ExtraInfoSubnetIDKey])
+	}
+	podSubnetIDs := resolvePodSubnetIDs(cls)
+	if err := ValidateCreateClusterNetwork(vpcID, subnetID, podSubnetIDs); err != nil {
+		return nil, err
+	}
+
+	securityGroupID := strings.TrimSpace(cls.GetClusterAdvanceSettings().GetClusterConnectSetting().GetSecurityGroup())
+	if securityGroupID == "" {
+		securityGroupID = strings.TrimSpace(extra[ExtraInfoSecurityGroupIDKey])
+	}
+	if securityGroupID != "" && !ValidResourceID(securityGroupID) {
+		return nil, fmt.Errorf("invalid ZKS securityGroupId %q", securityGroupID)
+	}
+
+	serviceCIDR := strings.TrimSpace(cls.GetNetworkSettings().GetServiceIPv4CIDR())
+	if serviceCIDR != "" {
+		if err := ValidateServiceCIDR(serviceCIDR); err != nil {
+			return nil, err
+		}
+	}
+
+	networkType := strings.TrimSpace(cls.GetClusterAdvanceSettings().GetNetworkType())
+	if networkType == "" {
+		networkType = DefaultContainerNetworkType
+	}
+	if networkType != DefaultContainerNetworkType {
+		return nil, fmt.Errorf("unsupported ZKS containerNetworkType %q", networkType)
+	}
+
+	endpointPublicAccess := cls.GetClusterAdvanceSettings().GetClusterConnectSetting().GetIsExtranet()
+	req := zks.NewCreateClusterRequest()
+	req.RegionId = stringPtr(cls.GetRegion())
+	req.ClusterName = stringPtr(cls.GetClusterName())
+	req.ClusterSpec = stringPtr(clusterSpec)
+	req.KubernetesVersion = stringPtr(k8sVersion)
+	req.ContainerNetworkType = stringPtr(networkType)
+	req.EndpointPublicAccess = boolPtr(endpointPublicAccess)
+	if dryRun {
+		req.DryRun = boolPtr(true)
+	}
+	if clientToken != "" {
+		req.ClientToken = stringPtr(clientToken)
+	}
+	if vpcID != "" {
+		req.VpcId = stringPtr(vpcID)
+		req.SubnetId = stringPtr(subnetID)
+		req.PodSubnetIds = podSubnetIDs
+	}
+	if securityGroupID != "" {
+		req.SecurityGroupId = stringPtr(securityGroupID)
+	}
+	if serviceCIDR != "" {
+		req.ServiceCidr = stringPtr(serviceCIDR)
+	}
+	if cls.GetClusterAdvanceSettings().GetIPVS() {
+		req.ProxyMode = stringPtr(common.Ipvs)
+	}
+	if rawNat, ok := extra[ExtraInfoNatGatewayEnabledKey]; ok && strings.TrimSpace(rawNat) != "" {
+		switch strings.ToLower(strings.TrimSpace(rawNat)) {
+		case "true":
+			req.NatGatewayEnabled = boolPtr(true)
+		case "false":
+			req.NatGatewayEnabled = boolPtr(false)
+		default:
+			return nil, fmt.Errorf("invalid ZKS %s value %q", ExtraInfoNatGatewayEnabledKey, rawNat)
+		}
+	}
+	if tags := buildZKSTags(cls.GetClusterBasicSettings().GetClusterTags()); tags != nil {
+		req.Tags = tags
+	}
+
+	return req, nil
+}
+
+func resolvePodSubnetIDs(cls *proto.Cluster) []string {
+	var raw []string
+	switch {
+	case len(cls.GetNetworkSettings().GetEniSubnetIDs()) > 0:
+		raw = cls.GetNetworkSettings().GetEniSubnetIDs()
+	case len(cls.GetNetworkSettings().GetSubnetSource().GetExisted().GetIds()) > 0:
+		raw = cls.GetNetworkSettings().GetSubnetSource().GetExisted().GetIds()
+	case cls.GetExtraInfo()[ExtraInfoPodSubnetIDsKey] != "":
+		raw = strings.Split(cls.GetExtraInfo()[ExtraInfoPodSubnetIDsKey], ",")
+	}
+	out := make([]string, 0, len(raw))
+	for _, id := range raw {
+		trimmed := strings.TrimSpace(id)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func buildZKSTags(raw map[string]string) *zks.TagAssociation {
+	if len(raw) == 0 {
+		return nil
+	}
+	tags := make([]*zks.Tag, 0, len(raw))
+	for k, v := range raw {
+		if k == "" {
+			continue
+		}
+		tags = append(tags, &zks.Tag{
+			Key:   stringPtr(k),
+			Value: stringPtr(v),
+		})
+	}
+	if len(tags) == 0 {
+		return nil
+	}
+	return &zks.TagAssociation{Tags: tags}
+}
+
+func newSDKConfig(opt *cloudprovider.CommonOption) (*zcommon.Config, error) {
 	if opt == nil || opt.Account == nil {
 		return nil, cloudprovider.ErrCloudCredentialLost
 	}
@@ -97,6 +360,20 @@ func NewZKSClient(opt *cloudprovider.CommonOption) (*ZKSClient, error) {
 	if opt.CommonConf.CloudInternalEnable && opt.CommonConf.CloudDomain != "" {
 		conf.Domain = opt.CommonConf.CloudDomain
 	}
+	return conf, nil
+}
+
+// ZKSClient wraps the Zenlayer ZKS SDK client.
+type ZKSClient struct {
+	client *zks.Client
+}
+
+// NewZKSClient initializes a Zenlayer ZKS client from cloudprovider CommonOption.
+func NewZKSClient(opt *cloudprovider.CommonOption) (*ZKSClient, error) {
+	conf, err := newSDKConfig(opt)
+	if err != nil {
+		return nil, err
+	}
 
 	cli, err := zks.NewClient(conf, opt.Account.SecretID, opt.Account.SecretKey)
 	if err != nil {
@@ -109,8 +386,14 @@ func NewZKSClient(opt *cloudprovider.CommonOption) (*ZKSClient, error) {
 
 // CheckServiceStatus verifies that the Zenlayer AccessKey can call the ZKS service status API.
 func (cli *ZKSClient) CheckServiceStatus() error {
+	_, err := cli.CheckServiceStatusEnabled()
+	return err
+}
+
+// CheckServiceStatusEnabled checks ZKS service status and returns whether ZKS is enabled for the account.
+func (cli *ZKSClient) CheckServiceStatusEnabled() (bool, error) {
 	if cli == nil || cli.client == nil {
-		return cloudprovider.ErrServerIsNil
+		return false, cloudprovider.ErrServerIsNil
 	}
 
 	resp, err := cli.client.DescribeKubernetesServiceStatus(zks.NewDescribeKubernetesServiceStatusRequest())
@@ -120,19 +403,18 @@ func (cli *ZKSClient) CheckServiceStatus() error {
 		if errors.As(err, &sdkErr) {
 			switch sdkErr.Code {
 			case "AUTHFAILURE_SIGNATURE_FAILURE":
-				return errors.New("zenlayer rejected the AccessKey signature, check the AccessKey ID and Secret")
+				return false, errors.New("zenlayer rejected the AccessKey signature, check the AccessKey ID and Secret")
 			case "AUTHFAILURE_UNAUTHORIZED_OPERATION":
-				return errors.New("the Zenlayer AccessKey lacks permission to query ZKS service status")
+				return false, errors.New("the Zenlayer AccessKey lacks permission to query ZKS service status")
 			}
 		}
-		return errors.New("could not verify the Zenlayer AccessKey, retry or check the Zenlayer API status")
+		return false, errors.New("could not verify the Zenlayer AccessKey, retry or check the Zenlayer API status")
 	}
 	if resp == nil || resp.Response == nil || resp.Response.Enabled == nil {
-		return errors.New("zenlayer returned an incomplete ZKS service status response")
+		return false, errors.New("zenlayer returned an incomplete ZKS service status response")
 	}
 
-	// A valid AccessKey can belong to a team that has not enabled ZKS.
-	return nil
+	return *resp.Response.Enabled, nil
 }
 
 // ListClusterRegions queries all regions supporting ZKS clusters.
@@ -153,6 +435,110 @@ func (cli *ZKSClient) ListClusterRegions() ([]*zks.ClusterRegion, error) {
 	blog.Infof("RequestId[%s] zenlayer DescribeClusterRegions response count %d",
 		utils.StringPtrToString(resp.Response.RequestId), len(resp.Response.Regions))
 	return resp.Response.Regions, nil
+}
+
+// ListClusterSpecs queries available control-plane cluster specifications in a region.
+func (cli *ZKSClient) ListClusterSpecs(region string) ([]*zks.ClusterSpecInfo, error) {
+	if cli == nil || cli.client == nil {
+		return nil, cloudprovider.ErrServerIsNil
+	}
+	if !ValidResourceID(region) {
+		return nil, fmt.Errorf("invalid ZKS region %q", region)
+	}
+
+	req := zks.NewDescribeClusterSpecsRequest()
+	req.RegionId = stringPtr(region)
+
+	resp, err := cli.client.DescribeClusterSpecs(req)
+	if err != nil {
+		blog.Errorf("zenlayer DescribeClusterSpecs region[%s] failed: %s", region, formatZKSErr(err))
+		return nil, fmt.Errorf("describe ZKS cluster specs failed: %s", formatZKSErr(err))
+	}
+	if resp == nil || resp.Response == nil {
+		return nil, cloudprovider.ErrCloudLostResponse
+	}
+
+	blog.Infof("RequestId[%s] zenlayer DescribeClusterSpecs region[%s] count[%d]",
+		utils.StringPtrToString(resp.Response.RequestId), region, len(resp.Response.Specs))
+	return resp.Response.Specs, nil
+}
+
+// ListCreatableKubernetesVersions queries Kubernetes versions available for creating clusters in a region.
+func (cli *ZKSClient) ListCreatableKubernetesVersions(region string) ([]*zks.KubernetesVersion, error) {
+	if cli == nil || cli.client == nil {
+		return nil, cloudprovider.ErrServerIsNil
+	}
+	if !ValidResourceID(region) {
+		return nil, fmt.Errorf("invalid ZKS region %q", region)
+	}
+
+	req := zks.NewDescribeKubernetesVersionsRequest()
+	req.RegionId = stringPtr(region)
+	req.QueryMode = stringPtr(KubernetesVersionQueryModeCreatable)
+
+	resp, err := cli.client.DescribeKubernetesVersions(req)
+	if err != nil {
+		blog.Errorf("zenlayer DescribeKubernetesVersions region[%s] failed: %s", region, formatZKSErr(err))
+		return nil, fmt.Errorf("describe ZKS kubernetes versions failed: %s", formatZKSErr(err))
+	}
+	if resp == nil || resp.Response == nil {
+		return nil, cloudprovider.ErrCloudLostResponse
+	}
+
+	blog.Infof("RequestId[%s] zenlayer DescribeKubernetesVersions region[%s] count[%d]",
+		utils.StringPtrToString(resp.Response.RequestId), region, len(resp.Response.Versions))
+	return resp.Response.Versions, nil
+}
+
+// CreateCluster submits a cluster creation or dry-run validation request to Zenlayer ZKS.
+func (cli *ZKSClient) CreateCluster(req *zks.CreateClusterRequest) (*zks.CreateClusterResponseParams, error) {
+	if cli == nil || cli.client == nil {
+		return nil, cloudprovider.ErrServerIsNil
+	}
+	if req == nil {
+		return nil, errors.New("ZKS CreateCluster request is nil")
+	}
+
+	resp, err := cli.client.CreateCluster(req)
+	if err != nil {
+		blog.Errorf("zenlayer CreateCluster region[%s] name[%s] dryRun[%v] failed: %s",
+			utils.StringPtrToString(req.RegionId), utils.StringPtrToString(req.ClusterName),
+			req.DryRun != nil && *req.DryRun, formatZKSErr(err))
+		return nil, fmt.Errorf("create ZKS cluster failed: %s", formatZKSErr(err))
+	}
+	if resp == nil || resp.Response == nil {
+		return nil, cloudprovider.ErrCloudLostResponse
+	}
+
+	blog.Infof("RequestId[%s] zenlayer CreateCluster region[%s] name[%s] dryRun[%v] clusterID[%s] taskID[%s]",
+		utils.StringPtrToString(resp.Response.RequestId), utils.StringPtrToString(req.RegionId),
+		utils.StringPtrToString(req.ClusterName), req.DryRun != nil && *req.DryRun,
+		utils.StringPtrToString(resp.Response.ClusterId), utils.StringPtrToString(resp.Response.TaskId))
+	return resp.Response, nil
+}
+
+// GetClusterTaskDetail queries progress and failure details for an async ZKS cluster task.
+func (cli *ZKSClient) GetClusterTaskDetail(taskID string) (*zks.DescribeClusterTaskDetailResponseParams, error) {
+	if cli == nil || cli.client == nil {
+		return nil, cloudprovider.ErrServerIsNil
+	}
+	if !ValidResourceID(taskID) {
+		return nil, fmt.Errorf("invalid ZKS task ID %q", taskID)
+	}
+
+	req := zks.NewDescribeClusterTaskDetailRequest()
+	req.TaskId = stringPtr(taskID)
+
+	resp, err := cli.client.DescribeClusterTaskDetail(req)
+	if err != nil {
+		blog.Errorf("zenlayer DescribeClusterTaskDetail taskID[%s] failed: %s", taskID, formatZKSErr(err))
+		return nil, fmt.Errorf("describe ZKS task detail[%s] failed: %s", taskID, formatZKSErr(err))
+	}
+	if resp == nil || resp.Response == nil {
+		return nil, cloudprovider.ErrCloudLostResponse
+	}
+
+	return resp.Response, nil
 }
 
 // ListClusters queries all ZKS clusters in the specified region with automatic pagination.
@@ -349,6 +735,10 @@ func collectPages[T any](fetch func(page, size int) ([]*T, *int, error)) ([]*T, 
 	}
 	return nil, errors.New("ZKS paginated response exceeded max page limit")
 }
+
+func stringPtr(v string) *string { return &v }
+
+func boolPtr(v bool) *bool { return &v }
 
 // formatZKSErr sanitizes SDK errors into code/message/requestId without leaking credentials.
 func formatZKSErr(err error) string {

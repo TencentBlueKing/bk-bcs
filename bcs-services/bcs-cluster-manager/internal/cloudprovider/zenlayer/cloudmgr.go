@@ -42,10 +42,41 @@ func init() {
 // CloudInfoManager implements cloudprovider.CloudInfoManager for Zenlayer ZKS.
 type CloudInfoManager struct{}
 
-// InitCloudClusterDefaultInfo initializes default cluster configuration.
+// InitCloudClusterDefaultInfo initializes default cluster configuration for cluster creation.
 func (c *CloudInfoManager) InitCloudClusterDefaultInfo(cls *proto.Cluster,
 	opt *cloudprovider.InitClusterConfigOption) error {
-	return cloudprovider.ErrCloudNotImplemented
+	if c == nil || cls == nil {
+		return fmt.Errorf("%s InitCloudClusterDefaultInfo request is empty", cloudName)
+	}
+	if opt == nil || opt.Cloud == nil {
+		return fmt.Errorf("%s InitCloudClusterDefaultInfo option is empty", cloudName)
+	}
+
+	if cls.ManageType == "" {
+		cls.ManageType = common.ClusterManageTypeManaged
+	}
+	if cls.NetworkType == "" {
+		cls.NetworkType = common.ClusterUnderlayNetwork
+	}
+	if cls.ClusterBasicSettings == nil {
+		cls.ClusterBasicSettings = &proto.ClusterBasicSetting{}
+	}
+	if cls.ClusterAdvanceSettings == nil {
+		cls.ClusterAdvanceSettings = &proto.ClusterAdvanceSetting{}
+	}
+	if cls.ClusterAdvanceSettings.NetworkType == "" {
+		cls.ClusterAdvanceSettings.NetworkType = api.DefaultContainerNetworkType
+	}
+	if cls.ClusterAdvanceSettings.ClusterConnectSetting == nil {
+		cls.ClusterAdvanceSettings.ClusterConnectSetting = &proto.ClusterConnectSetting{}
+	}
+	if cls.NetworkSettings == nil {
+		cls.NetworkSettings = &proto.NetworkSetting{}
+	}
+	if cls.NodeSettings == nil {
+		cls.NodeSettings = &proto.NodeSetting{}
+	}
+	return nil
 }
 
 // SyncClusterCloudInfo synchronizes cluster metadata from Zenlayer ZKS before import.
