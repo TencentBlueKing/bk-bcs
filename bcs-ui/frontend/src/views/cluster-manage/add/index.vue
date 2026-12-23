@@ -93,6 +93,7 @@ type AddClusterType = '_tke'
 | 'createAWSCloud'
 | 'createGoogleCloud'
 | 'createAzureCloud'
+| 'createZenlayerCloud'
 | 'createHuaweiCloud'
 | 'createK8S'
 | 'createVCluster'
@@ -173,6 +174,13 @@ export default defineComponent({
             title: $i18n.t('publicCloud.azure.title'),
             desc: $i18n.t('publicCloud.azure.desc'),
             type: 'createAzureCloud',
+          },
+          // Zenlayer ZKS
+          {
+            icon: 'bcs-icon-color-publiccloud',
+            title: 'Zenlayer ZKS',
+            desc: $i18n.t('createZenlayerCloud.desc'),
+            type: 'createZenlayerCloud',
           },
           // huawei
           {
@@ -313,6 +321,7 @@ export default defineComponent({
       createAWSCloud: 'CreateAWSCloudCluster',
       createAzureCloud: 'CreateAzureCloudCluster',
       createGoogleCloud: 'CreateGoogleCloudCluster',
+      createZenlayerCloud: 'CreateZenlayerCloudCluster',
       createK8S: 'createK8SCluster',
       createVCluster: 'createVCluster',
       createClusternet: 'createClusternetCluster',

@@ -18,6 +18,8 @@ const CreateAWSCloudCluster = () => import(/* webpackChunkName: 'cluster' */'@/v
 const CreateAzureCloudCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/create/azure-cloud/index.vue');
 // 创建谷歌云集群
 const CreateGoogleCloudCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/create/google-cloud/index.vue');
+// 创建Zenlayer ZKS集群
+const CreateZenlayerCloudCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/create/zenlayer-cloud/index.vue');
 // 创建联邦集群
 const createClusternetCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/create/clusternet.vue');
 
@@ -191,6 +193,16 @@ export default [
     path: 'clusters/cloud/google',
     name: 'CreateGoogleCloudCluster',
     component: CreateGoogleCloudCluster,
+    meta: {
+      menuId: 'CLUSTER',
+      hideMenu: true,
+    },
+  },
+  // 创建Zenlayer ZKS集群
+  {
+    path: 'clusters/cloud/zenlayer',
+    name: 'CreateZenlayerCloudCluster',
+    component: CreateZenlayerCloudCluster,
     meta: {
       menuId: 'CLUSTER',
       hideMenu: true,

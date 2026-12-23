@@ -1,0 +1,204 @@
+<template>
+  <BcsContent
+    :padding="0"
+    class="add-zenlayer-cluster"
+    :title="$t('cluster.button.addCluster')"
+    :desc="$t('generic.title.createPublicCluster')">
+    <div class="h-full pt-[8px] bg-[#f0f1f5]">
+      <bcs-tab
+        :label-height="42"
+        :validate-active="false"
+        :active.sync="activeTabName"
+        type="card-tab"
+        class="h-full">
+        <!-- 基本信息 -->
+        <bcs-tab-panel :name="steps[0].name">
+          <template #label>
+            <StepTabLabel
+              :title="$t('generic.title.basicInfo1')"
+              :step-num="1"
+              :active="activeTabName === steps[0].name"
+              :is-error="steps[0].isErr" />
+          </template>
+          <BasicInfo
+            :cloud-i-d="cloudID"
+            ref="basicRef"
+            @next="nextStep"
+            @cancel="handleCancel" />
+        </bcs-tab-panel>
+        <!-- 网络配置 -->
+        <bcs-tab-panel :name="steps[1].name" :disabled="steps[1].disabled">
+          <template #label>
+            <StepTabLabel
+              :title="$t('cluster.detail.title.network')"
+              :step-num="2"
+              :active="activeTabName === steps[1].name"
+              :disabled="steps[1].disabled"
+              :is-error="steps[1].isErr" />
+          </template>
+          <Network
+            :region="clusterData.region"
+            :cloud-account-i-d="clusterData.cloudAccountID"
+            :cloud-i-d="cloudID"
+            :submitting="submitting"
+            ref="netRef"
+            @pre="preStep"
+            @confirm="handleShowConfirmDialog"
+            @cancel="handleCancel" />
+        </bcs-tab-panel>
+      </bcs-tab>
+    </div>
+  </BcsContent>
+</template>
+<script lang="ts" setup>
+import { merge } from 'lodash';
+import { computed, ref, watch } from 'vue';
+
+import BasicInfo from './basic.vue';
+import Network from './network.vue';
+
+import { createCluster } from '@/api/modules/cluster-manager';
+import $bkMessage from '@/common/bkmagic';
+import $bkInfo from '@/components/bk-magic-2.0/bk-info';
+import BcsContent from '@/components/layout/Content.vue';
+import { useProject } from '@/composables/use-app';
+import $i18n from '@/i18n/i18n-setup';
+import $router from '@/router';
+import $store from '@/store';
+import StepTabLabel from '@/views/cluster-manage/add/components/step-tab-label.vue';
+
+const cloudID: CloudID = 'zenlayer';
+
+const steps = ref([
+  { name: 'basicInfo', disabled: false, isErr: false },
+  { name: 'network', disabled: true, isErr: false },
+]);
+
+const activeTabName = ref<typeof steps.value[number]['name']>('basicInfo');
+const clusterData = ref<Record<string, any>>({});
+
+watch(activeTabName, () => {
+  const tabItem = steps.value.find(item => item.name === activeTabName.value);
+  if (tabItem) {
+    tabItem.isErr = false;
+  }
+});
+
+const preStep = () => {
+  const index = steps.value.findIndex(step => activeTabName.value === step.name);
+  if (index > 0) {
+    activeTabName.value = steps.value[index - 1].name;
+  }
+};
+
+const nextStep = (data: Record<string, any> = {}) => {
+  clusterData.value = merge({}, clusterData.value, data);
+  const index = steps.value.findIndex(step => activeTabName.value === step.name);
+  if (index > -1 && index + 1 < steps.value.length) {
+    steps.value[index + 1].disabled = false;
+    activeTabName.value = steps.value[index + 1].name;
+  }
+};
+
+const handleCancel = () => {
+  $router.back();
+};
+
+const basicRef = ref<any>();
+const netRef = ref<any>();
+const validate = async () => {
+  const list = [
+    basicRef.value.validate().then((result: boolean) => {
+      steps.value[0].isErr = !result;
+      return result;
+    }),
+    netRef.value.validate().then((result: boolean) => {
+      steps.value[1].isErr = !result;
+      return result;
+    }),
+  ];
+  const data = await Promise.all(list);
+  return data.every(result => !!result);
+};
+
+const submitting = ref(false);
+const { curProject } = useProject();
+const user = computed(() => $store.state.user);
+
+const handleShowConfirmDialog = async (networkPayload: Record<string, any> = {}) => {
+  clusterData.value = merge({}, clusterData.value, networkPayload);
+  const valid = await validate();
+  if (!valid) return;
+
+  $bkInfo({
+    type: 'warning',
+    clsName: 'custom-info-confirm',
+    title: $i18n.t('cluster.create.button.confirmCreateCluster.text'),
+    defaultInfo: true,
+    confirmFn: async () => {
+      await handleCreateCluster(networkPayload);
+    },
+  });
+};
+
+const handleCreateCluster = async (networkPayload: Record<string, any>) => {
+  submitting.value = true;
+  const params = merge(
+    {
+      projectID: curProject.value.projectID,
+      businessID: String(curProject.value.businessID),
+      provider: cloudID,
+      engineType: 'k8s',
+      isExclusive: true,
+      clusterType: 'single',
+      manageType: 'MANAGED_CLUSTER',
+      clusterCategory: 'builder',
+      creator: user.value.username,
+    },
+    clusterData.value,
+    networkPayload,
+  );
+  // Ensure auto-network mode omits VPC/subnet fields even if the user switched back from existing VPC.
+  if (!networkPayload.vpcID) {
+    params.vpcID = '';
+    if (params.clusterBasicSettings) {
+      params.clusterBasicSettings.subnetID = '';
+    }
+    if (params.networkSettings) {
+      params.networkSettings.eniSubnetIDs = [];
+    }
+  }
+  const result = await createCluster(params).catch(() => false);
+  submitting.value = false;
+  if (result) {
+    $bkMessage({
+      theme: 'success',
+      message: $i18n.t('generic.msg.success.deliveryTask'),
+    });
+    $router.push({
+      name: 'clusterMain',
+      params: {
+        highlightClusterId: result?.clusterID,
+      },
+    });
+  }
+};
+</script>
+<style lang="postcss" scoped>
+>>> .bk-tab-header {
+  padding: 0 8px;
+}
+>>> .bk-tab-section {
+  overflow: auto;
+  height: calc(100% - 80px);
+}
+>>> .k8s-form .bk-form-content {
+  max-width: 600px;
+  padding-right: 24px;
+}
+.add-zenlayer-cluster {
+  >>> .bk-form-item + .bk-form-item {
+    margin-top: 24px;
+  }
+}
+</style>

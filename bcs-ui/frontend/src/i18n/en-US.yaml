@@ -3805,6 +3805,32 @@ googleCloud:
     onlySupportJsonFile: >-
       Only the json file generated when a service account is created is
       supported
+createZenlayerCloud:
+  desc: Create a new managed ZKS cluster using a Zenlayer cloud account
+  label:
+    clusterSpec: Control plane spec
+    networkMode: Network mode
+    clusterSubnet: Cluster subnet
+    podSubnets: Pod subnets
+    securityGroup: Security group
+    serviceCidr: Service CIDR
+    proxyMode: Enable IPVS
+    platformDefault: Platform default
+    endpointPublicAccess: Public API Server access
+    natGatewayEnabled: NAT gateway egress
+  networkMode:
+    auto: Auto-create VPC and subnets
+    existing: Use existing VPC and subnets
+  placeholder:
+    clusterName: 1-63 chars; letters, digits, Chinese, or '-', cannot start with '-'
+    clusterSpec: Enter the Zenlayer ZKS control plane spec code
+    version: Select or enter a Kubernetes version
+    podSubnets: Select 1 to 5 Pod subnets
+    securityGroup: Optional; auto-created by ZKS if omitted
+    serviceCidr: Optional; platform default CIDR if omitted
+  validate:
+    clusterName: Must be 1-63 characters and cannot start with '-'
+    podSubnets: Select 1 to 5 Pod subnets when using an existing VPC
 importZenlayerCloud:
   title: Import a public cloud cluster - Zenlayer ZKS
   desc: Import an existing ZKS cluster using a Zenlayer cloud account

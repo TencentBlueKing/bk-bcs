@@ -3075,6 +3075,32 @@ googleCloud:
       desc: >-
         当前集群规格最多管理15000个节点, 超过5000个节点需联系GKE服务团队提升集群配额, 20万个Pod, 40万个容器,
         每个节点池最多支持1000个节点, 每个节点最多支持256个Pod
+createZenlayerCloud:
+  desc: 通过 Zenlayer 云账号创建新的托管 ZKS 集群
+  label:
+    clusterSpec: 控制面规格
+    networkMode: 网络模式
+    clusterSubnet: 集群子网
+    podSubnets: Pod 子网
+    securityGroup: 安全组
+    serviceCidr: Service CIDR
+    proxyMode: 启用 IPVS
+    platformDefault: 平台默认
+    endpointPublicAccess: API Server 公网访问
+    natGatewayEnabled: NAT 公网出口
+  networkMode:
+    auto: 自动创建 VPC 与子网
+    existing: 使用已有 VPC 与子网
+  placeholder:
+    clusterName: 1~63个字符，可包含字母、数字、中文和短划线，不能以短划线开头
+    clusterSpec: 请输入 Zenlayer ZKS 控制面规格代码
+    version: 请选择或输入 Kubernetes 版本
+    podSubnets: 请选择 1~5 个 Pod 子网
+    securityGroup: 可选，留空由 ZKS 自动创建
+    serviceCidr: 可选，留空使用平台默认网段
+  validate:
+    clusterName: 1~63个字符且不能以短划线开头
+    podSubnets: 使用已有 VPC 时须选择 1~5 个 Pod 子网
 importZenlayerCloud:
   title: 导入公有云集群 - Zenlayer ZKS
   desc: 通过 Zenlayer 云账号导入已有的 ZKS 集群
