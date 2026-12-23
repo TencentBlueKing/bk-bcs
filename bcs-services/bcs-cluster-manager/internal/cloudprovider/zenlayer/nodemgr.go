@@ -64,8 +64,9 @@ func (nm *NodeManager) GetCloudRegions(opt *cloudprovider.CommonOption) ([]*prot
 			name = regionID
 		}
 		regions = append(regions, &proto.RegionInfo{
-			Region:     regionID,
-			RegionName: name,
+			Region:      regionID,
+			RegionName:  name,
+			RegionState: "AVAILABLE",
 		})
 	}
 	return regions, nil

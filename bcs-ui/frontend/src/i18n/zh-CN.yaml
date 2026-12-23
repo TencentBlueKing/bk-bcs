@@ -3082,6 +3082,15 @@ importZenlayerCloud:
     nodemanArea: 管控区域
   button:
     test: 连通性测试
+zenlayerDetail:
+  clusterSubnet: 集群子网 ID
+  podSubnets: Pod 子网
+  proxyMode: kube-proxy 模式
+  defaultMode: 默认
+  natGateway: NAT 网关
+  managedDesc: 由 Zenlayer ZKS 管理 Kubernetes 控制面
+  controlPlaneSpec: 控制面规格
+  apiServerAccess: API Server 访问方式
 importTencentCloud:
   title: 导入公有云集群 - 腾讯云
 importGoogleCloud:

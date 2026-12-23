@@ -17,12 +17,16 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 
 	proto "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider/zenlayer/api"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/clusterops"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/common"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/options"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/utils"
 )
 
@@ -171,7 +175,64 @@ func (c *Cluster) DeleteVirtualCluster(cls *proto.Cluster,
 
 // GetCluster retrieves cluster details from cloud provider.
 func (c *Cluster) GetCluster(cloudID string, opt *cloudprovider.GetClusterOption) (*proto.Cluster, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if !api.ValidResourceID(cloudID) || opt == nil || opt.Cluster == nil {
+		return nil, fmt.Errorf("%s GetCluster invalid cluster ID or option", cloudName)
+	}
+	cli, err := api.NewZKSClient(&opt.CommonOption)
+	if err != nil {
+		return nil, err
+	}
+	info, err := cli.GetClusterDetail(cloudID)
+	if err != nil {
+		return nil, err
+	}
+
+	syncClusterMetaFromZKS(opt.Cluster, info, nil)
+	syncClusterRuntime(opt.Cluster)
+	return opt.Cluster, nil
+}
+
+// Node access can lag behind import. Keep the last known runtime until nodes are reachable.
+func syncClusterRuntime(cls *proto.Cluster) {
+	if cls == nil {
+		return
+	}
+	if cls.ClusterAdvanceSettings == nil {
+		cls.ClusterAdvanceSettings = &proto.ClusterAdvanceSetting{}
+	}
+	opts, model := options.GetGlobalCMOptions(), cloudprovider.GetStorageModel()
+	if cls.ClusterID == "" || opts == nil || model == nil {
+		blog.Warnf("zenlayer GetCluster[%s] cluster client is not ready", cls.ClusterID)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	nodes, err := clusterops.NewK8SOperator(opts, model).ListClusterNodes(ctx, cls.ClusterID)
+	if err != nil {
+		blog.Warnf("zenlayer GetCluster[%s] failed to list nodes for runtime discovery: %v", cls.ClusterID, err)
+		return
+	}
+
+	versions := make(map[string]string)
+	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		name, version, ok := strings.Cut(node.Status.NodeInfo.ContainerRuntimeVersion, "://")
+		name = strings.ToLower(strings.TrimSpace(name))
+		version = strings.TrimSpace(version)
+		if ok && name != "" && version != "" && versions[name] == "" {
+			versions[name] = version
+		}
+	}
+	for _, name := range []string{common.ContainerdRuntime, common.DockerContainerRuntime} {
+		if version := versions[name]; version != "" {
+			cls.ClusterAdvanceSettings.ContainerRuntime = name
+			cls.ClusterAdvanceSettings.RuntimeVersion = version
+			return
+		}
+	}
+	blog.Warnf("zenlayer GetCluster[%s] no runtime found on %d nodes", cls.ClusterID, len(nodes))
 }
 
 // CheckClusterCidrAvailable checks whether cluster CIDR is available.
