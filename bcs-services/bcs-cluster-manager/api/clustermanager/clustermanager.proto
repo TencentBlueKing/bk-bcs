@@ -1248,6 +1248,24 @@ service ClusterManager {
       summary : "查询cloud地域集群列表"
     };
   }
+  rpc ListCloudClusterSpecs(ListCloudClusterSpecsRequest) returns (ListCloudClusterSpecsResponse) {
+    option (google.api.http) = {
+      get : "/clustermanager/v1/clouds/{cloudID}/clusterspecs"
+    };
+    option (grpc.gateway.protoc_gen_swagger.options.openapiv2_operation) = {
+      description : "查询cloud地域可选控制面规格列表"
+      summary : "查询cloud地域可选控制面规格列表"
+    };
+  }
+  rpc ListCloudKubernetesVersions(ListCloudKubernetesVersionsRequest) returns (ListCloudKubernetesVersionsResponse) {
+    option (google.api.http) = {
+      get : "/clustermanager/v1/clouds/{cloudID}/kubernetesversions"
+    };
+    option (grpc.gateway.protoc_gen_swagger.options.openapiv2_operation) = {
+      description : "查询cloud地域可创建Kubernetes版本列表"
+      summary : "查询cloud地域可创建Kubernetes版本列表"
+    };
+  }
   rpc ListCloudVpcs(ListCloudVpcsRequest) returns (ListCloudVpcsResponse) {
     option (google.api.http) = {
       get : "/clustermanager/v1/clouds/{cloudID}/vpcs"
@@ -16603,5 +16621,179 @@ message UpdateTemplateConfigResponse {
   bool result = 3 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
     title : "result",
     description : "返回操作结果"
+  }];
+}
+
+message CloudClusterSpecInfo {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "CloudClusterSpecInfo"
+      description : "云集群控制面规格信息"
+    }
+  };
+
+  string clusterSpec = 1 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "clusterSpec",
+    description : "控制面规格代码"
+  }];
+  string specName = 2 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "specName",
+    description : "规格展示名称"
+  }];
+  string description = 3 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "description",
+    description : "规格说明"
+  }];
+  uint32 podRate = 4 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "podRate",
+    description : "标称 Pod 调度速率（个/秒）"
+  }];
+  uint32 apiServerMaxInflightRequests = 5 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "apiServerMaxInflightRequests",
+    description : "API Server 并发请求数上限"
+  }];
+  uint32 etcdStorageGiB = 6 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "etcdStorageGiB",
+    description : "etcd 存储大小（GiB）"
+  }];
+  double unitPrice = 7 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "unitPrice",
+    description : "单元原始价格"
+  }];
+  double discountUnitPrice = 8 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "discountUnitPrice",
+    description : "单元折后价格"
+  }];
+  string chargeUnit = 9 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "chargeUnit",
+    description : "计价单元"
+  }];
+  bool hasPrice = 10 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "hasPrice",
+    description : "当前地域是否返回价格信息"
+  }];
+}
+
+message ListCloudClusterSpecsRequest {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "ListCloudClusterSpecsRequest"
+      description : "查询cloud地域可选控制面规格请求"
+      required : [ "cloudID", "accountID", "region" ]
+    }
+  };
+
+  string cloudID = 1 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "cloudID",
+    description : "云信息"
+  },(validate.rules).string = {min_len : 2}];
+  string accountID = 2 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "accountID",
+    description : "云凭证ID"
+  },(validate.rules).string = {min_len : 2}];
+  string region = 3 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "region",
+    description : "地域信息"
+  },(validate.rules).string = {min_len : 2}];
+}
+
+message ListCloudClusterSpecsResponse {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "ListCloudClusterSpecsResponse"
+      description : "查询cloud地域可选控制面规格响应"
+    }
+  };
+
+  uint32 code = 1 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "code",
+    description : "返回错误码"
+  }];
+  string message = 2 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "message",
+    description : "返回错误信息"
+  }];
+  bool result = 3 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "result",
+    description : "返回结果"
+  }];
+  repeated CloudClusterSpecInfo data = 4 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "data",
+    description : "可选控制面规格列表"
+  }];
+}
+
+message CloudKubernetesVersionInfo {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "CloudKubernetesVersionInfo"
+      description : "云可创建Kubernetes版本信息"
+    }
+  };
+
+  string version = 1 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "version",
+    description : "Kubernetes 版本"
+  }];
+  bool creatable = 2 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "creatable",
+    description : "是否可新建集群"
+  }];
+  string releaseTime = 3 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "releaseTime",
+    description : "发布时间"
+  }];
+  string expirationTime = 4 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "expirationTime",
+    description : "停止维护时间"
+  }];
+}
+
+message ListCloudKubernetesVersionsRequest {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "ListCloudKubernetesVersionsRequest"
+      description : "查询cloud地域可创建Kubernetes版本请求"
+      required : [ "cloudID", "accountID", "region" ]
+    }
+  };
+
+  string cloudID = 1 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "cloudID",
+    description : "云信息"
+  },(validate.rules).string = {min_len : 2}];
+  string accountID = 2 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "accountID",
+    description : "云凭证ID"
+  },(validate.rules).string = {min_len : 2}];
+  string region = 3 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "region",
+    description : "地域信息"
+  },(validate.rules).string = {min_len : 2}];
+}
+
+message ListCloudKubernetesVersionsResponse {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "ListCloudKubernetesVersionsResponse"
+      description : "查询cloud地域可创建Kubernetes版本响应"
+    }
+  };
+
+  uint32 code = 1 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "code",
+    description : "返回错误码"
+  }];
+  string message = 2 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "message",
+    description : "返回错误信息"
+  }];
+  bool result = 3 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "result",
+    description : "返回结果"
+  }];
+  repeated CloudKubernetesVersionInfo data = 4 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title : "data",
+    description : "可创建Kubernetes版本列表"
   }];
 }

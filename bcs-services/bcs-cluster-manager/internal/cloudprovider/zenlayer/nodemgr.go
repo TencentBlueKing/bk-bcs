@@ -15,6 +15,7 @@ package zenlayer
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	proto "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
@@ -188,4 +189,100 @@ func (nm *NodeManager) ListNodePublicPrefixs(
 func (nm *NodeManager) ListImportClusterNodes(ips []string,
 	opt *cloudprovider.ListNodesOption) ([]*proto.Node, error) {
 	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// ListClusterSpecs queries available ZKS control-plane specifications for the given region.
+// Implements optional cloudprovider.ClusterMetadataManager.
+func (nm *NodeManager) ListClusterSpecs(opt *cloudprovider.CommonOption) ([]*proto.CloudClusterSpecInfo, error) {
+	if opt == nil || opt.Account == nil || !api.ValidResourceID(opt.Region) {
+		return nil, fmt.Errorf("%s ListClusterSpecs lost valid credential or region info", cloudName)
+	}
+
+	cli, err := api.NewZKSClient(opt)
+	if err != nil {
+		return nil, err
+	}
+
+	items, err := cli.ListClusterSpecs(opt.Region)
+	if err != nil {
+		return nil, err
+	}
+
+	specs := make([]*proto.CloudClusterSpecInfo, 0, len(items))
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		code := strings.TrimSpace(utils.StringPtrToString(item.ClusterSpec))
+		if !api.ValidClusterSpec(code) {
+			continue
+		}
+		name := strings.TrimSpace(utils.StringPtrToString(item.SpecName))
+		if name == "" {
+			name = code
+		}
+		spec := &proto.CloudClusterSpecInfo{
+			ClusterSpec: code,
+			SpecName:    name,
+			Description: strings.TrimSpace(utils.StringPtrToString(item.Description)),
+		}
+		if item.PodRate != nil && *item.PodRate > 0 {
+			spec.PodRate = uint32(*item.PodRate)
+		}
+		if item.ApiServerMaxInflightRequests != nil && *item.ApiServerMaxInflightRequests > 0 {
+			spec.ApiServerMaxInflightRequests = uint32(*item.ApiServerMaxInflightRequests)
+		}
+		if item.EtcdStorageGiB != nil && *item.EtcdStorageGiB > 0 {
+			spec.EtcdStorageGiB = uint32(*item.EtcdStorageGiB)
+		}
+		if item.Price != nil {
+			spec.HasPrice = true
+			if item.Price.UnitPrice != nil {
+				spec.UnitPrice = *item.Price.UnitPrice
+			}
+			if item.Price.DiscountUnitPrice != nil {
+				spec.DiscountUnitPrice = *item.Price.DiscountUnitPrice
+			}
+			spec.ChargeUnit = utils.StringPtrToString(item.Price.ChargeUnit)
+		}
+		specs = append(specs, spec)
+	}
+	return specs, nil
+}
+
+// ListKubernetesVersions queries creatable ZKS Kubernetes versions for the given region.
+// Implements optional cloudprovider.ClusterMetadataManager.
+func (nm *NodeManager) ListKubernetesVersions(
+	opt *cloudprovider.CommonOption) ([]*proto.CloudKubernetesVersionInfo, error) {
+	if opt == nil || opt.Account == nil || !api.ValidResourceID(opt.Region) {
+		return nil, fmt.Errorf("%s ListKubernetesVersions lost valid credential or region info", cloudName)
+	}
+
+	cli, err := api.NewZKSClient(opt)
+	if err != nil {
+		return nil, err
+	}
+
+	items, err := cli.ListCreatableKubernetesVersions(opt.Region)
+	if err != nil {
+		return nil, err
+	}
+
+	versions := make([]*proto.CloudKubernetesVersionInfo, 0, len(items))
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		ver := strings.TrimSpace(utils.StringPtrToString(item.Version))
+		if ver == "" {
+			continue
+		}
+		versions = append(versions, &proto.CloudKubernetesVersionInfo{
+			Version:        ver,
+			Creatable:      item.Creatable != nil && *item.Creatable,
+			ReleaseTime:    utils.StringPtrToString(item.ReleaseTime),
+			ExpirationTime: utils.StringPtrToString(item.ExpirationTime),
+		})
+	}
+	return versions, nil
 }

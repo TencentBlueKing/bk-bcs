@@ -82,8 +82,9 @@ const (
 )
 
 var (
-	validIDPattern         = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
-	accessKeyIDPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
+	validIDPattern          = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+	validClusterSpecPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
+	accessKeyIDPattern      = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
 	accessKeySecretPattern = regexp.MustCompile(`^[!-~]{1,256}$`)
 	allowedServiceCIDRs    = []netip.Prefix{
 		netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 0, 0, 0}), 8),
@@ -96,6 +97,11 @@ var (
 // ValidResourceID checks whether a Zenlayer region or cluster identifier matches expected format.
 func ValidResourceID(id string) bool {
 	return validIDPattern.MatchString(id)
+}
+
+// ValidClusterSpec checks whether a Zenlayer ZKS clusterSpec code (e.g. "zks.cluster.usr.std") is valid.
+func ValidClusterSpec(spec string) bool {
+	return validClusterSpecPattern.MatchString(spec)
 }
 
 // ValidateAccountCredentials validates the local format of Zenlayer AccessKey credentials.
@@ -213,7 +219,7 @@ func BuildCreateClusterRequest(cls *proto.Cluster, clientToken string, dryRun bo
 		return nil, err
 	}
 	clusterSpec := strings.TrimSpace(cls.GetClusterBasicSettings().GetClusterLevel())
-	if !ValidResourceID(clusterSpec) {
+	if !ValidClusterSpec(clusterSpec) {
 		return nil, errors.New("a valid ZKS clusterSpec (clusterBasicSettings.clusterLevel) is required")
 	}
 	k8sVersion := strings.TrimSpace(cls.GetClusterBasicSettings().GetVersion())

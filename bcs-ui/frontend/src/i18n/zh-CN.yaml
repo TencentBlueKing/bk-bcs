@@ -3079,6 +3079,7 @@ createZenlayerCloud:
   desc: 通过 Zenlayer 云账号创建新的托管 ZKS 集群
   label:
     clusterSpec: 控制面规格
+    noPrice: 暂未定价
     networkMode: 网络模式
     clusterSubnet: 集群子网
     podSubnets: Pod 子网
@@ -3093,8 +3094,8 @@ createZenlayerCloud:
     existing: 使用已有 VPC 与子网
   placeholder:
     clusterName: 1~63个字符，可包含字母、数字、中文和短划线，不能以短划线开头
-    clusterSpec: 请输入 Zenlayer ZKS 控制面规格代码
-    version: 请选择或输入 Kubernetes 版本
+    clusterSpec: 请选择控制面规格
+    version: 请选择 Kubernetes 版本
     podSubnets: 请选择 1~5 个 Pod 子网
     securityGroup: 可选，留空由 ZKS 自动创建
     serviceCidr: 可选，留空使用平台默认网段

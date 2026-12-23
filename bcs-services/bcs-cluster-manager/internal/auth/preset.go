@@ -291,6 +291,8 @@ var ActionPermissions = map[string]string{
 	"ClusterManager.GetCloudRegions":          cloudaccount.CanUseCloudAccountOperation,
 	"ClusterManager.GetCloudRegionZones":      cloudaccount.CanUseCloudAccountOperation,
 	"ClusterManager.ListCloudRegionCluster":   cloudaccount.CanUseCloudAccountOperation,
+	"ClusterManager.ListCloudClusterSpecs":    cloudaccount.CanUseCloudAccountOperation,
+	"ClusterManager.ListCloudKubernetesVersions": cloudaccount.CanUseCloudAccountOperation,
 	"ClusterManager.ListCloudSubnets":         cloudaccount.CanUseCloudAccountOperation,
 	"ClusterManager.ListCloudSecurityGroups":  cloudaccount.CanUseCloudAccountOperation,
 	"ClusterManager.ListCloudInstanceTypes":   cloudaccount.CanUseCloudAccountOperation,

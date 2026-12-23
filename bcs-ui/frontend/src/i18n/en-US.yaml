@@ -3809,6 +3809,7 @@ createZenlayerCloud:
   desc: Create a new managed ZKS cluster using a Zenlayer cloud account
   label:
     clusterSpec: Control plane spec
+    noPrice: Pricing unavailable
     networkMode: Network mode
     clusterSubnet: Cluster subnet
     podSubnets: Pod subnets
@@ -3823,8 +3824,8 @@ createZenlayerCloud:
     existing: Use existing VPC and subnets
   placeholder:
     clusterName: 1-63 chars; letters, digits, Chinese, or '-', cannot start with '-'
-    clusterSpec: Enter the Zenlayer ZKS control plane spec code
-    version: Select or enter a Kubernetes version
+    clusterSpec: Select a control plane spec
+    version: Select a Kubernetes version
     podSubnets: Select 1 to 5 Pod subnets
     securityGroup: Optional; auto-created by ZKS if omitted
     serviceCidr: Optional; platform default CIDR if omitted

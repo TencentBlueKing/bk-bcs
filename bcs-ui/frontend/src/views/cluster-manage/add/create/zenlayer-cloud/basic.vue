@@ -72,10 +72,36 @@
         property="clusterBasicSettings.clusterLevel"
         error-display-type="normal"
         required>
-        <bcs-input
-          :maxlength="128"
-          v-model.trim="basicInfo.clusterBasicSettings.clusterLevel"
-          :placeholder="$t('createZenlayerCloud.placeholder.clusterSpec')" />
+        <bcs-select
+          :loading="specLoading"
+          :clearable="false"
+          :disabled="!basicInfo.region"
+          searchable
+          v-model="basicInfo.clusterBasicSettings.clusterLevel"
+          :placeholder="$t('createZenlayerCloud.placeholder.clusterSpec')">
+          <bcs-option
+            v-for="item in specList"
+            :key="item.clusterSpec"
+            :id="item.clusterSpec"
+            :name="formatSpecLabel(item)">
+            <div class="flex flex-col py-[4px] leading-[18px]">
+              <div class="flex items-center justify-between">
+                <span class="font-medium">{{ item.specName || item.clusterSpec }}</span>
+                <span class="text-[11px] text-[#979BA5]">
+                  {{
+                    item.hasPrice
+                      ? `${item.discountUnitPrice} / ${item.chargeUnit}`
+                      : $t('createZenlayerCloud.label.noPrice')
+                  }}
+                </span>
+              </div>
+              <div class="text-[11px] text-[#979BA5]">
+                {{ item.clusterSpec }} · etcd {{ item.etcdStorageGiB }}GiB
+                · API {{ item.apiServerMaxInflightRequests }} · Pod {{ item.podRate }}/s
+              </div>
+            </div>
+          </bcs-option>
+        </bcs-select>
       </bk-form-item>
       <bk-form-item
         :label="$t('cluster.create.label.clusterVersion')"
@@ -83,17 +109,17 @@
         error-display-type="normal"
         required>
         <bcs-select
-          :loading="templateLoading"
+          :loading="versionLoading"
           :clearable="false"
+          :disabled="!basicInfo.region"
           searchable
-          allow-create
           v-model="basicInfo.clusterBasicSettings.version"
           :placeholder="$t('createZenlayerCloud.placeholder.version')">
           <bcs-option
-            v-for="ver in versionList"
-            :key="ver"
-            :id="ver"
-            :name="ver" />
+            v-for="item in versionList"
+            :key="item.version"
+            :id="item.version"
+            :name="item.version" />
         </bcs-select>
       </bk-form-item>
       <bk-form-item
@@ -126,7 +152,11 @@
 <script lang="ts" setup>
 import { computed, onBeforeMount, ref, watch } from 'vue';
 
-import { cloudDetail, cloudRegionByAccount } from '@/api/modules/cluster-manager';
+import {
+  cloudClusterSpecs,
+  cloudKubernetesVersions,
+  cloudRegionByAccount,
+} from '@/api/modules/cluster-manager';
 import SelectExtension from '@/components/select-extension.vue';
 import $i18n from '@/i18n/i18n-setup';
 import $router from '@/router';
@@ -201,17 +231,71 @@ const cloudTokenLink = computed(() => {
   return href;
 });
 
-// 云模板详情（可用 K8s 版本）
-const templateLoading = ref(false);
-const versionList = ref<string[]>([]);
-const handleGetCloudDetail = async () => {
-  templateLoading.value = true;
-  const detail = await cloudDetail({ $cloudId: props.cloudID }).catch(() => null);
-  versionList.value = detail?.clusterManagement?.availableVersion || [];
-  if (!basicInfo.value.clusterBasicSettings.version && versionList.value.length > 0) {
-    [basicInfo.value.clusterBasicSettings.version] = versionList.value;
+// 控制面规格与可创建 K8s 版本（按地域动态查询）
+interface IClusterSpecItem {
+  clusterSpec: string;
+  specName: string;
+  description: string;
+  podRate: number;
+  apiServerMaxInflightRequests: number;
+  etcdStorageGiB: number;
+  discountUnitPrice: number;
+  chargeUnit: string;
+  hasPrice: boolean;
+}
+interface IK8sVersionItem {
+  version: string;
+  creatable: boolean;
+}
+
+const formatSpecLabel = (item: IClusterSpecItem) => (
+  item.specName && item.specName !== item.clusterSpec
+    ? `${item.specName} (${item.clusterSpec})`
+    : item.clusterSpec
+);
+
+const specLoading = ref(false);
+const specList = ref<IClusterSpecItem[]>([]);
+const versionLoading = ref(false);
+const versionList = ref<IK8sVersionItem[]>([]);
+let metadataVersion = 0;
+
+const handleGetClusterMetadata = async () => {
+  const { cloudAccountID, region } = basicInfo.value;
+  metadataVersion += 1;
+  const reqVersion = metadataVersion;
+  specList.value = [];
+  versionList.value = [];
+  basicInfo.value.clusterBasicSettings.clusterLevel = '';
+  basicInfo.value.clusterBasicSettings.version = '';
+  if (!cloudAccountID || !region) return;
+
+  specLoading.value = true;
+  versionLoading.value = true;
+  const [specs, versions] = await Promise.all([
+    cloudClusterSpecs({
+      $cloudId: props.cloudID,
+      accountID: cloudAccountID,
+      region,
+    }).catch(() => []),
+    cloudKubernetesVersions({
+      $cloudId: props.cloudID,
+      accountID: cloudAccountID,
+      region,
+    }).catch(() => []),
+  ]);
+  if (reqVersion !== metadataVersion) return;
+
+  specList.value = specs || [];
+  if (specList.value.length > 0) {
+    basicInfo.value.clusterBasicSettings.clusterLevel = specList.value[0].clusterSpec;
   }
-  templateLoading.value = false;
+  versionList.value = versions || [];
+  if (versionList.value.length > 0) {
+    basicInfo.value.clusterBasicSettings.version = versionList.value[0].version;
+  }
+  specLoading.value = false;
+  versionLoading.value = false;
 };
 
 // 区域列表
@@ -237,6 +321,10 @@ watch(() => basicInfo.value.cloudAccountID, () => {
   handleGetRegionList();
 });
 
+watch(() => basicInfo.value.region, () => {
+  handleGetClusterMetadata();
+});
+
 const validate = async () => {
   const result = await formRef.value?.validate().catch(() => false);
   return !!result;
@@ -257,7 +345,6 @@ const handleCancel = () => {
 
 onBeforeMount(() => {
   handleGetAccountsList();
-  handleGetCloudDetail();
 });
 
 defineExpose({

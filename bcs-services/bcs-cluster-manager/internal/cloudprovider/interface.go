@@ -275,6 +275,15 @@ type NodeManager interface {
 	ListImportClusterNodes(ips []string, opt *ListNodesOption) ([]*proto.Node, error)
 }
 
+// ClusterMetadataManager is an optional interface implemented by cloud providers
+// that support dynamically querying control-plane specs and creatable Kubernetes versions.
+type ClusterMetadataManager interface {
+	// ListClusterSpecs returns available control-plane cluster specifications for opt.Region.
+	ListClusterSpecs(opt *CommonOption) ([]*proto.CloudClusterSpecInfo, error)
+	// ListKubernetesVersions returns creatable Kubernetes versions for opt.Region.
+	ListKubernetesVersions(opt *CommonOption) ([]*proto.CloudKubernetesVersionInfo, error)
+}
+
 // CloudValidateManager validate interface for check cloud resourceInfo
 type CloudValidateManager interface {
 	// CreateClusterValidate create cluster validate
