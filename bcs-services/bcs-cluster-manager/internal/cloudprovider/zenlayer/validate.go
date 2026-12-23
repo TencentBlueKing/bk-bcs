@@ -15,16 +15,23 @@ package zenlayer
 
 import (
 	"errors"
+	"fmt"
+	"sync"
 
 	proto "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider/zenlayer/api"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/options"
 )
 
 const cloudName = "zenlayer"
 
+var validateMgr sync.Once
+
 func init() {
-	cloudprovider.InitCloudValidateManager(cloudName, &CloudValidateManager{})
+	validateMgr.Do(func() {
+		cloudprovider.InitCloudValidateManager(cloudName, &CloudValidateManager{})
+	})
 }
 
 // CloudValidateManager validates Zenlayer cloud accounts.
@@ -56,11 +63,21 @@ func (c *CloudValidateManager) DeleteNodesFromClusterValidate(req *proto.DeleteN
 
 // CreateCloudAccountValidate create cloud account validate
 func (c *CloudValidateManager) CreateCloudAccountValidate(account *proto.Account) error {
-	return validateAccessKey(account, newZKSConfig())
+	if c == nil || account == nil {
+		return fmt.Errorf("%s CreateCloudAccountValidate account is null", cloudName)
+	}
+	client, err := api.NewZKSClient(&cloudprovider.CommonOption{Account: account})
+	if err != nil {
+		return err
+	}
+	return client.CheckServiceStatus()
 }
 
 // ImportCloudAccountValidate import cloud account validate
 func (c *CloudValidateManager) ImportCloudAccountValidate(account *proto.Account) error {
+	if c == nil || account == nil {
+		return fmt.Errorf("%s ImportCloudAccountValidate account is null", cloudName)
+	}
 	if opts := options.GetGlobalCMOptions(); opts == nil || !opts.Encrypt.Enabled {
 		return errors.New("credential encryption must be enabled to store a Zenlayer cloud account")
 	}
