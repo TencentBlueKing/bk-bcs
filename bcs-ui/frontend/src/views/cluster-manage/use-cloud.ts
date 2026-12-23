@@ -98,6 +98,10 @@ export default function () {
       label: $i18n.t('provider.tencentPublicCloud'),
       className: '#bcs-icon-color-tencentcloud',
     },
+    zenlayer: {
+      label: $i18n.t('provider.zenlayer'),
+      className: '#bcs-icon-color-publiccloud',
+    },
   };
 
   const googleDiskEnum = ref([
