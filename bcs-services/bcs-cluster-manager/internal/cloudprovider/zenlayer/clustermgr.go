@@ -1,0 +1,262 @@
+/*
+ * Tencent is pleased to support the open source community by making Blueking Container Service available.
+ * Copyright (C) 2019 THL A29 Limited, a Tencent company. All rights reserved.
+ * Licensed under the MIT License (the "License"); you may not use this file except
+ * in compliance with the License. You may obtain a copy of the License at
+ * http://opensource.org/licenses/MIT
+ * Unless required by applicable law or agreed to in writing, software distributed under
+ * the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+ * either express or implied. See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package zenlayer
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
+
+	proto "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider/zenlayer/api"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/utils"
+)
+
+var clsMgr sync.Once
+
+func init() {
+	clsMgr.Do(func() {
+		cloudprovider.InitClusterManager(cloudName, &Cluster{})
+	})
+}
+
+// Cluster implements cloudprovider.ClusterManager for Zenlayer ZKS.
+type Cluster struct{}
+
+// ImportCluster builds the background task to import an existing ZKS cluster.
+func (c *Cluster) ImportCluster(cls *proto.Cluster, opt *cloudprovider.ImportClusterOption) (*proto.Task, error) {
+	if cls == nil {
+		return nil, fmt.Errorf("%s ImportCluster cluster is empty", cloudName)
+	}
+	if opt == nil || opt.Cloud == nil {
+		return nil, fmt.Errorf("%s ImportCluster cluster opt or cloud is empty", cloudName)
+	}
+	if opt.Account == nil || len(opt.Account.SecretID) == 0 || len(opt.Account.SecretKey) == 0 ||
+		len(opt.Region) == 0 {
+		return nil, fmt.Errorf("%s ImportCluster opt lost valid credential info", cloudName)
+	}
+
+	mgr, err := cloudprovider.GetTaskManager(opt.Cloud.CloudProvider)
+	if err != nil {
+		blog.Errorf("get cloud %s TaskManager when ImportCluster %s failed, %s",
+			opt.Cloud.CloudID, cls.ClusterName, err.Error())
+		return nil, err
+	}
+
+	task, err := mgr.BuildImportClusterTask(cls, opt)
+	if err != nil {
+		blog.Errorf("build ImportCluster task for cluster %s with cloudprovider %s failed, %s",
+			cls.ClusterName, cls.Provider, err.Error())
+		return nil, err
+	}
+
+	return task, nil
+}
+
+// ListCluster queries ZKS clusters in the requested region.
+func (c *Cluster) ListCluster(opt *cloudprovider.ListClusterOption) ([]*proto.CloudClusterInfo, error) {
+	if opt == nil || opt.Account == nil || len(opt.Account.SecretID) == 0 ||
+		len(opt.Account.SecretKey) == 0 || len(opt.Region) == 0 {
+		return nil, fmt.Errorf("%s ListCluster lost credential or region info", cloudName)
+	}
+
+	cli, err := api.NewZKSClient(&opt.CommonOption)
+	if err != nil {
+		return nil, err
+	}
+
+	items, err := cli.ListClusters(opt.Region)
+	if err != nil {
+		return nil, err
+	}
+
+	list := make([]*proto.CloudClusterInfo, 0, len(items))
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		clusterID := utils.StringPtrToString(item.ClusterId)
+		if utils.StringPtrToString(item.RegionId) != opt.Region || !api.ValidResourceID(clusterID) {
+			continue
+		}
+		list = append(list, &proto.CloudClusterInfo{
+			ClusterID:      clusterID,
+			ClusterName:    utils.StringPtrToString(item.ClusterName),
+			ClusterVersion: utils.StringPtrToString(item.CurrentVersion),
+			ClusterStatus:  utils.StringPtrToString(item.ClusterStatus),
+			Location:       opt.Region,
+		})
+	}
+	return list, nil
+}
+
+// CheckClusterEndpointStatus checks cluster availability, endpoint mode, and API server CRD connectivity.
+func (c *Cluster) CheckClusterEndpointStatus(clusterID string, isExtranet bool,
+	opt *cloudprovider.CheckEndpointStatusOption) (bool, error) {
+	if opt == nil || opt.Account == nil || len(opt.Account.SecretID) == 0 ||
+		len(opt.Account.SecretKey) == 0 || len(opt.Region) == 0 {
+		return false, fmt.Errorf("%s CheckClusterEndpointStatus lost authorization", cloudName)
+	}
+	if !api.ValidResourceID(clusterID) {
+		return false, fmt.Errorf("%s CheckClusterEndpointStatus invalid clusterID", cloudName)
+	}
+
+	cli, err := api.NewZKSClient(&opt.CommonOption)
+	if err != nil {
+		return false, err
+	}
+
+	info, err := cli.GetClusterDetail(clusterID)
+	if err != nil {
+		return false, err
+	}
+	if utils.StringPtrToString(info.RegionId) != opt.Region {
+		return false, fmt.Errorf("ZKS cluster[%s] does not belong to region[%s]", clusterID, opt.Region)
+	}
+	status := utils.StringPtrToString(info.ClusterStatus)
+	if !strings.EqualFold(status, api.ClusterStatusRunning) {
+		return false, fmt.Errorf("ZKS cluster[%s] status[%s] is not running", clusterID, status)
+	}
+	if isExtranet && info.EndpointPublicAccess != nil && !*info.EndpointPublicAccess {
+		return false, fmt.Errorf("ZKS cluster[%s] public API server access is disabled", clusterID)
+	}
+
+	kubeConfig, err := cli.GetClusterKubeConfig(clusterID, isExtranet, true)
+	if err != nil {
+		return false, err
+	}
+
+	if _, err = api.CheckClusterKubeConfig(kubeConfig); err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+// CreateCluster creates a Kubernetes cluster.
+func (c *Cluster) CreateCluster(cls *proto.Cluster, opt *cloudprovider.CreateClusterOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// CreateVirtualCluster creates a virtual cluster.
+func (c *Cluster) CreateVirtualCluster(cls *proto.Cluster,
+	opt *cloudprovider.CreateVirtualClusterOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// DeleteCluster deletes a Kubernetes cluster.
+func (c *Cluster) DeleteCluster(cls *proto.Cluster, opt *cloudprovider.DeleteClusterOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// DeleteVirtualCluster deletes a virtual cluster.
+func (c *Cluster) DeleteVirtualCluster(cls *proto.Cluster,
+	opt *cloudprovider.DeleteVirtualClusterOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// GetCluster retrieves cluster details from cloud provider.
+func (c *Cluster) GetCluster(cloudID string, opt *cloudprovider.GetClusterOption) (*proto.Cluster, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// CheckClusterCidrAvailable checks whether cluster CIDR is available.
+func (c *Cluster) CheckClusterCidrAvailable(cls *proto.Cluster,
+	opt *cloudprovider.CheckClusterCIDROption) (bool, error) {
+	return false, cloudprovider.ErrCloudNotImplemented
+}
+
+// GetNodesInCluster lists nodes in the cluster.
+func (c *Cluster) GetNodesInCluster(cls *proto.Cluster, opt *cloudprovider.GetNodesOption) ([]*proto.Node, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// AddNodesToCluster adds nodes to the cluster.
+func (c *Cluster) AddNodesToCluster(cls *proto.Cluster, nodes []*proto.Node,
+	opt *cloudprovider.AddNodesOption) ([]*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// DeleteNodesFromCluster removes nodes from the cluster.
+func (c *Cluster) DeleteNodesFromCluster(cls *proto.Cluster, nodes []*proto.Node,
+	opt *cloudprovider.DeleteNodesOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// EnableExternalNodeSupport enables external node support for the cluster.
+func (c *Cluster) EnableExternalNodeSupport(cls *proto.Cluster,
+	opt *cloudprovider.EnableExternalNodeOption) error {
+	return cloudprovider.ErrCloudNotImplemented
+}
+
+// ListOsImage lists available OS images for the cluster.
+func (c *Cluster) ListOsImage(provider, clusterID string, opt *cloudprovider.CommonOption) ([]*proto.OsImage, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// ListProjects lists cloud projects.
+func (c *Cluster) ListProjects(opt *cloudprovider.CommonOption) ([]*proto.CloudProject, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// UpdateCloudKubeConfig updates the cluster kubeconfig.
+func (c *Cluster) UpdateCloudKubeConfig(kubeconfig string,
+	opt *cloudprovider.UpdateCloudKubeConfigOption) error {
+	return cloudprovider.ErrCloudNotImplemented
+}
+
+// GetMasterSuggestedMachines returns suggested master machine specs.
+func (c *Cluster) GetMasterSuggestedMachines(level, vpcID string,
+	opt *cloudprovider.GetMasterSuggestedMachinesOption) ([]*proto.InstanceTemplateConfig, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// AddSubnetsToCluster adds subnets to the cluster.
+func (c *Cluster) AddSubnetsToCluster(ctx context.Context, subnet *proto.SubnetSource,
+	opt *cloudprovider.AddSubnetsToClusterOption) error {
+	return cloudprovider.ErrCloudNotImplemented
+}
+
+// AppendCloudNodeInfo appends extra cloud node metadata when listing cluster nodes.
+func (c *Cluster) AppendCloudNodeInfo(ctx context.Context, nodes []*proto.ClusterNode,
+	opt *cloudprovider.CommonOption) error {
+	return nil
+}
+
+// CheckIfGetNodesFromCluster checks whether nodes can be queried directly from Kubernetes API.
+func (c *Cluster) CheckIfGetNodesFromCluster(ctx context.Context, cluster *proto.Cluster,
+	nodes []*proto.ClusterNode) bool {
+	return true
+}
+
+// SwitchClusterNetwork switches cluster network mode.
+func (c *Cluster) SwitchClusterNetwork(cls *proto.Cluster, subnet *proto.SubnetSource,
+	opt *cloudprovider.SwitchClusterNetworkOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// CheckClusterNetworkStatus checks cluster network transition status.
+func (c *Cluster) CheckClusterNetworkStatus(cloudID string,
+	opt *cloudprovider.CheckClusterNetworkStatusOption) (bool, error) {
+	return false, cloudprovider.ErrCloudNotImplemented
+}
+
+// CheckHighAvailabilityMasterNodes checks master node high availability.
+func (c *Cluster) CheckHighAvailabilityMasterNodes(cls *proto.Cluster, nodes []*proto.Node,
+	opt *cloudprovider.CheckHaMasterNodesOption) error {
+	return cloudprovider.ErrCloudNotImplemented
+}

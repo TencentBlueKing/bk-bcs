@@ -16,12 +16,16 @@ package zenlayer
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
+
+	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 
 	proto "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider/zenlayer/api"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/options"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/utils"
 )
 
 const cloudName = "zenlayer"
@@ -34,7 +38,7 @@ func init() {
 	})
 }
 
-// CloudValidateManager validates Zenlayer cloud accounts.
+// CloudValidateManager validates Zenlayer cloud accounts and cluster operations.
 type CloudValidateManager struct{}
 
 // CreateClusterValidate create cluster validate
@@ -46,7 +50,43 @@ func (c *CloudValidateManager) CreateClusterValidate(req *proto.CreateClusterReq
 // ImportClusterValidate import cluster validate
 func (c *CloudValidateManager) ImportClusterValidate(req *proto.ImportClusterReq,
 	opt *cloudprovider.CommonOption) error {
-	return cloudprovider.ErrCloudNotImplemented
+	if c == nil || req == nil {
+		return fmt.Errorf("%s ImportClusterValidate request is empty", cloudName)
+	}
+	if opt == nil || opt.Account == nil {
+		return fmt.Errorf("%s ImportClusterValidate options is empty", cloudName)
+	}
+	if err := api.ValidateAccountCredentials(opt.Account); err != nil {
+		return fmt.Errorf("%s ImportClusterValidate invalid credential: %w", cloudName, err)
+	}
+
+	mode := req.GetCloudMode()
+	if req.GetAccountID() == "" || !api.ValidResourceID(req.GetRegion()) ||
+		mode == nil || !api.ValidResourceID(mode.GetCloudID()) ||
+		mode.GetKubeConfig() != "" || len(mode.GetNodeIps()) != 0 {
+		return errors.New("ZKS import requires a cloud account, region and cloud cluster ID only")
+	}
+
+	cli, err := api.NewZKSClient(opt)
+	if err != nil {
+		return fmt.Errorf("%s ImportClusterValidate NewZKSClient failed: %w", cloudName, err)
+	}
+	info, err := cli.GetClusterDetail(mode.GetCloudID())
+	if err != nil {
+		return fmt.Errorf("%s ImportClusterValidate GetClusterDetail[%s] failed: %w",
+			cloudName, mode.GetCloudID(), err)
+	}
+	if utils.StringPtrToString(info.RegionId) != req.GetRegion() {
+		return fmt.Errorf("%s ImportClusterValidate cluster[%s] does not belong to region[%s]",
+			cloudName, mode.GetCloudID(), req.GetRegion())
+	}
+	if status := utils.StringPtrToString(info.ClusterStatus); !strings.EqualFold(status, api.ClusterStatusRunning) {
+		return fmt.Errorf("%s ImportClusterValidate cluster[%s] status[%s] is not running",
+			cloudName, mode.GetCloudID(), status)
+	}
+
+	blog.Infof("%s ImportClusterValidate CloudMode CloudID[%s] success", cloudName, mode.GetCloudID())
+	return nil
 }
 
 // AddNodesToClusterValidate validate
@@ -90,10 +130,19 @@ func (c *CloudValidateManager) GetCloudRegionZonesValidate(req *proto.GetCloudRe
 	return cloudprovider.ErrCloudNotImplemented
 }
 
-// ListCloudRegionClusterValidate get cloud region zones validate
+// ListCloudRegionClusterValidate get cloud region clusters validate
 func (c *CloudValidateManager) ListCloudRegionClusterValidate(req *proto.ListCloudRegionClusterRequest,
 	account *proto.Account) error {
-	return cloudprovider.ErrCloudNotImplemented
+	if c == nil || req == nil || account == nil {
+		return fmt.Errorf("%s ListCloudRegionClusterValidate request is empty", cloudName)
+	}
+	if err := api.ValidateAccountCredentials(account); err != nil {
+		return fmt.Errorf("%s ListCloudRegionClusterValidate invalid credential: %w", cloudName, err)
+	}
+	if req.GetAccountID() == "" || !api.ValidResourceID(req.GetRegion()) {
+		return errors.New("a Zenlayer account and region are required")
+	}
+	return nil
 }
 
 // ListCloudSubnetsValidate list subnets validate
@@ -126,7 +175,7 @@ func (c *CloudValidateManager) ListInstanceTypeValidate(req *proto.ListCloudInst
 	return cloudprovider.ErrCloudNotImplemented
 }
 
-// ListCloudOsImageValidate list tke image os validate
+// ListCloudOsImageValidate list os image validate
 func (c *CloudValidateManager) ListCloudOsImageValidate(req *proto.ListCloudOsImageRequest,
 	account *proto.Account) error {
 	return cloudprovider.ErrCloudNotImplemented
@@ -138,7 +187,7 @@ func (c *CloudValidateManager) CreateNodeGroupValidate(req *proto.CreateNodeGrou
 	return cloudprovider.ErrCloudNotImplemented
 }
 
-// ListInstancesValidate list instance type validate
+// ListInstancesValidate list instances validate
 func (c *CloudValidateManager) ListInstancesValidate(req *proto.ListCloudInstancesRequest,
 	account *proto.Account) error {
 	return cloudprovider.ErrCloudNotImplemented
