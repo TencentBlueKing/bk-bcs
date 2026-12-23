@@ -10,6 +10,7 @@ import BluekingMaster from './master-blueking.vue';
 import GcpMaster from './master-gcp.vue';
 import HuaweiMaster from './master-huawei.vue';
 import TkeMaster from './master-tke.vue';
+import ZenlayerMaster from './master-zenlayer.vue';
 
 import { useCluster } from '@/composables/use-app';
 
@@ -22,6 +23,7 @@ export default defineComponent({
     AzureMaster,
     AwsMaster,
     HuaweiMaster,
+    ZenlayerMaster,
   },
   props: {
     clusterId: {
@@ -43,6 +45,7 @@ export default defineComponent({
       azureCloud: AzureMaster,
       huaweiCloud: HuaweiMaster,
       awsCloud: AwsMaster,
+      zenlayer: ZenlayerMaster,
     };
     return {
       provider,

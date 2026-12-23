@@ -3812,6 +3812,15 @@ importZenlayerCloud:
     nodemanArea: NodeMan area
   button:
     test: Test
+zenlayerDetail:
+  clusterSubnet: Cluster subnet ID
+  podSubnets: Pod subnets
+  proxyMode: kube-proxy mode
+  defaultMode: Default
+  natGateway: NAT gateway
+  managedDesc: Zenlayer ZKS manages the Kubernetes control plane
+  controlPlaneSpec: Control plane spec
+  apiServerAccess: API Server access
 importTencentCloud:
   title: Import a public cloud cluster - Tencent Cloud
 importGoogleCloud:

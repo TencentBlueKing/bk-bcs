@@ -322,7 +322,7 @@ const handleImport = async () => {
       kubeConfig: '',
       inter: formData.value.isExtranet === 'false',
     },
-    networkType: 'overlay',
+    networkType: 'underlay',
     accountID: formData.value.accountID,
     area: formData.value.area,
   };
