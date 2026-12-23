@@ -91,7 +91,7 @@
       "confInfo": {
         "cloudInternalEnable": false,
         "disableCreateCluster": true,
-        "disableImportCluster": true,
+        "disableImportCluster": false,
         "disableNodeGroup": true
       },
       "creator": "admin",
