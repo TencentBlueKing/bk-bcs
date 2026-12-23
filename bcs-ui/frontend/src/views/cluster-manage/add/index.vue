@@ -177,7 +177,7 @@ export default defineComponent({
           },
           // Zenlayer ZKS
           {
-            icon: 'bcs-icon-color-publiccloud',
+            icon: 'bcs-icon-color-zenlayer',
             title: 'Zenlayer ZKS',
             desc: $i18n.t('createZenlayerCloud.desc'),
             type: 'createZenlayerCloud',
