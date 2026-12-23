@@ -7,10 +7,10 @@
     ref="formRef">
     <DescList size="middle" :title="$t('cluster.create.label.basicConfig')">
       <bk-form-item :label="$t('cluster.create.label.region')" required>
-        <!-- 公共 Region 组件会过滤 regionState === 'AVAILABLE'，故与 basic.vue 保持一致使用局部禁用态 bk-select；加 key 确保选项注册后再计算展示名 -->
-        <bk-select :key="`${region}-${regionName}`" :value="region" disabled :clearable="false">
-          <bk-option v-if="region" :id="region" :name="regionName || region" />
-        </bk-select>
+        <!-- 直接使用 bcs-select：避免 bk-select 兼容包装层在无事件监听时改写冻结的 $listeners 抛错 -->
+        <bcs-select :key="`${region}-${regionName}`" :value="region" disabled :clearable="false">
+          <bcs-option v-if="region" :id="region" :name="regionName || region" />
+        </bcs-select>
       </bk-form-item>
       <bk-form-item
         :label="$t('createZenlayerCloud.label.networkMode')"
