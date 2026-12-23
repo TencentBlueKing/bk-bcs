@@ -7,8 +7,8 @@
     ref="formRef">
     <DescList size="middle" :title="$t('cluster.create.label.basicConfig')">
       <bk-form-item :label="$t('cluster.create.label.region')" required>
-        <!-- 公共 Region 组件会过滤 regionState === 'AVAILABLE'，故与 basic.vue 保持一致使用局部禁用态 bk-select -->
-        <bk-select :value="region" disabled :clearable="false">
+        <!-- 公共 Region 组件会过滤 regionState === 'AVAILABLE'，故与 basic.vue 保持一致使用局部禁用态 bk-select；加 key 确保选项注册后再计算展示名 -->
+        <bk-select :key="`${region}-${regionName}`" :value="region" disabled :clearable="false">
           <bk-option v-if="region" :id="region" :name="regionName || region" />
         </bk-select>
       </bk-form-item>
