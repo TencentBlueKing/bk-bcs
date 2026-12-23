@@ -24,15 +24,12 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/store"
 )
 
-func getClusterMetadataOption(model store.ClusterManagerModel, cloudID, accountID, region string) (
+func resolveClusterMetadataOption(cloud *cmproto.Cloud, accountID, region string) (
 	cloudprovider.ClusterMetadataManager, *cloudprovider.CommonOption, error) {
-	cloud, err := actions.GetCloudByCloudID(model, cloudID)
-	if err != nil {
-		return nil, nil, err
-	}
-
 	nodeMgr, err := cloudprovider.GetNodeMgr(cloud.CloudProvider)
 	if err != nil {
+		blog.Errorf("get cloudprovider %s NodeManager for cluster metadata failed, %s",
+			cloud.CloudProvider, err.Error())
 		return nil, nil, err
 	}
 	metaMgr, ok := nodeMgr.(cloudprovider.ClusterMetadataManager)
@@ -45,6 +42,8 @@ func getClusterMetadataOption(model store.ClusterManagerModel, cloudID, accountI
 		AccountID: accountID,
 	})
 	if err != nil {
+		blog.Errorf("get credential for cloudprovider %s/%s cluster metadata failed, %s",
+			cloud.CloudID, cloud.CloudProvider, err.Error())
 		return nil, nil, err
 	}
 	cmOption.Region = region
@@ -54,6 +53,7 @@ func getClusterMetadataOption(model store.ClusterManagerModel, cloudID, accountI
 // ListCloudClusterSpecsAction lists available control-plane cluster specifications for a cloud region.
 type ListCloudClusterSpecsAction struct {
 	model store.ClusterManagerModel
+	cloud *cmproto.Cloud
 	specs []*cmproto.CloudClusterSpecInfo
 	req   *cmproto.ListCloudClusterSpecsRequest
 	resp  *cmproto.ListCloudClusterSpecsResponse
@@ -62,6 +62,18 @@ type ListCloudClusterSpecsAction struct {
 // NewListCloudClusterSpecsAction creates a ListCloudClusterSpecsAction.
 func NewListCloudClusterSpecsAction(model store.ClusterManagerModel) *ListCloudClusterSpecsAction {
 	return &ListCloudClusterSpecsAction{model: model}
+}
+
+func (la *ListCloudClusterSpecsAction) validate() error {
+	if err := la.req.Validate(); err != nil {
+		return err
+	}
+	cloud, err := actions.GetCloudByCloudID(la.model, la.req.CloudID)
+	if err != nil {
+		return err
+	}
+	la.cloud = cloud
+	return nil
 }
 
 func (la *ListCloudClusterSpecsAction) setResp(code uint32, msg string) {
@@ -81,12 +93,12 @@ func (la *ListCloudClusterSpecsAction) Handle(
 	la.req = req
 	la.resp = resp
 
-	if err := req.Validate(); err != nil {
+	if err := la.validate(); err != nil {
 		la.setResp(common.BcsErrClusterManagerInvalidParameter, err.Error())
 		return
 	}
 
-	metaMgr, cmOption, err := getClusterMetadataOption(la.model, req.CloudID, req.AccountID, req.Region)
+	metaMgr, cmOption, err := resolveClusterMetadataOption(la.cloud, req.AccountID, req.Region)
 	if err != nil {
 		la.setResp(common.BcsErrClusterManagerCloudProviderErr, err.Error())
 		return
@@ -94,6 +106,8 @@ func (la *ListCloudClusterSpecsAction) Handle(
 
 	specs, err := metaMgr.ListClusterSpecs(cmOption)
 	if err != nil {
+		blog.Errorf("list cloud cluster specs for %s/%s region %s failed, %s",
+			la.cloud.CloudID, la.cloud.CloudProvider, req.Region, err.Error())
 		la.setResp(common.BcsErrClusterManagerCloudProviderErr, err.Error())
 		return
 	}
@@ -104,6 +118,7 @@ func (la *ListCloudClusterSpecsAction) Handle(
 // ListCloudKubernetesVersionsAction lists creatable Kubernetes versions for a cloud region.
 type ListCloudKubernetesVersionsAction struct {
 	model    store.ClusterManagerModel
+	cloud    *cmproto.Cloud
 	versions []*cmproto.CloudKubernetesVersionInfo
 	req      *cmproto.ListCloudKubernetesVersionsRequest
 	resp     *cmproto.ListCloudKubernetesVersionsResponse
@@ -112,6 +127,18 @@ type ListCloudKubernetesVersionsAction struct {
 // NewListCloudKubernetesVersionsAction creates a ListCloudKubernetesVersionsAction.
 func NewListCloudKubernetesVersionsAction(model store.ClusterManagerModel) *ListCloudKubernetesVersionsAction {
 	return &ListCloudKubernetesVersionsAction{model: model}
+}
+
+func (la *ListCloudKubernetesVersionsAction) validate() error {
+	if err := la.req.Validate(); err != nil {
+		return err
+	}
+	cloud, err := actions.GetCloudByCloudID(la.model, la.req.CloudID)
+	if err != nil {
+		return err
+	}
+	la.cloud = cloud
+	return nil
 }
 
 func (la *ListCloudKubernetesVersionsAction) setResp(code uint32, msg string) {
@@ -132,12 +159,12 @@ func (la *ListCloudKubernetesVersionsAction) Handle(
 	la.req = req
 	la.resp = resp
 
-	if err := req.Validate(); err != nil {
+	if err := la.validate(); err != nil {
 		la.setResp(common.BcsErrClusterManagerInvalidParameter, err.Error())
 		return
 	}
 
-	metaMgr, cmOption, err := getClusterMetadataOption(la.model, req.CloudID, req.AccountID, req.Region)
+	metaMgr, cmOption, err := resolveClusterMetadataOption(la.cloud, req.AccountID, req.Region)
 	if err != nil {
 		la.setResp(common.BcsErrClusterManagerCloudProviderErr, err.Error())
 		return
@@ -145,6 +172,8 @@ func (la *ListCloudKubernetesVersionsAction) Handle(
 
 	versions, err := metaMgr.ListKubernetesVersions(cmOption)
 	if err != nil {
+		blog.Errorf("list cloud kubernetes versions for %s/%s region %s failed, %s",
+			la.cloud.CloudID, la.cloud.CloudProvider, req.Region, err.Error())
 		la.setResp(common.BcsErrClusterManagerCloudProviderErr, err.Error())
 		return
 	}
