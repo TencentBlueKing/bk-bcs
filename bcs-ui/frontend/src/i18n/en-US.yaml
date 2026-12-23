@@ -3808,7 +3808,7 @@ googleCloud:
 createZenlayerCloud:
   desc: Create a new managed ZKS cluster using a Zenlayer cloud account
   label:
-    zksDesc: Zenlayer manages a highly available Kubernetes control plane without requiring Master node maintenance.
+    zksDesc: Zenlayer deploys, operates, and manages the control plane components (API Server, etcd, etc.), removing Master node maintenance overhead.
     clusterSpec: Control plane spec
     specEmpty: No control plane specs available in the selected region
     noPrice: Pricing unavailable

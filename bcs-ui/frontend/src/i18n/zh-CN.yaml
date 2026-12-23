@@ -3078,7 +3078,7 @@ googleCloud:
 createZenlayerCloud:
   desc: 通过 Zenlayer 云账号创建新的托管 ZKS 集群
   label:
-    zksDesc: Zenlayer 提供高可用的全托管 Kubernetes 控制面，免去 Master 节点运维成本。
+    zksDesc: Zenlayer 负责部署、运维和管理控制面组件（API Server、etcd 等），免去 Master 节点运维成本。
     clusterSpec: 控制面规格
     specEmpty: 当前地域暂无可用的控制面规格
     noPrice: 暂未定价
