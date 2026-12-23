@@ -54,6 +54,7 @@ require (
 	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/tag v1.0.768
 	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/tke v1.0.1133
 	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/vpc v1.0.714
+	github.com/zenlayer/zenlayercloud-sdk-go v0.2.62
 	go-micro.dev/v4 v4.9.0
 	go.etcd.io/etcd/client/v3 v3.5.5
 	go.mongodb.org/mongo-driver v1.13.1

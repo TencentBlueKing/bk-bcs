@@ -2541,6 +2541,7 @@ plugin:
 projects:
   cloudToken:
     add: 新建凭证
+    validateSuccess: 云凭证校验成功
     search: 搜索名称、SecretID、集群ID
     cluster: 关联集群
     nameRegex: 仅支持英文、数字和字符(-)
