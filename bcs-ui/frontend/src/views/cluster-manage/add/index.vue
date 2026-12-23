@@ -76,6 +76,7 @@
 <script lang="ts">
 import { computed, defineComponent, ref } from 'vue';
 
+import '@/fonts/svg-icon/zenlayer';
 import BcsContent from '@/components/layout/Content.vue';
 import { useAppData } from '@/composables/use-app';
 import $i18n from '@/i18n/i18n-setup';
@@ -230,7 +231,7 @@ export default defineComponent({
             disabled: _INTERNAL_.value,
           },
           {
-            icon: 'bcs-icon-color-publiccloud',
+            icon: 'bcs-icon-color-zenlayer',
             title: 'Zenlayer ZKS',
             desc: $i18n.t('importZenlayerCloud.desc'),
             type: 'importZenlayerCloud',
