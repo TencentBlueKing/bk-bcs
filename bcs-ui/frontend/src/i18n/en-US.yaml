@@ -3805,6 +3805,13 @@ googleCloud:
     onlySupportJsonFile: >-
       Only the json file generated when a service account is created is
       supported
+importZenlayerCloud:
+  title: Import a public cloud cluster - Zenlayer ZKS
+  desc: Import an existing ZKS cluster using a Zenlayer cloud account
+  label:
+    nodemanArea: NodeMan area
+  button:
+    test: Test
 importTencentCloud:
   title: Import a public cloud cluster - Tencent Cloud
 importGoogleCloud:
@@ -4361,6 +4368,7 @@ provider:
   weiruanyun: AzureCloud
   blueKingyun: BlueKingCloud
   tencentPublicCloud: TencentPublicCloud
+  zenlayer: Zenlayer ZKS
 container:
   label:
     restartCnt: Restart count
