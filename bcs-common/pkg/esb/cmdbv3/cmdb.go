@@ -43,7 +43,7 @@ type ClientInterface interface {
 		*ESBTransferHostModuleResult, error)
 	ESBListHostsWithoutBiz(username string, req *ESBListHostsWitoutBizRequest) (*ESBListHostsWitoutBizResult, error)
 	ESBGetBizLocation(username string, bizIDs []int64) (*ESBGetBizLocationResult, error)
-	ESBGetBizInternalModule(usename string, bizID int64, bkSupplierAccount string) (*ESBGetBizInternalModuleResult, error)
+	ESBGetBizInternalModule(usename string, bizID int64) (*ESBGetBizInternalModuleResult, error)
 	ESBListBizHosts(username string, req *ESBListBizHostsRequest) (*ESBListBizHostsResult, error)
 	ESBListBizHostsTopo(username string, req *ESBListBizHostsTopoRequest) (*ESBListBizHostsTopoResult, error)
 }

@@ -152,12 +152,11 @@ func (c *Client) ESBGetBizLocation(username string, bizIDs []int64) (*ESBGetBizL
 }
 
 // ESBGetBizInternalModule get module info by biz id and module name
-func (c *Client) ESBGetBizInternalModule(username string, bizID int64, bkSupplierAccount string) (
+func (c *Client) ESBGetBizInternalModule(username string, bizID int64) (
 	*ESBGetBizInternalModuleResult, error) {
 	request := map[string]interface{}{
-		"bk_biz_id":           bizID,
-		"bk_username":         username,
-		"bk_supplier_account": bkSupplierAccount,
+		"bk_biz_id":   bizID,
+		"bk_username": username,
 	}
 	common.MergeMap(request, c.baseReq)
 	result := new(ESBGetBizInternalModuleResult)

@@ -33,7 +33,6 @@ import (
 var (
 	searchBusinessBatchSize = 200
 	defaultTimeout          = 10
-	defaultSupplierAccount  = "tencent"
 	searchBizPath           = "/api/c/compapi/v2/cc/search_business/"
 	getBizTopoPath          = "/api/c/compapi/v2/cc/search_biz_inst_topo/"
 	// CacheKeyBusinessPrefix cache key business prefix
@@ -141,11 +140,6 @@ func SearchBusiness(username string, bizID string) (*SearchBusinessData, error) 
 	if config.GlobalConf.CMDB.Timeout != 0 {
 		timeout = config.GlobalConf.CMDB.Timeout
 	}
-	// 获取开发商账户
-	supplierAccount := defaultSupplierAccount
-	if config.GlobalConf.CMDB.BKSupplierAccount != "" {
-		supplierAccount = config.GlobalConf.CMDB.BKSupplierAccount
-	}
 	headers := map[string]string{"Content-Type": "application/json"}
 	// 组装请求参数
 	condition := map[string]interface{}{}
@@ -160,11 +154,10 @@ func SearchBusiness(username string, bizID string) (*SearchBusinessData, error) 
 		Url:    fmt.Sprintf("%s%s", config.GlobalConf.CMDB.Host, searchBizPath),
 		Method: "POST",
 		Data: map[string]interface{}{
-			"condition":           condition,
-			"bk_supplier_account": supplierAccount,
-			"bk_app_code":         config.GlobalConf.App.Code,
-			"bk_app_secret":       config.GlobalConf.App.Secret,
-			"bk_username":         config.GlobalConf.CMDB.BKUsername,
+			"condition":     condition,
+			"bk_app_code":   config.GlobalConf.App.Code,
+			"bk_app_secret": config.GlobalConf.App.Secret,
+			"bk_username":   config.GlobalConf.CMDB.BKUsername,
 		},
 		Debug: config.GlobalConf.CMDB.Debug,
 	}
@@ -222,10 +215,6 @@ func BatchSearchBusinessByBizIDs(bizIDs []string) (map[string]BusinessData, erro
 	if config.GlobalConf.CMDB.Timeout != 0 {
 		timeout = config.GlobalConf.CMDB.Timeout
 	}
-	supplierAccount := defaultSupplierAccount
-	if config.GlobalConf.CMDB.BKSupplierAccount != "" {
-		supplierAccount = config.GlobalConf.CMDB.BKSupplierAccount
-	}
 	headers := map[string]string{"Content-Type": "application/json"}
 	batchNum := len(notHitBizIDs) / searchBusinessBatchSize
 	if len(notHitBizIDs)%searchBusinessBatchSize > 0 {
@@ -261,10 +250,9 @@ func BatchSearchBusinessByBizIDs(bizIDs []string) (map[string]BusinessData, erro
 						},
 					},
 				},
-				"bk_supplier_account": supplierAccount,
-				"bk_app_code":         config.GlobalConf.App.Code,
-				"bk_app_secret":       config.GlobalConf.App.Secret,
-				"bk_username":         config.GlobalConf.CMDB.BKUsername,
+				"bk_app_code":   config.GlobalConf.App.Code,
+				"bk_app_secret": config.GlobalConf.App.Secret,
+				"bk_username":   config.GlobalConf.CMDB.BKUsername,
 			},
 			Debug: config.GlobalConf.CMDB.Debug,
 		}
@@ -297,22 +285,16 @@ func GetBusinessTopology(bizID string) ([]BusinessTopologyData, error) {
 	if config.GlobalConf.CMDB.Timeout != 0 {
 		timeout = config.GlobalConf.CMDB.Timeout
 	}
-	// 获取开发商账户
-	supplierAccount := defaultSupplierAccount
-	if config.GlobalConf.CMDB.BKSupplierAccount != "" {
-		supplierAccount = config.GlobalConf.CMDB.BKSupplierAccount
-	}
 	headers := map[string]string{"Content-Type": "application/json"}
 	// 组装请求参数
 	req := gorequest.SuperAgent{
 		Url:    fmt.Sprintf("%s%s", config.GlobalConf.CMDB.Host, getBizTopoPath),
 		Method: "POST",
 		Data: map[string]interface{}{
-			"bk_biz_id":           bizID,
-			"bk_supplier_account": supplierAccount,
-			"bk_app_code":         config.GlobalConf.App.Code,
-			"bk_app_secret":       config.GlobalConf.App.Secret,
-			"bk_username":         config.GlobalConf.CMDB.BKUsername,
+			"bk_biz_id":     bizID,
+			"bk_app_code":   config.GlobalConf.App.Code,
+			"bk_app_secret": config.GlobalConf.App.Secret,
+			"bk_username":   config.GlobalConf.CMDB.BKUsername,
 		},
 		Debug: config.GlobalConf.CMDB.Debug,
 	}

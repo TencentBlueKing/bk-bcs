@@ -144,12 +144,11 @@ type ClientActionExemptPermConfig struct {
 
 // CMDBConfig 请求的 CMDB 服务配置
 type CMDBConfig struct {
-	BKSupplierAccount string `yaml:"bkSupplierAccount" usage:"developer account"`
-	Host              string `yaml:"host" usage:"access cmdb api host"`
-	Timeout           int    `yaml:"timeout" usage:"request cmdb api timeout"`
-	Proxy             string `yaml:"proxy" usage:"proxy"`
-	BKUsername        string `yaml:"bkUsername" usage:"username to operate"`
-	Debug             bool   `yaml:"debug" usage:"debug"`
+	Host       string `yaml:"host" usage:"access cmdb api host"`
+	Timeout    int    `yaml:"timeout" usage:"request cmdb api timeout"`
+	Proxy      string `yaml:"proxy" usage:"proxy"`
+	BKUsername string `yaml:"bkUsername" usage:"username to operate"`
+	Debug      bool   `yaml:"debug" usage:"debug"`
 }
 
 // BCSCCConfig 请求的 bcs cc 服务配置

@@ -79,7 +79,6 @@ type ESBBusinessInfo struct {
 	BkPmpTestTm       string      `json:"bk_pmp_test_tm"`
 	BkProductName     string      `json:"bk_product_name"`
 	BkSourceID        string      `json:"bk_source_id"`
-	BkSupplierAccount string      `json:"bk_supplier_account"`
 	BkTclsID          string      `json:"bk_tcls_id"`
 	BkTcmID           string      `json:"bk_tcm_id"`
 	BkTestResource    string      `json:"bk_test_resource"`
@@ -223,7 +222,6 @@ type ESBHostInfo struct {
 	BkServiceArr         string          `json:"bk_service_arr"`
 	BkZoneName           string          `json:"bk_zone_name"`
 	BkOuterSwitchIP      string          `json:"bk_outer_switch_ip"`
-	BkSupplierAccount    string          `json:"bk_supplier_account"`
 	SvrDeviceTypeName    string          `json:"svr_device_type_name"`
 	ModuleName           string          `json:"module_name"`
 	BkManageType         string          `json:"bk_manage_type"`

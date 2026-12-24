@@ -136,8 +136,7 @@ func GetBizHostDetailedData(cmdb *Client, gseCli gse.Interface,
 					HostName: h.BKHostName,
 					Alive:    0,
 					CloudArea: CloudArea{
-						ID:                int64(h.BKHostCloudID),
-						BKSupplierAccount: r.BkSupplierAccount,
+						ID: int64(h.BKHostCloudID),
 					},
 					OsName:  h.BKHostOsName,
 					OsType:  h.BKHostOsType,
@@ -182,61 +181,29 @@ func GetBizHostDetailedData(cmdb *Client, gseCli gse.Interface,
 	return hosts, nil
 }
 
-// GetHostAgentStatus by supplyName
+// GetHostAgentStatus get hosts agent status
 func GetHostAgentStatus(gseCli gse.Interface, hosts []HostDetailInfo) map[string]gse.HostAgentStatus {
-	supplyAccountHost := make(map[string][]HostDetailInfo, 0)
-	for _, host := range hosts {
-		if host.Ip == "" {
+	gseHosts := make([]gse.Host, 0, len(hosts))
+	for i := range hosts {
+		if hosts[i].Ip == "" {
 			continue
 		}
-
-		_, ok := supplyAccountHost[host.CloudArea.BKSupplierAccount]
-		if ok {
-			supplyAccountHost[host.CloudArea.BKSupplierAccount] =
-				append(supplyAccountHost[host.CloudArea.BKSupplierAccount], host)
-			continue
-		}
-
-		if supplyAccountHost[host.CloudArea.BKSupplierAccount] == nil {
-			supplyAccountHost[host.CloudArea.BKSupplierAccount] = make([]HostDetailInfo, 0)
-		}
-
-		supplyAccountHost[host.CloudArea.BKSupplierAccount] =
-			append(supplyAccountHost[host.CloudArea.BKSupplierAccount], host)
+		gseHosts = append(gseHosts, gse.Host{
+			IP:        hosts[i].Ip,
+			BKCloudID: int(hosts[i].CloudArea.ID),
+			AgentID:   hosts[i].AgentID,
+		})
 	}
-	// filter agent host status
-	var (
-		agentStatus = make([]gse.HostAgentStatus, 0)
-		agentLock   = &sync.RWMutex{}
-	)
-	pool := utils.NewRoutinePool(20)
-	defer pool.Close()
 
-	for account, hostList := range supplyAccountHost {
-		pool.Add(1)
-		go func(account string, hosts []HostDetailInfo) {
-			defer pool.Done()
-			gseHosts := make([]gse.Host, 0)
-			for i := range hosts {
-
-				gseHosts = append(gseHosts, gse.Host{
-					IP:        hosts[i].Ip,
-					BKCloudID: int(hosts[i].CloudArea.ID),
-					AgentID:   hosts[i].AgentID,
-				})
-			}
-
-			bkAgent, err := gseCli.GetHostsGseAgentStatus(account, gseHosts)
-			if err != nil {
-				blog.Errorf("GetHostsGseAgentStatus[%v] failed: %v", gseHosts, err)
-				return
-			}
-			agentLock.Lock()
+	agentStatus := make([]gse.HostAgentStatus, 0)
+	if len(gseHosts) > 0 {
+		bkAgent, err := gseCli.GetHostsGseAgentStatus(gseHosts)
+		if err != nil {
+			blog.Errorf("GetHostsGseAgentStatus[%v] failed: %v", gseHosts, err)
+		} else {
 			agentStatus = append(agentStatus, bkAgent...)
-			agentLock.Unlock()
-		}(account, hostList)
+		}
 	}
-	pool.Wait()
 
 	hostAgentStatus := make(map[string]gse.HostAgentStatus, 0)
 	for i := range agentStatus {
@@ -456,9 +423,8 @@ type HostModuleInfo struct {
 
 // CloudArea xxx
 type CloudArea struct {
-	ID                int64
-	Name              string
-	BKSupplierAccount string
+	ID   int64
+	Name string
 }
 
 // HostDetailInfo "ip", "ipv6", "coludArea", "alive", "hostName", "osName", "osType", "hostId"

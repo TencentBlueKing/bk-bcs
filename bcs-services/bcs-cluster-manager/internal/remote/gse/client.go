@@ -34,7 +34,7 @@ type Interface interface {
 	// GetAgentStatusV2 get agent status for version 2
 	GetAgentStatusV2(req *GetAgentStatusReqV2) (*GetAgentStatusRespV2, error)
 	// GetHostsGseAgentStatus get hosts agent status
-	GetHostsGseAgentStatus(supplyAccount string, hosts []Host) ([]HostAgentStatus, error)
+	GetHostsGseAgentStatus(hosts []Host) ([]HostAgentStatus, error)
 }
 
 // GseClient global gse client
@@ -135,7 +135,7 @@ func (c *Client) generateGateWayAuth() (string, error) {
 
 // GetHostsGseAgentStatus get host agent status
 // nolint
-func (c *Client) GetHostsGseAgentStatus(supplyAccount string, hosts []Host) ([]HostAgentStatus, error) {
+func (c *Client) GetHostsGseAgentStatus(hosts []Host) ([]HostAgentStatus, error) {
 	if c == nil {
 		return nil, ErrServerNotInit
 	}
@@ -181,7 +181,7 @@ func (c *Client) GetHostsGseAgentStatus(supplyAccount string, hosts []Host) ([]H
 
 			resp, err := c.GetAgentStatusV2(&GetAgentStatusReqV2{AgentIDList: agentIDs})
 			if err != nil {
-				blog.Errorf("GetHostsGseAgentStatus %v failed, %s", supplyAccount, err.Error())
+				blog.Errorf("GetHostsGseAgentStatus failed, %s", err.Error())
 				return
 			}
 			for _, agent := range resp.Data {
@@ -222,11 +222,10 @@ func (c *Client) GetHostsGseAgentStatus(supplyAccount string, hosts []Host) ([]H
 			}
 
 			resp, err := c.GetAgentStatusV1(&GetAgentStatusReq{
-				BKSupplierAccount: supplyAccount,
-				Hosts:             hosts,
+				Hosts: hosts,
 			})
 			if err != nil {
-				blog.Errorf("GetHostsGseAgentStatus %v failed, %s", supplyAccount, err.Error())
+				blog.Errorf("GetHostsGseAgentStatus failed, %s", err.Error())
 				return
 			}
 			for _, agent := range resp.Data {

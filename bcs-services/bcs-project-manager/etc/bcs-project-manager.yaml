@@ -77,7 +77,6 @@ clientActionExemptPerm:
   - clientID: test
     all: true
 cmdb:
-  bkSupplierAccount: "tencent"
   host: "http://localhost:80"
   timeout: 10
   proxy: ""

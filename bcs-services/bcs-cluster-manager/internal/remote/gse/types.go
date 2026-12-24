@@ -15,8 +15,6 @@ package gse
 import "fmt"
 
 const (
-	// DefaultBKSupplierAccount is default bk_supplier_account
-	DefaultBKSupplierAccount = "0"
 	// DefaultBKCloudID is default bk_cloud_id
 	DefaultBKCloudID = 0
 
@@ -75,8 +73,7 @@ type BaseResp struct {
 
 // GetAgentStatusReq get agent status req
 type GetAgentStatusReq struct {
-	BKSupplierAccount string `json:"bk_supplier_account,omitempty"` // 开发商账号
-	Hosts             []Host `json:"hosts"`                         // 主机列表
+	Hosts []Host `json:"hosts"` // 主机列表
 }
 
 // GetAgentStatusReqV2 get agent status req

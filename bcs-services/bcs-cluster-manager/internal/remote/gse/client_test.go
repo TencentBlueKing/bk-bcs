@@ -35,7 +35,7 @@ func TestGetAgentStatus(t *testing.T) {
 	cli := getNewClient()
 
 	resp, err := cli.GetHostsGseAgentStatus(
-		"0", []Host{
+		[]Host{
 			{
 				IP:        "xxx",
 				BKCloudID: 0,

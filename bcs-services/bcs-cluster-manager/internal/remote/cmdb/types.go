@@ -230,11 +230,10 @@ type HostTopoData struct {
 
 // HostTopoRelation host topo relation
 type HostTopoRelation struct {
-	BkBizID           int    `json:"bk_biz_id"`
-	BkSetID           int    `json:"bk_set_id"`
-	BkModuleID        int    `json:"bk_module_id"`
-	BkHostID          int    `json:"bk_host_id"`
-	BkSupplierAccount string `json:"bk_supplier_account"`
+	BkBizID    int `json:"bk_biz_id"`
+	BkSetID    int `json:"bk_set_id"`
+	BkModuleID int `json:"bk_module_id"`
+	BkHostID   int `json:"bk_host_id"`
 }
 
 // ListHostsWithoutBizRequest list hosts request
@@ -410,11 +409,10 @@ type FindHostBizRelationsResponse struct {
 
 // HostBizRelations xxx
 type HostBizRelations struct {
-	BkBizID           int    `json:"bk_biz_id"`
-	BkHostID          int    `json:"bk_host_id"`
-	BkModuleID        int    `json:"bk_module_id"`
-	BkSetID           int    `json:"bk_set_id"`
-	BkSupplierAccount string `json:"bk_supplier_account"`
+	BkBizID    int `json:"bk_biz_id"`
+	BkHostID   int `json:"bk_host_id"`
+	BkModuleID int `json:"bk_module_id"`
+	BkSetID    int `json:"bk_set_id"`
 }
 
 // TransHostToERecycleModuleRequest xxx
@@ -580,11 +578,10 @@ type SearchCloudAreaData struct {
 
 // SearchCloudAreaInfo search cloud info
 type SearchCloudAreaInfo struct {
-	CloudID         int    `json:"bk_cloud_id"`
-	CloudName       string `json:"bk_cloud_name"`
-	SupplierAccount string `json:"bk_supplier_account"`
-	CreateTime      string `json:"create_time"`
-	LastTime        string `json:"last_time"`
+	CloudID    int    `json:"bk_cloud_id"`
+	CloudName  string `json:"bk_cloud_name"`
+	CreateTime string `json:"create_time"`
+	LastTime   string `json:"last_time"`
 }
 
 // AddHostFromCmpyReq add host from cmpy

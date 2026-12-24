@@ -176,7 +176,6 @@ svcConf:
   # 访问 cmdb api 的配置
   cmdb:
     enable: true
-    bkSupplierAccount: ""
     host: ""
   # 针对特定系统权限的忽略
   clientActionExemptPerm:
