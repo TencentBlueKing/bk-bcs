@@ -13,14 +13,19 @@
 package zenlayer
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+
+	zec "github.com/zenlayer/zenlayercloud-sdk-go/zenlayercloud/zec20250901"
 
 	proto "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider/zenlayer/api"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/utils"
 )
 
@@ -141,26 +146,275 @@ func (nm *NodeManager) GetZoneList(opt *cloudprovider.GetZoneListOption) ([]*pro
 	return zones, nil
 }
 
-// ListNodeInstanceType lists available node instance types.
+// ListNodeInstanceType lists available ZEC instance types for the requested zone or region.
 func (nm *NodeManager) ListNodeInstanceType(ctx context.Context, info cloudprovider.InstanceInfo,
 	opt *cloudprovider.CommonOption) ([]*proto.InstanceType, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if opt == nil || opt.Account == nil {
+		return nil, fmt.Errorf("%s ListNodeInstanceType lost credential info", cloudName)
+	}
+	region := strings.TrimSpace(info.Region)
+	if region == "" {
+		region = strings.TrimSpace(opt.Region)
+	}
+	zone := strings.TrimSpace(info.Zone)
+	if zone == "" && region == "" {
+		return nil, fmt.Errorf("%s ListNodeInstanceType requires zone or region", cloudName)
+	}
+
+	cli, err := api.NewZECClient(opt)
+	if err != nil {
+		return nil, err
+	}
+
+	targetZones := make([]string, 0, 1)
+	if zone != "" {
+		targetZones = append(targetZones, zone)
+	} else {
+		allZones, zErr := cli.ListZones()
+		if zErr != nil {
+			return nil, zErr
+		}
+		for _, item := range allZones {
+			if item == nil || utils.StringPtrToString(item.RegionId) != region {
+				continue
+			}
+			if zid := utils.StringPtrToString(item.ZoneId); api.ValidResourceID(zid) {
+				targetZones = append(targetZones, zid)
+			}
+		}
+	}
+
+	merged := make(map[string]*proto.InstanceType)
+	for _, z := range targetZones {
+		quotas, qErr := cli.ListZoneInstanceConfigs(z, strings.TrimSpace(info.InstanceType))
+		if qErr != nil {
+			return nil, qErr
+		}
+		mergeZECInstanceQuotas(merged, quotas, z, region, info)
+	}
+
+	result := make([]*proto.InstanceType, 0, len(merged))
+	for _, item := range merged {
+		slices.Sort(item.Zones)
+		result = append(result, item)
+	}
+	slices.SortFunc(result, func(a, b *proto.InstanceType) int {
+		if c := cmp.Compare(a.Cpu, b.Cpu); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Memory, b.Memory); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.NodeType, b.NodeType)
+	})
+	return result, nil
 }
 
-// ListDiskTypes lists available disk types.
+func mergeZECInstanceQuotas(merged map[string]*proto.InstanceType, quotas []*zec.InstanceTypeQuotaItem,
+	fallbackZone, region string, filter cloudprovider.InstanceInfo) {
+	for _, item := range quotas {
+		if item == nil {
+			continue
+		}
+		nodeType := strings.TrimSpace(utils.StringPtrToString(item.InstanceType))
+		if nodeType == "" {
+			continue
+		}
+		var cpu, mem uint32
+		if item.CpuCount != nil && *item.CpuCount > 0 {
+			cpu = uint32(*item.CpuCount)
+		}
+		if item.Memory != nil && *item.Memory > 0 {
+			mem = uint32(*item.Memory)
+		}
+		if filter.CPU > 0 && cpu != filter.CPU {
+			continue
+		}
+		if filter.Memory > 0 && mem != filter.Memory {
+			continue
+		}
+		family, _, _ := strings.Cut(nodeType, ".")
+		if filter.NodeFamily != "" && !strings.EqualFold(family, strings.TrimSpace(filter.NodeFamily)) {
+			continue
+		}
+
+		zoneID := strings.TrimSpace(utils.StringPtrToString(item.ZoneId))
+		if zoneID == "" {
+			zoneID = fallbackZone
+		}
+		status := common.InstanceSoldOut
+		if item.WithStock != nil && *item.WithStock {
+			status = common.InstanceSell
+		}
+
+		existing, ok := merged[nodeType]
+		if !ok {
+			typeName := strings.TrimSpace(utils.StringPtrToString(item.InstanceTypeName))
+			if typeName == "" {
+				typeName = nodeType
+			}
+			merged[nodeType] = &proto.InstanceType{
+				NodeType:   nodeType,
+				TypeName:   typeName,
+				NodeFamily: family,
+				Cpu:        cpu,
+				Memory:     mem,
+				Status:     status,
+				Zones:      []string{zoneID},
+				Region:     region,
+				Provider:   cloudName,
+			}
+			continue
+		}
+		if zoneID != "" && !slices.Contains(existing.Zones, zoneID) {
+			existing.Zones = append(existing.Zones, zoneID)
+		}
+		if status == common.InstanceSell {
+			existing.Status = common.InstanceSell
+		}
+	}
+}
+
+// ListDiskTypes lists available ZEC NVMe SSD disk categories for the requested zones or region.
 func (nm *NodeManager) ListDiskTypes(instanceTypes []string, zones []string, diskChargeType string,
 	cpu, memory uint64, opt *cloudprovider.CommonOption) ([]*proto.DiskConfigSet, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if opt == nil || opt.Account == nil {
+		return nil, fmt.Errorf("%s ListDiskTypes lost credential info", cloudName)
+	}
+
+	cli, err := api.NewZECClient(opt)
+	if err != nil {
+		return nil, err
+	}
+
+	var items []*zec.DescribeDiskCategoryItem
+	cleanZones := make([]string, 0, len(zones))
+	for _, z := range zones {
+		if trimmed := strings.TrimSpace(z); trimmed != "" {
+			cleanZones = append(cleanZones, trimmed)
+		}
+	}
+
+	if len(cleanZones) > 0 {
+		for _, z := range cleanZones {
+			batch, qErr := cli.ListDiskCategories(z)
+			if qErr != nil {
+				return nil, qErr
+			}
+			items = append(items, batch...)
+		}
+	} else {
+		var allowedZones map[string]struct{}
+		if region := strings.TrimSpace(opt.Region); region != "" {
+			allZones, zErr := cli.ListZones()
+			if zErr != nil {
+				return nil, zErr
+			}
+			allowedZones = make(map[string]struct{})
+			for _, z := range allZones {
+				if z != nil && utils.StringPtrToString(z.RegionId) == region {
+					allowedZones[utils.StringPtrToString(z.ZoneId)] = struct{}{}
+				}
+			}
+		}
+		allItems, qErr := cli.ListDiskCategories("")
+		if qErr != nil {
+			return nil, qErr
+		}
+		for _, item := range allItems {
+			if item == nil {
+				continue
+			}
+			if allowedZones != nil {
+				if _, ok := allowedZones[utils.StringPtrToString(item.ZoneId)]; !ok {
+					continue
+				}
+			}
+			items = append(items, item)
+		}
+	}
+
+	seen := make(map[string]struct{})
+	categories := make([]string, 0, 2)
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		for _, cat := range item.CategorySet {
+			cat = strings.TrimSpace(cat)
+			if cat == "" {
+				continue
+			}
+			if _, ok := seen[cat]; !ok {
+				seen[cat] = struct{}{}
+				categories = append(categories, cat)
+			}
+		}
+	}
+	slices.SortFunc(categories, func(a, b string) int {
+		if a == api.DiskCategoryStandardNVMeSSD && b != a {
+			return -1
+		}
+		if b == api.DiskCategoryStandardNVMeSSD && a != b {
+			return 1
+		}
+		return cmp.Compare(a, b)
+	})
+
+	result := make([]*proto.DiskConfigSet, 0, len(categories))
+	for _, cat := range categories {
+		result = append(result, &proto.DiskConfigSet{
+			DiskType:     cat,
+			DiskTypeName: cat,
+			MinDiskSize:  20,
+			MaxDiskSize:  32768,
+			StepSize:     10,
+		})
+	}
+	return result, nil
 }
 
-// ListOsImage lists available OS images.
+// ListOsImage lists available OS images. ZKS worker images require clusterID via ClusterManager.ListOsImage.
 func (nm *NodeManager) ListOsImage(provider string, opt *cloudprovider.CommonOption) ([]*proto.OsImage, error) {
 	return nil, cloudprovider.ErrCloudNotImplemented
 }
 
-// ListKeyPairs lists SSH key pairs.
+// ListKeyPairs lists SSH key pairs belonging to the Zenlayer account via CCS.
 func (nm *NodeManager) ListKeyPairs(opt *cloudprovider.ListNetworksOption) ([]*proto.KeyPair, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if opt == nil || opt.Account == nil {
+		return nil, fmt.Errorf("%s ListKeyPairs lost credential info", cloudName)
+	}
+
+	cli, err := api.NewCCSClient(&opt.CommonOption)
+	if err != nil {
+		return nil, err
+	}
+
+	cloudKeys, err := cli.ListKeyPairs()
+	if err != nil {
+		return nil, err
+	}
+
+	keys := make([]*proto.KeyPair, 0, len(cloudKeys))
+	for _, kp := range cloudKeys {
+		if kp == nil {
+			continue
+		}
+		keyID := strings.TrimSpace(utils.StringPtrToString(kp.KeyId))
+		if keyID == "" {
+			continue
+		}
+		keyName := strings.TrimSpace(utils.StringPtrToString(kp.KeyName))
+		if keyName == "" {
+			keyName = keyID
+		}
+		keys = append(keys, &proto.KeyPair{
+			KeyID:       keyID,
+			KeyName:     keyName,
+			Description: strings.TrimSpace(utils.StringPtrToString(kp.KeyDescription)),
+		})
+	}
+	return keys, nil
 }
 
 // GetResourceGroups lists cloud resource groups.
@@ -168,9 +422,43 @@ func (nm *NodeManager) GetResourceGroups(opt *cloudprovider.CommonOption) ([]*pr
 	return nil, cloudprovider.ErrCloudNotImplemented
 }
 
-// ListRuntimeInfo lists supported container runtime versions.
+// ListRuntimeInfo lists supported container runtime versions for the given ZKS cluster.
 func (nm *NodeManager) ListRuntimeInfo(opt *cloudprovider.ListRuntimeInfoOption) (map[string][]string, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if opt == nil || opt.Account == nil || opt.Cluster == nil || !api.ValidResourceID(opt.Cluster.SystemID) {
+		return nil, fmt.Errorf("%s ListRuntimeInfo lost valid credential or cluster SystemID", cloudName)
+	}
+
+	cli, err := api.NewZKSClient(&opt.CommonOption)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cli.ListWorkerImages(opt.Cluster.SystemID)
+	if err != nil {
+		return nil, err
+	}
+
+	runtimes := make(map[string][]string)
+	for _, rt := range resp.Runtimes {
+		if rt == nil {
+			continue
+		}
+		name := strings.TrimSpace(utils.StringPtrToString(rt.Name))
+		ver := strings.TrimSpace(utils.StringPtrToString(rt.Version))
+		if name == "" || ver == "" {
+			continue
+		}
+		existing := runtimes[name]
+		if slices.Contains(existing, ver) {
+			continue
+		}
+		if rt.DefaultVersion != nil && *rt.DefaultVersion {
+			runtimes[name] = append([]string{ver}, existing...)
+		} else {
+			runtimes[name] = append(existing, ver)
+		}
+	}
+	return runtimes, nil
 }
 
 // GetServiceRoles lists cloud service roles.

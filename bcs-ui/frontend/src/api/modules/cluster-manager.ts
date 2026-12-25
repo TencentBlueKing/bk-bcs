@@ -68,6 +68,7 @@ export const cloudVPC = request('get', '/clouds/$cloudId/vpcs');
 export const cloudSecurityGroups = request('get', '/clouds/$cloudId/securitygroups');
 export const cloudSubnets = request('get', '/clouds/$cloudId/subnets');
 export const cloudInstanceTypes = request('get', '/clouds/$cloudId/instancetypes');
+export const cloudDiskTypes = request('post', '/clouds/$cloudId/disktypes');
 export const cloudInstanceTypesByLevel = request('get', '/clouds/$cloudId/regions/$region/clusterlevels/$level/instancetypes');
 export const cloudCidrconflict = request('get', '/clouds/$cloudId/vpcs/$vpc/cidrconflict');
 export const addSubnets = request('post', '/clusters/$clusterId/subnets');

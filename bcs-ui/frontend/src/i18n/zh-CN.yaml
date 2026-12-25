@@ -3800,3 +3800,74 @@ serviceMesh:
     clearClustersTip: 请先清空集群
     revisionDesc: >-
       用于指定控制面版本，命名空间需要添加标签来使用对应版本控制面，如istio.io/rev=1-18-bcs-2。仅首次安装可以指定后续不可修改，未指定则使用默认值。
+zenlayerCa:
+  section:
+    instanceAndStorage: 实例与存储配置
+    securityAndK8s: 登录与 Kubernetes 配置
+  label:
+    cloudNodePoolID: 云节点池 ID
+    enableAutoscaleCheckbox: 启用 Cluster Autoscaler 自动扩缩容
+    scalingRange: 伸缩范围
+    minSize: 最小节点数
+    maxSize: 最大节点数
+    zone: 可用区
+    subnet: 节点子网
+    runtime: 容器运行时
+    diskCategory: 云盘类型
+    diskSize: 容量
+    formatAndMount: 格式化并挂载
+    mountPoint: 挂载目录
+    publicNetwork: 公网 IP
+    loginType: 登录方式
+    password: 密码登录
+    sshKeyPair: SSH 密钥对
+    setPassword: 设置密码
+    confirmPassword: 确认密码
+    instanceTags: 实例标签
+    initScript: 节点初始化脚本
+  chargeType:
+    byTraffic: 按流量计费 (ByTraffic)
+    byBandwidth: 按带宽计费 (ByBandwidth)
+    bandwidthCluster: 共享带宽包 (BandwidthCluster)
+  placeholder:
+    name: 请输入节点池名称
+    zone: 请选择可用区
+    subnet: 留空则复用集群默认子网
+    securityGroup: 留空则复用集群默认安全组
+    image: 请选择官方节点镜像
+    runtimeVersion: 留空使用集群默认版本
+    instanceSearch: 搜索实例规格或规格族
+    mountPoint: 例如 /data
+    chargeType: 默认平台计费方式
+    bandwidthClusterId: 请输入共享带宽包 ID
+    keyPair: 请选择账号密钥对
+    initScript: 节点首次启动且 kubelet 启动前执行的 Shell 脚本（可选）
+  tips:
+    nameRule: 1~56 个字符，仅支持小写字母、数字和短划线（-），且须以字母或数字开头和结尾
+    enableAutoscale: 开启后由 BCS Cluster Autoscaler 根据负载在伸缩范围内自动扩缩容
+    editAutoscaleSwitch: 如需开启或关闭自动扩缩容，请在节点池列表页切换开关
+    maxPoolCap: Zenlayer ZKS 单节点池最多支持 {0} 个节点
+    currentDesired: 当前期望节点数：{0}
+    singleZone: ZKS 每个节点池支持 1 个可用区与 1 种实例规格
+    subnetDesc: 节点所在子网，须属于集群 VPC；留空默认复用集群子网（修改仅对新建节点生效）
+    securityGroupDesc: 节点主网卡关联的安全组（单选）；留空默认复用集群安全组（修改仅对新建节点生效）
+    imageMinDisk: 所选镜像要求系统盘不小于 {0} GiB
+    runtimeNewNodesOnly: 仅支持 containerd；修改运行时版本仅对后续新建节点生效
+    instanceLoadFailed: 加载可用区实例规格失败，请点击刷新重试
+    dataDiskRule: 格式化挂载的数据盘须指定不重复的绝对路径（不可为系统/运行时目录），且各挂载盘容量须互不相同；裸盘可重复容量
+    passwordRule: '8~16 位，须同时包含字母、数字和特殊字符（仅支持 `~!@$^*-_=+|;:,.?）'
+    instanceTagRule: '键值各 1~64 字符，键不能以 zks: 开头'
+    initScriptRule: UTF-8 文本，不超过 24 KiB（24576 字节）
+    reuseClusterDefault: 复用集群默认
+    clusterDefault: 集群默认
+    platformDefault: 平台默认
+  validate:
+    desiredRange: 初始节点数须在 0~{0} 且不大于最大节点数
+    scalingRange: 伸缩范围须满足 0 ≤ 最小节点数 ≤ 最大节点数 ≤ {0}，且不小于当前期望节点数
+    instanceRequired: 请选择有效的实例规格
+    systemDiskSize: 系统盘容量须为 {0}~32768 GiB 整数
+    dataDiskInvalid: 请检查数据盘容量、挂载路径及格式化磁盘容量唯一性
+    publicNetworkInvalid: 按带宽计费须填大于 0 的带宽，共享带宽包须填带宽包 ID
+    loginInvalid: 请选择密钥对或输入符合复杂度且两次一致的登录密码
+    reservedLabelDomain: 不允许使用 kubernetes.io、k8s.io、zks.zenlayer.com 保留域
+    duplicateTaint: 污点 Key 与 Effect 组合不能重复

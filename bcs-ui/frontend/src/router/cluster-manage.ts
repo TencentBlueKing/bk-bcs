@@ -88,6 +88,11 @@ const BluekingNodePoolDetail = () => import(/* webpackChunkName: 'cluster' */'@/
 // 编辑配置
 const BluekingEditNodePool = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/autoscaler/k8s/edit-node-pool.vue');
 
+// zenlayer ca
+const ZenlayerNodePool = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/autoscaler/zenlayer/node-pool.vue');
+const ZenlayerNodePoolDetail = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/autoscaler/zenlayer/node-pool-detail.vue');
+const ZenlayerEditNodePool = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/autoscaler/zenlayer/edit-node-pool.vue');
+
 // 添加节点路由映射对象
 const nodePoolRouterMap = {
   gcpCloud: 'googleNodePool',
@@ -95,6 +100,7 @@ const nodePoolRouterMap = {
   huaweiCloud: 'huaweiNodePool',
   awsCloud: 'awsNodePool',
   bluekingCloud: 'bluekingNodePool',
+  zenlayer: 'zenlayerNodePool',
 };
 
 // 节点配置路由映射对象
@@ -104,6 +110,7 @@ const nodePoolConfigRouterMap = {
   huaweiCloud: 'huaweiEditNodePool',
   awsCloud: 'awsEditNodePool',
   bluekingCloud: 'bluekingEditNodePool',
+  zenlayer: 'zenlayerEditNodePool',
 };
 
 // 节点池详情路由映射对象
@@ -113,6 +120,7 @@ const nodePoolDetailRouterMap = {
   huaweiCloud: 'huaweiNodePoolDetail',
   awsCloud: 'awsNodePoolDetail',
   bluekingCloud: 'bluekingNodePoolDetail',
+  zenlayer: 'zenlayerNodePoolDetail',
 };
 
 // 集群管理
@@ -643,6 +651,37 @@ export default [
     name: 'bluekingNodePoolDetail',
     props: true,
     component: BluekingNodePoolDetail,
+    meta: {
+      menuId: 'CLUSTER',
+      hideMenu: true,
+    },
+  },
+  // zenlayer ca
+  {
+    path: 'cluster/:clusterId/zenlayer/nodepools',
+    name: 'zenlayerNodePool',
+    props: true,
+    component: ZenlayerNodePool,
+    meta: {
+      menuId: 'CLUSTER',
+      hideMenu: true,
+    },
+  },
+  {
+    path: 'cluster/:clusterId/zenlayer/nodepools/:nodeGroupID',
+    name: 'zenlayerEditNodePool',
+    props: true,
+    component: ZenlayerEditNodePool,
+    meta: {
+      menuId: 'CLUSTER',
+      hideMenu: true,
+    },
+  },
+  {
+    path: 'cluster/:clusterId/zenlayer/nodepools/:nodeGroupID/detail',
+    name: 'zenlayerNodePoolDetail',
+    props: true,
+    component: ZenlayerNodePoolDetail,
     meta: {
       menuId: 'CLUSTER',
       hideMenu: true,

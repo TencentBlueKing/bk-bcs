@@ -160,3 +160,66 @@ func (cli *ZECClient) ListSecurityGroups() ([]*zec.SecurityGroupInfo, error) {
 		return resp.Response.DataSet, resp.Response.TotalCount, nil
 	})
 }
+
+// ListZoneInstanceConfigs queries available ZEC instance types and stock for a zone.
+func (cli *ZECClient) ListZoneInstanceConfigs(zoneID, instanceType string) ([]*zec.InstanceTypeQuotaItem, error) {
+	if cli == nil || cli.client == nil {
+		return nil, cloudprovider.ErrServerIsNil
+	}
+	if zoneID != "" && !ValidResourceID(zoneID) {
+		return nil, fmt.Errorf("invalid ZEC zone ID %q", zoneID)
+	}
+	if instanceType != "" && !ValidClusterSpec(instanceType) {
+		return nil, fmt.Errorf("invalid ZEC instance type %q", instanceType)
+	}
+
+	req := zec.NewDescribeZoneInstanceConfigInfosRequest()
+	if zoneID != "" {
+		req.ZoneId = stringPtr(zoneID)
+	}
+	if instanceType != "" {
+		req.InstanceType = stringPtr(instanceType)
+	}
+
+	resp, err := cli.client.DescribeZoneInstanceConfigInfos(req)
+	if err != nil {
+		blog.Errorf("zenlayer DescribeZoneInstanceConfigInfos zone[%s] type[%s] failed: %s",
+			zoneID, instanceType, formatZKSErr(err))
+		return nil, fmt.Errorf("describe ZEC zone instance configs failed: %s", formatZKSErr(err))
+	}
+	if resp == nil || resp.Response == nil {
+		return nil, cloudprovider.ErrCloudLostResponse
+	}
+
+	blog.Infof("RequestId[%s] zenlayer DescribeZoneInstanceConfigInfos zone[%s] count[%d]",
+		utils.StringPtrToString(resp.Response.RequestId), zoneID, len(resp.Response.InstanceTypeQuotaSet))
+	return resp.Response.InstanceTypeQuotaSet, nil
+}
+
+// ListDiskCategories queries supported ZEC disk categories, optionally filtered by zoneID.
+func (cli *ZECClient) ListDiskCategories(zoneID string) ([]*zec.DescribeDiskCategoryItem, error) {
+	if cli == nil || cli.client == nil {
+		return nil, cloudprovider.ErrServerIsNil
+	}
+	if zoneID != "" && !ValidResourceID(zoneID) {
+		return nil, fmt.Errorf("invalid ZEC zone ID %q", zoneID)
+	}
+
+	req := zec.NewDescribeDiskCategoryRequest()
+	if zoneID != "" {
+		req.ZoneId = stringPtr(zoneID)
+	}
+
+	resp, err := cli.client.DescribeDiskCategory(req)
+	if err != nil {
+		blog.Errorf("zenlayer DescribeDiskCategory zone[%s] failed: %s", zoneID, formatZKSErr(err))
+		return nil, fmt.Errorf("describe ZEC disk categories failed: %s", formatZKSErr(err))
+	}
+	if resp == nil || resp.Response == nil {
+		return nil, cloudprovider.ErrCloudLostResponse
+	}
+
+	blog.Infof("RequestId[%s] zenlayer DescribeDiskCategory zone[%s] count[%d]",
+		utils.StringPtrToString(resp.Response.RequestId), zoneID, len(resp.Response.CategoryZoneSet))
+	return resp.Response.CategoryZoneSet, nil
+}

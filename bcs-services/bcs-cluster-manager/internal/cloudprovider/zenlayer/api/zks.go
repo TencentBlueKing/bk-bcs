@@ -623,6 +623,33 @@ func (cli *ZKSClient) ListCreatableKubernetesVersions(region string) ([]*zks.Kub
 	return resp.Response.Versions, nil
 }
 
+// ListWorkerImages queries official worker images and supported runtimes matching a ZKS cluster's Kubernetes version.
+func (cli *ZKSClient) ListWorkerImages(clusterID string) (*zks.DescribeWorkerImagesResponseParams, error) {
+	if cli == nil || cli.client == nil {
+		return nil, cloudprovider.ErrServerIsNil
+	}
+	if !ValidResourceID(clusterID) {
+		return nil, fmt.Errorf("invalid ZKS cluster ID %q", clusterID)
+	}
+
+	req := zks.NewDescribeWorkerImagesRequest()
+	req.ClusterId = stringPtr(clusterID)
+
+	resp, err := cli.client.DescribeWorkerImages(req)
+	if err != nil {
+		blog.Errorf("zenlayer DescribeWorkerImages clusterID[%s] failed: %s", clusterID, formatZKSErr(err))
+		return nil, fmt.Errorf("describe ZKS worker images[%s] failed: %s", clusterID, formatZKSErr(err))
+	}
+	if resp == nil || resp.Response == nil {
+		return nil, cloudprovider.ErrCloudLostResponse
+	}
+
+	blog.Infof("RequestId[%s] zenlayer DescribeWorkerImages clusterID[%s] images[%d] runtimes[%d]",
+		utils.StringPtrToString(resp.Response.RequestId), clusterID,
+		len(resp.Response.Images), len(resp.Response.Runtimes))
+	return resp.Response, nil
+}
+
 // CreateCluster submits a cluster creation or dry-run validation request to Zenlayer ZKS.
 func (cli *ZKSClient) CreateCluster(req *zks.CreateClusterRequest) (*zks.CreateClusterResponseParams, error) {
 	if cli == nil || cli.client == nil {

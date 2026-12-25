@@ -14,6 +14,7 @@ package zenlayer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -314,9 +315,95 @@ func (c *Cluster) EnableExternalNodeSupport(cls *proto.Cluster,
 	return cloudprovider.ErrCloudNotImplemented
 }
 
-// ListOsImage lists available OS images for the cluster.
+// ListOsImage lists official ZKS worker images matching the target cluster's Kubernetes version.
 func (c *Cluster) ListOsImage(provider, clusterID string, opt *cloudprovider.CommonOption) ([]*proto.OsImage, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if opt == nil || opt.Account == nil {
+		return nil, fmt.Errorf("%s ListOsImage lost credential info", cloudName)
+	}
+	// When ListCloudOsImageAction fans out ALL across providers, only return official images once.
+	if provider != "" && provider != common.PublicImageProvider && !strings.EqualFold(provider, api.ImageSourceOfficial) {
+		return []*proto.OsImage{}, nil
+	}
+
+	systemID, err := resolveZKSClusterSystemID(clusterID)
+	if err != nil {
+		return nil, fmt.Errorf("%s ListOsImage %w", cloudName, err)
+	}
+
+	cli, err := api.NewZKSClient(opt)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := cli.ListWorkerImages(systemID)
+	if err != nil {
+		return nil, err
+	}
+
+	images := make([]*proto.OsImage, 0, len(resp.Images))
+	for _, img := range resp.Images {
+		if img == nil {
+			continue
+		}
+		imageID := strings.TrimSpace(utils.StringPtrToString(img.ImageId))
+		if imageID == "" {
+			continue
+		}
+		osName := strings.TrimSpace(utils.StringPtrToString(img.OsName))
+		alias := strings.TrimSpace(utils.StringPtrToString(img.ImageName))
+		if alias == "" {
+			alias = osName
+		}
+		if alias == "" {
+			alias = imageID
+		}
+		if osName == "" {
+			osName = alias
+		}
+		series := strings.TrimSpace(strings.Join([]string{
+			strings.TrimSpace(utils.StringPtrToString(img.OsDistro)),
+			strings.TrimSpace(utils.StringPtrToString(img.OsVersion)),
+		}, " "))
+		customize := ""
+		if img.MinSystemDiskSize != nil && *img.MinSystemDiskSize > 0 {
+			customize = fmt.Sprintf("%s%d", api.MinSystemDiskSizePrefix, *img.MinSystemDiskSize)
+		}
+		images = append(images, &proto.OsImage{
+			ImageID:         imageID,
+			Alias:           alias,
+			OsName:          osName,
+			SeriesName:      series,
+			OsCustomizeType: customize,
+			Status:          "NORMAL",
+			Provider:        common.PublicImageProvider,
+		})
+	}
+	return images, nil
+}
+
+func resolveZKSClusterSystemID(clusterID string) (string, error) {
+	id := strings.TrimSpace(clusterID)
+	if id == "" {
+		return "", errors.New("clusterID is required to query ZKS worker images")
+	}
+	if model := cloudprovider.GetStorageModel(); model != nil {
+		cls, err := model.GetCluster(context.Background(), id)
+		if err == nil && cls != nil && strings.TrimSpace(cls.SystemID) != "" {
+			return strings.TrimSpace(cls.SystemID), nil
+		}
+		if strings.HasPrefix(id, "BCS-") {
+			if err != nil {
+				return "", fmt.Errorf("get cluster[%s] failed: %w", id, err)
+			}
+			return "", fmt.Errorf("cluster[%s] has no ZKS systemID", id)
+		}
+	} else if strings.HasPrefix(id, "BCS-") {
+		return "", fmt.Errorf("storage model unavailable to resolve cluster[%s]", id)
+	}
+	if !api.ValidResourceID(id) {
+		return "", fmt.Errorf("invalid clusterID %q", id)
+	}
+	return id, nil
 }
 
 // ListProjects lists cloud projects.

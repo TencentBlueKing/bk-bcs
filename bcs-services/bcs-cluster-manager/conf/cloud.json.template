@@ -92,7 +92,7 @@
         "cloudInternalEnable": false,
         "disableCreateCluster": false,
         "disableImportCluster": false,
-        "disableNodeGroup": true
+        "disableNodeGroup": false
       },
       "clusterManagement": {
         "availableVersion": []

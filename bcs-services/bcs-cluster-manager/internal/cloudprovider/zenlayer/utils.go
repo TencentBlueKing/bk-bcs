@@ -26,6 +26,22 @@ const (
 	deleteClusterTaskTemplate = "zks-delete cluster: %s"
 	// importClusterTaskTemplate import cluster task name template
 	importClusterTaskTemplate = "zks-import cluster: %s"
+	// createNodeGroupTaskTemplate create node group task name template
+	createNodeGroupTaskTemplate = "zks-create nodegroup: %s/%s"
+	// deleteNodeGroupTaskTemplate delete node group task name template
+	deleteNodeGroupTaskTemplate = "zks-delete nodegroup: %s/%s"
+	// updateNodeGroupTaskTemplate update node group task name template
+	updateNodeGroupTaskTemplate = "zks-update nodegroup: %s/%s"
+	// updateDesiredNodesTaskTemplate scale node group task name template
+	updateDesiredNodesTaskTemplate = "zks-scale nodegroup: %s/%s (+%d)"
+	// cleanNodeGroupNodesTaskTemplate clean node group nodes task name template
+	cleanNodeGroupNodesTaskTemplate = "zks-clean nodegroup nodes: %s/%s"
+	// switchNodeGroupAutoScalingTaskTemplate switch node group autoscaling task name template
+	switchNodeGroupAutoScalingTaskTemplate = "zks-switch nodegroup autoscaling: %s/%s"
+	// updateAutoScalingOptionTaskTemplate update autoscaling option task name template
+	updateAutoScalingOptionTaskTemplate = "zks-update autoscaling option: %s"
+	// switchAutoScalingOptionStatusTaskTemplate switch autoscaling option status task name template
+	switchAutoScalingOptionStatusTaskTemplate = "zks-switch autoscaling status: %s"
 )
 
 var (
@@ -61,6 +77,36 @@ var (
 	importClusterNodesStep = cloudprovider.StepInfo{
 		StepMethod: fmt.Sprintf("%s-ImportClusterNodesTask", cloudName),
 		StepName:   "导入集群节点",
+	}
+
+	// node group task steps
+	createZKSNodeGroupStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-CreateCloudNodeGroupTask", cloudName),
+		StepName:   "创建ZKS节点池",
+	}
+	checkZKSNodeGroupStatusStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-CheckCloudNodeGroupStatusTask", cloudName),
+		StepName:   "检测ZKS节点池状态",
+	}
+	updateZKSNodeGroupStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-UpdateCloudNodeGroupTask", cloudName),
+		StepName:   "更新ZKS节点池配置",
+	}
+	scaleZKSNodeGroupStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-%s", cloudName, cloudprovider.ApplyInstanceMachinesTask),
+		StepName:   "扩容ZKS节点池",
+	}
+	checkZKSScaleNodesStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-CheckClusterNodesStatusTask", cloudName),
+		StepName:   "检测ZKS节点池扩容状态",
+	}
+	cleanZKSNodeGroupNodesStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-CleanNodeGroupNodesTask", cloudName),
+		StepName:   "移除ZKS节点池节点",
+	}
+	deleteZKSNodeGroupStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-DeleteNodeGroupTask", cloudName),
+		StepName:   "删除ZKS节点池",
 	}
 )
 
@@ -151,4 +197,17 @@ func (ic *ImportClusterTaskOption) BuildImportClusterNodesStep(task *proto.Task)
 
 	task.Steps[importClusterNodesStep.StepMethod] = importNodesStep
 	task.StepSequence = append(task.StepSequence, importClusterNodesStep.StepMethod)
+}
+
+func appendNodeGroupStep(task *proto.Task, info cloudprovider.StepInfo, group *proto.NodeGroup,
+	extra map[string]string) {
+	step := cloudprovider.InitTaskStep(info)
+	step.Params[cloudprovider.ClusterIDKey.String()] = group.ClusterID
+	step.Params[cloudprovider.CloudIDKey.String()] = group.Provider
+	step.Params[cloudprovider.NodeGroupIDKey.String()] = group.NodeGroupID
+	for k, v := range extra {
+		step.Params[k] = v
+	}
+	task.Steps[info.StepMethod] = step
+	task.StepSequence = append(task.StepSequence, info.StepMethod)
 }

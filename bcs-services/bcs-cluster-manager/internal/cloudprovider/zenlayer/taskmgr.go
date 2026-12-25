@@ -14,6 +14,8 @@ package zenlayer
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +25,7 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider/common"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider/zenlayer/tasks"
+	icommon "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/common"
 )
 
 var taskMgr sync.Once
@@ -50,6 +53,15 @@ func newtask() *Task {
 	// import cluster task
 	task.works[registerClusterKubeConfigStep.StepMethod] = tasks.RegisterClusterKubeConfigTask
 	task.works[importClusterNodesStep.StepMethod] = tasks.ImportClusterNodesTask
+
+	// node group tasks
+	task.works[createZKSNodeGroupStep.StepMethod] = tasks.CreateZKSNodeGroupTask
+	task.works[checkZKSNodeGroupStatusStep.StepMethod] = tasks.CheckZKSNodeGroupStatusTask
+	task.works[updateZKSNodeGroupStep.StepMethod] = tasks.UpdateZKSNodeGroupTask
+	task.works[scaleZKSNodeGroupStep.StepMethod] = tasks.ScaleZKSNodeGroupTask
+	task.works[checkZKSScaleNodesStep.StepMethod] = tasks.CheckZKSScaleNodesTask
+	task.works[cleanZKSNodeGroupNodesStep.StepMethod] = tasks.CleanZKSNodeGroupNodesTask
+	task.works[deleteZKSNodeGroupStep.StepMethod] = tasks.DeleteZKSNodeGroupTask
 
 	return task
 }
@@ -121,16 +133,91 @@ func (t *Task) BuildImportClusterTask(cls *proto.Cluster,
 	return task, nil
 }
 
-// BuildCreateNodeGroupTask builds create node group task.
+// BuildCreateNodeGroupTask builds the async task for creating a ZKS node pool.
 func (t *Task) BuildCreateNodeGroupTask(group *proto.NodeGroup,
 	opt *cloudprovider.CreateNodeGroupOption) (*proto.Task, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if group == nil || group.NodeGroupID == "" || group.ClusterID == "" {
+		return nil, fmt.Errorf("BuildCreateNodeGroupTask group info empty")
+	}
+	if opt == nil || opt.Cluster == nil {
+		return nil, fmt.Errorf("BuildCreateNodeGroupTask TaskOptions is lost")
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	task := &proto.Task{
+		TaskID:         uuid.New().String(),
+		TaskType:       cloudprovider.GetTaskType(cloudName, cloudprovider.CreateNodeGroup),
+		TaskName:       cloudprovider.CreateNodeGroupTask.String(),
+		Status:         cloudprovider.TaskStatusInit,
+		Message:        "task initializing",
+		Start:          nowStr,
+		Steps:          make(map[string]*proto.Step),
+		StepSequence:   make([]string, 0),
+		ClusterID:      group.ClusterID,
+		NodeGroupID:    group.NodeGroupID,
+		ProjectID:      group.ProjectID,
+		Creator:        group.Creator,
+		Updater:        group.Updater,
+		LastUpdate:     nowStr,
+		CommonParams:   make(map[string]string),
+		ForceTerminate: false,
+	}
+	task.CommonParams[cloudprovider.TaskNameKey.String()] = fmt.Sprintf(
+		createNodeGroupTaskTemplate, group.ClusterID, group.Name)
+	task.CommonParams[cloudprovider.OperatorKey.String()] = group.Creator
+	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.CreateNodeGroupJob.String()
+
+	appendNodeGroupStep(task, createZKSNodeGroupStep, group, nil)
+	appendNodeGroupStep(task, checkZKSNodeGroupStatusStep, group, nil)
+	common.BuildEnsureAutoScalerTaskStep(task, group.ClusterID, group.Provider)
+
+	task.CurrentStep = task.StepSequence[0]
+	return task, nil
 }
 
-// BuildDeleteNodeGroupTask builds delete node group task.
+// BuildDeleteNodeGroupTask builds the async task for deleting a ZKS node pool.
 func (t *Task) BuildDeleteNodeGroupTask(group *proto.NodeGroup, nodes []*proto.Node,
 	opt *cloudprovider.DeleteNodeGroupOption) (*proto.Task, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if group == nil || group.NodeGroupID == "" || group.ClusterID == "" {
+		return nil, fmt.Errorf("BuildDeleteNodeGroupTask group info empty")
+	}
+	if opt == nil || opt.Cluster == nil {
+		return nil, fmt.Errorf("BuildDeleteNodeGroupTask TaskOptions is lost")
+	}
+
+	operator := opt.Operator
+	if operator == "" {
+		operator = group.Updater
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	task := &proto.Task{
+		TaskID:         uuid.New().String(),
+		TaskType:       cloudprovider.GetTaskType(cloudName, cloudprovider.DeleteNodeGroup),
+		TaskName:       cloudprovider.DeleteNodeGroupTask.String(),
+		Status:         cloudprovider.TaskStatusInit,
+		Message:        "task initializing",
+		Start:          nowStr,
+		Steps:          make(map[string]*proto.Step),
+		StepSequence:   make([]string, 0),
+		ClusterID:      group.ClusterID,
+		NodeGroupID:    group.NodeGroupID,
+		ProjectID:      group.ProjectID,
+		Creator:        operator,
+		Updater:        operator,
+		LastUpdate:     nowStr,
+		CommonParams:   make(map[string]string),
+		ForceTerminate: false,
+	}
+	task.CommonParams[cloudprovider.TaskNameKey.String()] = fmt.Sprintf(
+		deleteNodeGroupTaskTemplate, group.ClusterID, group.Name)
+	task.CommonParams[cloudprovider.OperatorKey.String()] = operator
+	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.DeleteNodeGroupJob.String()
+
+	appendNodeGroupStep(task, deleteZKSNodeGroupStep, group, nil)
+	common.BuildEnsureAutoScalerTaskStep(task, group.ClusterID, group.Provider)
+
+	task.CurrentStep = task.StepSequence[0]
+	return task, nil
 }
 
 // BuildMoveNodesToGroupTask builds move nodes to group task.
@@ -139,40 +226,272 @@ func (t *Task) BuildMoveNodesToGroupTask(nodes []*proto.Node, group *proto.NodeG
 	return nil, cloudprovider.ErrCloudNotImplemented
 }
 
-// BuildCleanNodesInGroupTask builds clean nodes in group task.
+// BuildCleanNodesInGroupTask builds the async task for removing specified nodes from a ZKS node pool.
 func (t *Task) BuildCleanNodesInGroupTask(nodes []*proto.Node, group *proto.NodeGroup,
 	opt *cloudprovider.CleanNodesOption) (*proto.Task, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if len(nodes) == 0 || group == nil || group.NodeGroupID == "" || group.ClusterID == "" {
+		return nil, fmt.Errorf("BuildCleanNodesInGroupTask nodes or group info empty")
+	}
+	if opt == nil || opt.Cluster == nil || opt.Operator == "" {
+		return nil, fmt.Errorf("BuildCleanNodesInGroupTask TaskOptions is lost")
+	}
+
+	nodeIPs := make([]string, 0, len(nodes))
+	nodeIDs := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		if n == nil {
+			continue
+		}
+		if n.InnerIP != "" {
+			nodeIPs = append(nodeIPs, n.InnerIP)
+		}
+		if n.NodeID != "" {
+			nodeIDs = append(nodeIDs, n.NodeID)
+		}
+	}
+	if len(nodeIPs) == 0 && len(nodeIDs) == 0 {
+		return nil, fmt.Errorf("BuildCleanNodesInGroupTask no valid node IDs or IPs")
+	}
+
+	joinedIPs := strings.Join(nodeIPs, ",")
+	joinedIDs := strings.Join(nodeIDs, ",")
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	task := &proto.Task{
+		TaskID:         uuid.New().String(),
+		TaskType:       cloudprovider.GetTaskType(cloudName, cloudprovider.CleanNodeGroupNodes),
+		TaskName:       cloudprovider.CleanNodesInGroupTask.String(),
+		Status:         cloudprovider.TaskStatusInit,
+		Message:        "task initializing",
+		Start:          nowStr,
+		Steps:          make(map[string]*proto.Step),
+		StepSequence:   make([]string, 0),
+		ClusterID:      group.ClusterID,
+		NodeGroupID:    group.NodeGroupID,
+		ProjectID:      group.ProjectID,
+		Creator:        opt.Operator,
+		Updater:        opt.Operator,
+		LastUpdate:     nowStr,
+		CommonParams:   make(map[string]string),
+		ForceTerminate: false,
+		NodeIPList:     nodeIPs,
+	}
+	task.CommonParams[cloudprovider.TaskNameKey.String()] = fmt.Sprintf(
+		cleanNodeGroupNodesTaskTemplate, group.ClusterID, group.Name)
+	task.CommonParams[cloudprovider.OperatorKey.String()] = opt.Operator
+	task.CommonParams[cloudprovider.NodeIDsKey.String()] = joinedIDs
+	task.CommonParams[cloudprovider.NodeIPsKey.String()] = joinedIPs
+	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.CleanNodeGroupNodesJob.String()
+
+	if len(nodeIPs) > 0 {
+		common.BuildCordonNodesTaskStep(task, opt.Cluster.ClusterID, nodeIPs)
+	}
+	appendNodeGroupStep(task, cleanZKSNodeGroupNodesStep, group, map[string]string{
+		cloudprovider.NodeIDsKey.String(): joinedIDs,
+		cloudprovider.NodeIPsKey.String(): joinedIPs,
+	})
+
+	task.CurrentStep = task.StepSequence[0]
+	return task, nil
 }
 
-// BuildUpdateDesiredNodesTask builds update desired nodes task.
+// BuildUpdateDesiredNodesTask builds the async task for scaling out a ZKS node pool by desired (delta) nodes.
 func (t *Task) BuildUpdateDesiredNodesTask(desired uint32, group *proto.NodeGroup,
 	opt *cloudprovider.UpdateDesiredNodeOption) (*proto.Task, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if desired == 0 || group == nil || group.NodeGroupID == "" || group.ClusterID == "" {
+		return nil, fmt.Errorf("BuildUpdateDesiredNodesTask invalid desired or group info")
+	}
+	if opt == nil || opt.Cluster == nil {
+		return nil, fmt.Errorf("BuildUpdateDesiredNodesTask TaskOptions is lost")
+	}
+
+	operator := opt.Operator
+	if operator == "" {
+		operator = group.Updater
+	}
+	manualStr := icommon.False
+	if opt.Manual {
+		manualStr = icommon.True
+	}
+	scalingNum := strconv.FormatUint(uint64(desired), 10)
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	task := &proto.Task{
+		TaskID:         uuid.New().String(),
+		TaskType:       cloudprovider.GetTaskType(cloudName, cloudprovider.UpdateNodeGroupDesiredNode),
+		TaskName:       cloudprovider.UpdateDesiredNodesTask.String(),
+		Status:         cloudprovider.TaskStatusInit,
+		Message:        "task initializing",
+		Start:          nowStr,
+		Steps:          make(map[string]*proto.Step),
+		StepSequence:   make([]string, 0),
+		ClusterID:      group.ClusterID,
+		NodeGroupID:    group.NodeGroupID,
+		ProjectID:      group.ProjectID,
+		Creator:        operator,
+		Updater:        operator,
+		LastUpdate:     nowStr,
+		CommonParams:   make(map[string]string),
+		ForceTerminate: false,
+	}
+	task.CommonParams[cloudprovider.TaskNameKey.String()] = fmt.Sprintf(
+		updateDesiredNodesTaskTemplate, group.ClusterID, group.Name, desired)
+	task.CommonParams[cloudprovider.OperatorKey.String()] = operator
+	task.CommonParams[cloudprovider.ManualKey.String()] = manualStr
+	task.CommonParams[cloudprovider.ScalingNodesNumKey.String()] = scalingNum
+	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.UpdateNodeGroupDesiredNodeJob.String()
+
+	stepExtra := map[string]string{
+		cloudprovider.ScalingNodesNumKey.String(): scalingNum,
+		cloudprovider.OperatorKey.String():        operator,
+	}
+	appendNodeGroupStep(task, scaleZKSNodeGroupStep, group, stepExtra)
+	appendNodeGroupStep(task, checkZKSScaleNodesStep, group, stepExtra)
+
+	task.CurrentStep = task.StepSequence[0]
+	return task, nil
 }
 
-// BuildSwitchNodeGroupAutoScalingTask builds switch node group auto scaling task.
+// BuildSwitchNodeGroupAutoScalingTask reconciles BCS cluster autoscaler after toggling a node pool's autoscale flag.
 func (t *Task) BuildSwitchNodeGroupAutoScalingTask(group *proto.NodeGroup, enable bool,
 	opt *cloudprovider.SwitchNodeGroupAutoScalingOption) (*proto.Task, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if group == nil || group.NodeGroupID == "" || group.ClusterID == "" {
+		return nil, fmt.Errorf("BuildSwitchNodeGroupAutoScalingTask group info empty")
+	}
+	if opt == nil {
+		return nil, fmt.Errorf("BuildSwitchNodeGroupAutoScalingTask TaskOptions is lost")
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	task := &proto.Task{
+		TaskID:         uuid.New().String(),
+		TaskType:       cloudprovider.GetTaskType(cloudName, cloudprovider.SwitchNodeGroupAutoScaling),
+		TaskName:       cloudprovider.SwitchNodeGroupAutoScalingTask.String(),
+		Status:         cloudprovider.TaskStatusInit,
+		Message:        "task initializing",
+		Start:          nowStr,
+		Steps:          make(map[string]*proto.Step),
+		StepSequence:   make([]string, 0),
+		ClusterID:      group.ClusterID,
+		NodeGroupID:    group.NodeGroupID,
+		ProjectID:      group.ProjectID,
+		Creator:        group.Updater,
+		Updater:        group.Updater,
+		LastUpdate:     nowStr,
+		CommonParams:   make(map[string]string),
+		ForceTerminate: false,
+	}
+	task.CommonParams[cloudprovider.TaskNameKey.String()] = fmt.Sprintf(
+		switchNodeGroupAutoScalingTaskTemplate, group.ClusterID, group.Name)
+	task.CommonParams[cloudprovider.OperatorKey.String()] = group.Updater
+	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.SwitchNodeGroupAutoScalingJob.String()
+
+	common.BuildEnsureAutoScalerTaskStep(task, group.ClusterID, group.Provider)
+	if len(task.StepSequence) == 0 {
+		return nil, fmt.Errorf("BuildSwitchNodeGroupAutoScalingTask task StepSequence empty")
+	}
+	task.CurrentStep = task.StepSequence[0]
+	return task, nil
 }
 
-// BuildUpdateAutoScalingOptionTask builds update auto scaling option task.
+// BuildUpdateAutoScalingOptionTask builds the async task to reconcile cluster autoscaler configuration.
 func (t *Task) BuildUpdateAutoScalingOptionTask(scalingOption *proto.ClusterAutoScalingOption,
 	opt *cloudprovider.UpdateScalingOption) (*proto.Task, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if scalingOption == nil || scalingOption.ClusterID == "" || opt == nil {
+		return nil, fmt.Errorf("BuildUpdateAutoScalingOptionTask scaling option or options empty")
+	}
+	return buildAutoScalingOptionTask(scalingOption,
+		cloudprovider.UpdateAutoScalingOption,
+		cloudprovider.UpdateAutoScalingOptionTask,
+		cloudprovider.UpdateAutoScalingOptionJob,
+		fmt.Sprintf(updateAutoScalingOptionTaskTemplate, scalingOption.ClusterID),
+	)
 }
 
-// BuildSwitchAsOptionStatusTask builds switch auto scaling option status task.
+// BuildSwitchAsOptionStatusTask builds the async task to enable or disable cluster autoscaler.
 func (t *Task) BuildSwitchAsOptionStatusTask(scalingOption *proto.ClusterAutoScalingOption, enable bool,
 	opt *cloudprovider.CommonOption) (*proto.Task, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if scalingOption == nil || scalingOption.ClusterID == "" || opt == nil {
+		return nil, fmt.Errorf("BuildSwitchAsOptionStatusTask scaling option or options empty")
+	}
+	return buildAutoScalingOptionTask(scalingOption,
+		cloudprovider.SwitchAutoScalingOptionStatus,
+		cloudprovider.SwitchAutoScalingOptionStatusTask,
+		cloudprovider.SwitchAutoScalingOptionStatusJob,
+		fmt.Sprintf(switchAutoScalingOptionStatusTaskTemplate, scalingOption.ClusterID),
+	)
 }
 
-// BuildUpdateNodeGroupTask builds update node group task.
+func buildAutoScalingOptionTask(option *proto.ClusterAutoScalingOption, taskType cloudprovider.TaskType,
+	taskName cloudprovider.TaskName, jobType cloudprovider.JobType, displayName string) (*proto.Task, error) {
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	task := &proto.Task{
+		TaskID:         uuid.New().String(),
+		TaskType:       cloudprovider.GetTaskType(cloudName, taskType),
+		TaskName:       taskName.String(),
+		Status:         cloudprovider.TaskStatusInit,
+		Message:        "task initializing",
+		Start:          nowStr,
+		Steps:          make(map[string]*proto.Step),
+		StepSequence:   make([]string, 0),
+		ClusterID:      option.ClusterID,
+		ProjectID:      option.ProjectID,
+		Creator:        option.Creator,
+		Updater:        option.Updater,
+		LastUpdate:     nowStr,
+		CommonParams:   make(map[string]string),
+		ForceTerminate: false,
+	}
+	task.CommonParams[cloudprovider.TaskNameKey.String()] = displayName
+	task.CommonParams[cloudprovider.OperatorKey.String()] = option.Updater
+	task.CommonParams[cloudprovider.JobTypeKey.String()] = jobType.String()
+
+	common.BuildEnsureAutoScalerTaskStep(task, option.ClusterID, option.Provider)
+	if len(task.StepSequence) == 0 {
+		return nil, fmt.Errorf("buildAutoScalingOptionTask task StepSequence empty")
+	}
+	task.CurrentStep = task.StepSequence[0]
+	return task, nil
+}
+
+// BuildUpdateNodeGroupTask builds the async task for modifying ZKS node pool attributes.
 func (t *Task) BuildUpdateNodeGroupTask(group *proto.NodeGroup,
 	opt *cloudprovider.CommonOption) (*proto.Task, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if group == nil || group.NodeGroupID == "" || group.ClusterID == "" {
+		return nil, fmt.Errorf("BuildUpdateNodeGroupTask group info empty")
+	}
+	if opt == nil {
+		return nil, fmt.Errorf("BuildUpdateNodeGroupTask TaskOptions is lost")
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	task := &proto.Task{
+		TaskID:         uuid.New().String(),
+		TaskType:       cloudprovider.GetTaskType(cloudName, cloudprovider.UpdateNodeGroup),
+		TaskName:       cloudprovider.UpdateNodeGroupTask.String(),
+		Status:         cloudprovider.TaskStatusInit,
+		Message:        "task initializing",
+		Start:          nowStr,
+		Steps:          make(map[string]*proto.Step),
+		StepSequence:   make([]string, 0),
+		ClusterID:      group.ClusterID,
+		NodeGroupID:    group.NodeGroupID,
+		ProjectID:      group.ProjectID,
+		Creator:        group.Updater,
+		Updater:        group.Updater,
+		LastUpdate:     nowStr,
+		CommonParams:   make(map[string]string),
+		ForceTerminate: false,
+	}
+	task.CommonParams[cloudprovider.TaskNameKey.String()] = fmt.Sprintf(
+		updateNodeGroupTaskTemplate, group.ClusterID, group.Name)
+	task.CommonParams[cloudprovider.OperatorKey.String()] = group.Updater
+	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.UpdateNodeGroupJob.String()
+
+	appendNodeGroupStep(task, updateZKSNodeGroupStep, group, nil)
+
+	task.CurrentStep = task.StepSequence[0]
+	return task, nil
 }
 
 // BuildCreateVirtualClusterTask builds create virtual cluster task.

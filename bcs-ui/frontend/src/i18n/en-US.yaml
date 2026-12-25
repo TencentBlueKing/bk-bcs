@@ -4715,3 +4715,74 @@ serviceMesh:
       to use the corresponding version control surface, such as Istio.
       io/rev=1-18-bcs-2. Only the first installation can specify that subsequent
       modifications cannot be made, otherwise the default value will be used.
+zenlayerCa:
+  section:
+    instanceAndStorage: Instance & Storage
+    securityAndK8s: Login & Kubernetes Configuration
+  label:
+    cloudNodePoolID: Cloud Node Pool ID
+    enableAutoscaleCheckbox: Enable Cluster Autoscaler
+    scalingRange: Scaling Range
+    minSize: Min Nodes
+    maxSize: Max Nodes
+    zone: Availability Zone
+    subnet: Node Subnet
+    runtime: Container Runtime
+    diskCategory: Disk Category
+    diskSize: Size
+    formatAndMount: Format & Mount
+    mountPoint: Mount Point
+    publicNetwork: Public IP
+    loginType: Login Method
+    password: Password
+    sshKeyPair: SSH Key Pair
+    setPassword: Password
+    confirmPassword: Confirm Password
+    instanceTags: Instance Tags
+    initScript: Init Script
+  chargeType:
+    byTraffic: By Traffic (ByTraffic)
+    byBandwidth: By Bandwidth (ByBandwidth)
+    bandwidthCluster: Bandwidth Package (BandwidthCluster)
+  placeholder:
+    name: Enter node pool name
+    zone: Select availability zone
+    subnet: Leave blank to reuse cluster default subnet
+    securityGroup: Leave blank to reuse cluster default security group
+    image: Select official worker image
+    runtimeVersion: Leave blank for cluster default
+    instanceSearch: Search instance type or family
+    mountPoint: e.g. /data
+    chargeType: Platform default charge type
+    bandwidthClusterId: Enter bandwidth package ID
+    keyPair: Select SSH key pair
+    initScript: Optional shell script executed on first boot before kubelet starts
+  tips:
+    nameRule: 1-56 chars, lowercase letters, digits, and '-', starting and ending with a letter or digit
+    enableAutoscale: Automatically scale nodes within the configured range via BCS Cluster Autoscaler
+    editAutoscaleSwitch: Toggle autoscaling from the node pool list page
+    maxPoolCap: Zenlayer ZKS supports up to {0} nodes per node pool
+    currentDesired: 'Current desired nodes: {0}'
+    singleZone: Each ZKS node pool supports 1 availability zone and 1 instance type
+    subnetDesc: Subnet for worker nodes in the cluster VPC; leave blank to reuse cluster subnet (applies to new nodes only)
+    securityGroupDesc: Security group for worker primary NIC; leave blank to reuse cluster security group (applies to new nodes only)
+    imageMinDisk: Selected image requires system disk at least {0} GiB
+    runtimeNewNodesOnly: Only containerd is supported; runtime version updates apply to new nodes only
+    instanceLoadFailed: Failed to load instance types for the selected zone
+    dataDiskRule: Formatted data disks require unique non-system absolute mount paths and unique sizes; raw disks may share sizes
+    passwordRule: '8-16 chars with letters, digits, and special chars (`~!@$^*-_=+|;:,.?)'
+    instanceTagRule: 'Keys and values must be 1-64 chars; keys cannot start with zks:'
+    initScriptRule: UTF-8 text up to 24 KiB (24576 bytes)
+    reuseClusterDefault: Reuse cluster default
+    clusterDefault: Cluster default
+    platformDefault: Platform default
+  validate:
+    desiredRange: Desired nodes must be 0-{0} and not exceed max nodes
+    scalingRange: Must satisfy 0 <= min <= max <= {0} and max >= current desired nodes
+    instanceRequired: Please select a valid instance type
+    systemDiskSize: System disk size must be an integer between {0} and 32768 GiB
+    dataDiskInvalid: Check data disk sizes, mount points, and unique sizes for formatted disks
+    publicNetworkInvalid: ByBandwidth requires bandwidth > 0; BandwidthCluster requires a package ID
+    loginInvalid: Select an SSH key pair or enter matching passwords that meet complexity rules
+    reservedLabelDomain: Reserved domains kubernetes.io, k8s.io, and zks.zenlayer.com are not allowed
+    duplicateTaint: Duplicate taint key and effect combination is not allowed

@@ -14,6 +14,7 @@
 package zenlayer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -250,28 +251,262 @@ func (c *CloudValidateManager) ListSecurityGroupsValidate(req *proto.ListCloudSe
 	return nil
 }
 
-// ListKeyPairsValidate list key pairs validate
+// ListKeyPairsValidate validates parameters for listing Zenlayer CCS key pairs.
 func (c *CloudValidateManager) ListKeyPairsValidate(req *proto.ListKeyPairsRequest,
 	account *proto.Account) error {
-	return cloudprovider.ErrCloudNotImplemented
+	if c == nil || req == nil || account == nil {
+		return fmt.Errorf("%s ListKeyPairsValidate request is empty", cloudName)
+	}
+	if err := api.ValidateAccountCredentials(account); err != nil {
+		return fmt.Errorf("%s ListKeyPairsValidate invalid credential: %w", cloudName, err)
+	}
+	if req.GetRegion() != "" && !api.ValidResourceID(req.GetRegion()) {
+		return errors.New("invalid Zenlayer region")
+	}
+	return nil
 }
 
-// ListInstanceTypeValidate list instance type validate
+// ListInstanceTypeValidate validates parameters for listing ZEC instance types.
 func (c *CloudValidateManager) ListInstanceTypeValidate(req *proto.ListCloudInstanceTypeRequest,
 	account *proto.Account) error {
-	return cloudprovider.ErrCloudNotImplemented
+	if c == nil || req == nil || account == nil {
+		return fmt.Errorf("%s ListInstanceTypeValidate request is empty", cloudName)
+	}
+	if err := api.ValidateAccountCredentials(account); err != nil {
+		return fmt.Errorf("%s ListInstanceTypeValidate invalid credential: %w", cloudName, err)
+	}
+	if req.GetZone() == "" && req.GetRegion() == "" {
+		return errors.New("a Zenlayer zone or region is required")
+	}
+	if req.GetZone() != "" && !api.ValidResourceID(req.GetZone()) {
+		return errors.New("invalid Zenlayer zone")
+	}
+	if req.GetRegion() != "" && !api.ValidResourceID(req.GetRegion()) {
+		return errors.New("invalid Zenlayer region")
+	}
+	return nil
 }
 
-// ListCloudOsImageValidate list os image validate
+// ListCloudOsImageValidate validates parameters for listing ZKS worker images.
 func (c *CloudValidateManager) ListCloudOsImageValidate(req *proto.ListCloudOsImageRequest,
 	account *proto.Account) error {
-	return cloudprovider.ErrCloudNotImplemented
+	if c == nil || req == nil || account == nil {
+		return fmt.Errorf("%s ListCloudOsImageValidate request is empty", cloudName)
+	}
+	if err := api.ValidateAccountCredentials(account); err != nil {
+		return fmt.Errorf("%s ListCloudOsImageValidate invalid credential: %w", cloudName, err)
+	}
+	if strings.TrimSpace(req.GetClusterID()) == "" {
+		return errors.New("a clusterID is required to query Zenlayer ZKS worker images")
+	}
+	return nil
 }
 
-// CreateNodeGroupValidate create node group validate
+// CreateNodeGroupValidate validates ZKS node pool creation parameters against SDK constraints and cluster images.
 func (c *CloudValidateManager) CreateNodeGroupValidate(req *proto.CreateNodeGroupRequest,
 	opt *cloudprovider.CommonOption) error {
-	return cloudprovider.ErrCloudNotImplemented
+	if c == nil || req == nil || opt == nil || opt.Account == nil {
+		return fmt.Errorf("%s CreateNodeGroupValidate request or options is empty", cloudName)
+	}
+	if err := api.ValidateAccountCredentials(opt.Account); err != nil {
+		return fmt.Errorf("%s CreateNodeGroupValidate invalid credential: %w", cloudName, err)
+	}
+	if err := api.ValidateNodePoolName(req.GetName()); err != nil {
+		return fmt.Errorf("%s CreateNodeGroupValidate: %w", cloudName, err)
+	}
+	if !api.ValidResourceID(req.GetRegion()) {
+		return errors.New("a valid Zenlayer region is required")
+	}
+
+	if err := validateNodeGroupScalingAndNetwork(req); err != nil {
+		return fmt.Errorf("%s CreateNodeGroupValidate: %w", cloudName, err)
+	}
+	if err := validateNodeGroupLogin(req.GetLaunchTemplate()); err != nil {
+		return fmt.Errorf("%s CreateNodeGroupValidate: %w", cloudName, err)
+	}
+	if err := api.ValidateNodePoolPublicNetwork(req.GetLaunchTemplate().GetInternetAccess()); err != nil {
+		return fmt.Errorf("%s CreateNodeGroupValidate: %w", cloudName, err)
+	}
+
+	imageID := api.ResolveNodePoolImageID(
+		req.GetLaunchTemplate().GetImageInfo(), req.GetNodeTemplate().GetImage(), req.GetNodeOS(),
+	)
+	if !api.ValidResourceID(imageID) {
+		return errors.New("a valid ZKS worker imageId is required")
+	}
+	imageSource := api.ResolveNodePoolImageSource(
+		req.GetLaunchTemplate().GetImageInfo(), req.GetNodeTemplate().GetImage(),
+	)
+	if imageSource != api.ImageSourceOfficial && imageSource != api.ImageSourceCustom {
+		return fmt.Errorf("unsupported ZKS imageSource %q", imageSource)
+	}
+
+	runtimeName := strings.TrimSpace(req.GetNodeTemplate().GetRuntime().GetContainerRuntime())
+	runtimeVersion := strings.TrimSpace(req.GetNodeTemplate().GetRuntime().GetRuntimeVersion())
+	if runtimeName != "" && !strings.EqualFold(runtimeName, api.DefaultNodePoolRuntime) {
+		return fmt.Errorf("ZKS node pools only support %s container runtime", api.DefaultNodePoolRuntime)
+	}
+
+	minSystemDiskGiB, err := validateNodeGroupClusterAndImage(req.GetClusterID(), imageID, imageSource, runtimeVersion, opt)
+	if err != nil {
+		return fmt.Errorf("%s CreateNodeGroupValidate: %w", cloudName, err)
+	}
+
+	dataDisks := api.ResolveNodePoolDataDisks(req.GetNodeTemplate().GetDataDisks(), req.GetLaunchTemplate().GetDataDisks())
+	if err = api.ValidateNodePoolDisks(req.GetLaunchTemplate().GetSystemDisk(), dataDisks, minSystemDiskGiB); err != nil {
+		return fmt.Errorf("%s CreateNodeGroupValidate: %w", cloudName, err)
+	}
+
+	mergedLabels := make(map[string]string, len(req.GetLabels())+len(req.GetNodeTemplate().GetLabels()))
+	for k, v := range req.GetLabels() {
+		mergedLabels[k] = v
+	}
+	for k, v := range req.GetNodeTemplate().GetLabels() {
+		mergedLabels[k] = v
+	}
+	if err = api.ValidateNodePoolLabels(mergedLabels); err != nil {
+		return fmt.Errorf("%s CreateNodeGroupValidate: %w", cloudName, err)
+	}
+	if err = api.ValidateNodePoolTaints(req.GetNodeTemplate().GetTaints()); err != nil {
+		return fmt.Errorf("%s CreateNodeGroupValidate: %w", cloudName, err)
+	}
+	if err = api.ValidateNodePoolTags(req.GetTags()); err != nil {
+		return fmt.Errorf("%s CreateNodeGroupValidate: %w", cloudName, err)
+	}
+
+	initScript := req.GetNodeTemplate().GetPreStartUserScript()
+	if initScript == "" {
+		initScript = req.GetNodeTemplate().GetUserScript()
+	}
+	if err = api.ValidateNodePoolInitScriptRaw(initScript); err != nil {
+		return fmt.Errorf("%s CreateNodeGroupValidate: %w", cloudName, err)
+	}
+
+	blog.Infof("%s CreateNodeGroupValidate cluster[%s] nodeGroup[%s] success",
+		cloudName, req.GetClusterID(), req.GetName())
+	return nil
+}
+
+func validateNodeGroupScalingAndNetwork(req *proto.CreateNodeGroupRequest) error {
+	as := req.GetAutoScaling()
+	lt := req.GetLaunchTemplate()
+	if as == nil || lt == nil {
+		return errors.New("autoScaling and launchTemplate are required")
+	}
+	if len(as.GetZones()) != 1 || !api.ValidResourceID(as.GetZones()[0]) {
+		return errors.New("ZKS node pool requires exactly 1 valid availability zone")
+	}
+	if len(as.GetSubnetIDs()) > 1 {
+		return errors.New("ZKS node pool supports at most 1 subnetId")
+	}
+	if len(as.GetSubnetIDs()) == 1 && !api.ValidResourceID(as.GetSubnetIDs()[0]) {
+		return fmt.Errorf("invalid ZKS subnetId %q", as.GetSubnetIDs()[0])
+	}
+	if as.GetMaxSize() > api.MaxNodePoolSize || as.GetDesiredSize() > api.MaxNodePoolSize {
+		return fmt.Errorf("ZKS node pool size cannot exceed %d nodes", api.MaxNodePoolSize)
+	}
+	if as.GetMinSize() > as.GetMaxSize() {
+		return errors.New("minSize cannot exceed maxSize")
+	}
+	if as.GetDesiredSize() > as.GetMaxSize() {
+		return errors.New("desiredSize cannot exceed maxSize")
+	}
+	if as.GetDesiredSize() < as.GetMinSize() {
+		return errors.New("desiredSize cannot be less than minSize")
+	}
+	if !api.ValidClusterSpec(strings.TrimSpace(lt.GetInstanceType())) {
+		return errors.New("a valid ZEC instanceType is required")
+	}
+	if len(lt.GetSecurityGroupIDs()) > 1 {
+		return errors.New("ZKS node pool supports at most 1 securityGroupId")
+	}
+	if len(lt.GetSecurityGroupIDs()) == 1 && !api.ValidResourceID(lt.GetSecurityGroupIDs()[0]) {
+		return fmt.Errorf("invalid ZKS securityGroupId %q", lt.GetSecurityGroupIDs()[0])
+	}
+	return nil
+}
+
+func validateNodeGroupLogin(lt *proto.LaunchConfiguration) error {
+	keyPairID := strings.TrimSpace(lt.GetKeyPair().GetKeyID())
+	password := lt.GetInitLoginPassword()
+	if keyPairID == "" && password == "" {
+		return errors.New("either SSH keyPairId or login password is required")
+	}
+	if keyPairID != "" && password != "" {
+		return errors.New("SSH keyPairId and login password are mutually exclusive")
+	}
+	if keyPairID != "" {
+		if !api.ValidResourceID(keyPairID) {
+			return fmt.Errorf("invalid Zenlayer keyPairId %q", keyPairID)
+		}
+		return nil
+	}
+	if opts := options.GetGlobalCMOptions(); opts == nil || !opts.Encrypt.Enabled {
+		return errors.New("credential encryption must be enabled when specifying a node login password")
+	}
+	return api.ValidateNodePoolPassword(password)
+}
+
+func validateNodeGroupClusterAndImage(clusterID, imageID, imageSource, runtimeVersion string,
+	opt *cloudprovider.CommonOption) (int, error) {
+	model := cloudprovider.GetStorageModel()
+	if model == nil {
+		return 0, errors.New("storage model unavailable")
+	}
+	cls, err := model.GetCluster(context.Background(), clusterID)
+	if err != nil {
+		return 0, fmt.Errorf("get cluster[%s] failed: %w", clusterID, err)
+	}
+	if cls == nil || !api.ValidResourceID(cls.SystemID) {
+		return 0, fmt.Errorf("cluster[%s] has no valid ZKS systemID", clusterID)
+	}
+	if cls.Status != "" && cls.Status != common.StatusRunning {
+		return 0, fmt.Errorf("cluster[%s] status[%s] must be RUNNING to create a node pool", clusterID, cls.Status)
+	}
+
+	cli, err := api.NewZKSClient(opt)
+	if err != nil {
+		return 0, err
+	}
+	workerResp, err := cli.ListWorkerImages(cls.SystemID)
+	if err != nil {
+		return 0, err
+	}
+
+	minSystemDiskGiB := 0
+	if imageSource == api.ImageSourceOfficial {
+		matched := false
+		for _, img := range workerResp.Images {
+			if img != nil && strings.TrimSpace(utils.StringPtrToString(img.ImageId)) == imageID {
+				matched = true
+				if img.MinSystemDiskSize != nil && *img.MinSystemDiskSize > 0 {
+					minSystemDiskGiB = *img.MinSystemDiskSize
+				}
+				break
+			}
+		}
+		if !matched {
+			return 0, fmt.Errorf("worker image %q is not available for ZKS cluster %s", imageID, cls.SystemID)
+		}
+	}
+
+	if runtimeVersion != "" && len(workerResp.Runtimes) > 0 {
+		matchedRT := false
+		for _, rt := range workerResp.Runtimes {
+			if rt == nil {
+				continue
+			}
+			if strings.EqualFold(utils.StringPtrToString(rt.Name), api.DefaultNodePoolRuntime) &&
+				strings.TrimSpace(utils.StringPtrToString(rt.Version)) == runtimeVersion {
+				matchedRT = true
+				break
+			}
+		}
+		if !matchedRT {
+			return 0, fmt.Errorf("runtimeVersion %q is not supported by ZKS cluster %s", runtimeVersion, cls.SystemID)
+		}
+	}
+	return minSystemDiskGiB, nil
 }
 
 // ListInstancesValidate list instances validate
