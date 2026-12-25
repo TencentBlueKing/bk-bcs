@@ -92,6 +92,7 @@ export type MenuID =
   |'AZURECLOUD'
   |'HUAWEICLOUD'
   |'AMAZONCLOUD'
+  |'ZENLAYERCLOUD'
   |'PROJECT'
   |'PLUGINMANAGE'
   |'TOOLS'
@@ -549,6 +550,11 @@ export default function useMenu() {
               title: 'Aws Cloud',
               id: 'AMAZONCLOUD',
               route: 'amazonCloud',
+            },
+            {
+              title: 'Zenlayer ZKS',
+              id: 'ZENLAYERCLOUD',
+              route: 'zenlayerCloud',
             },
           ],
         },

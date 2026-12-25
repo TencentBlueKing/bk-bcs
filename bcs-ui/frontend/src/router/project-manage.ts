@@ -12,6 +12,7 @@ const azureCloud = () => import(/* webpackChunkName: 'project' */'@/views/projec
 const huaweiCloud = () => import(/* webpackChunkName: 'project' */'@/views/project-manage/cloudtoken/huaweiCloud.vue');
 // 亚马逊云
 const amazonCloud = () => import(/* webpackChunkName: 'project' */'@/views/project-manage/cloudtoken/amazonCloud.vue');
+const zenlayerCloud = () => import(/* webpackChunkName: 'project' */'@/views/project-manage/cloudtoken/zenlayerCloud.vue');
 
 // 项目配额
 const ProjectQuotas = () => import(/* webpackChunkName: 'project' */'@/views/project-manage/project/project-quotas.vue');
@@ -102,6 +103,15 @@ export default [
     component: amazonCloud,
     meta: {
       title: 'Aws Cloud',
+      hideBack: true,
+    },
+  },
+  {
+    path: 'zenlayer-cloud',
+    name: 'zenlayerCloud',
+    component: zenlayerCloud,
+    meta: {
+      title: 'Zenlayer ZKS',
       hideBack: true,
     },
   },

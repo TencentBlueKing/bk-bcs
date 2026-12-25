@@ -28,6 +28,7 @@ const importBkSopsCluster = () => import(/* webpackChunkName: 'cluster' */'@/vie
 const ImportAzureCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/import/azure-cloud.vue');
 const ImportHuaweiCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/import/huawei-cloud.vue');
 const ImportAwsCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/import/amazon-cloud.vue');
+const ImportZenlayerCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/import/zenlayer-cloud.vue');
 const ClusterNodeOverview = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/node-list/node-overview.vue');
 // const Node = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/node-list/node.vue');
 const NodeTemplate = () => import(/* webpackChunkName: 'cluster'  */'@/views/cluster-manage/node-template/node-template.vue');
@@ -300,6 +301,18 @@ export default [
     path: 'clusters/import/amazon-cloud',
     name: 'importAwsCluster',
     component: ImportAwsCluster,
+    props: true,
+    meta: {
+      menuId: 'CLUSTER',
+      title: window.i18n.t('cluster.create.title.import'),
+      hideMenu: true,
+    },
+  },
+  // 导入集群 - Zenlayer ZKS
+  {
+    path: 'clusters/import/zenlayer-cloud',
+    name: 'importZenlayerCluster',
+    component: ImportZenlayerCluster,
     props: true,
     meta: {
       menuId: 'CLUSTER',

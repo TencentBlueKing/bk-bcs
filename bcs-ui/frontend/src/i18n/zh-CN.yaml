@@ -2541,6 +2541,7 @@ plugin:
 projects:
   cloudToken:
     add: 新建凭证
+    validateSuccess: 云凭证校验成功
     search: 搜索名称、SecretID、集群ID
     cluster: 关联集群
     nameRegex: 仅支持英文、数字和字符(-)
@@ -3074,6 +3075,22 @@ googleCloud:
       desc: >-
         当前集群规格最多管理15000个节点, 超过5000个节点需联系GKE服务团队提升集群配额, 20万个Pod, 40万个容器,
         每个节点池最多支持1000个节点, 每个节点最多支持256个Pod
+importZenlayerCloud:
+  title: 导入公有云集群 - Zenlayer ZKS
+  desc: 通过 Zenlayer 云账号导入已有的 ZKS 集群
+  label:
+    nodemanArea: 管控区域
+  button:
+    test: 连通性测试
+zenlayerDetail:
+  clusterSubnet: 集群子网 ID
+  podSubnets: Pod 子网
+  proxyMode: kube-proxy 模式
+  defaultMode: 默认
+  natGateway: NAT 网关
+  managedDesc: 由 Zenlayer ZKS 管理 Kubernetes 控制面
+  controlPlaneSpec: 控制面规格
+  apiServerAccess: API Server 访问方式
 importTencentCloud:
   title: 导入公有云集群 - 腾讯云
 importGoogleCloud:
@@ -3490,6 +3507,7 @@ provider:
   weiruanyun: 微软云
   blueKingyun: K8S原生
   tencentPublicCloud: 腾讯公有云
+  zenlayer: Zenlayer ZKS
 container:
   label:
     restartCnt: 重启次数

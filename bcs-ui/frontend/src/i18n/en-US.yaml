@@ -3173,6 +3173,7 @@ plugin:
 projects:
   cloudToken:
     add: New voucher
+    validateSuccess: Cloud credentials verified
     search: 'Search name, secretid, cluster ID'
     cluster: Associated cluster
     nameRegex: 'Only support English, numbers and characters (-)'
@@ -3804,6 +3805,22 @@ googleCloud:
     onlySupportJsonFile: >-
       Only the json file generated when a service account is created is
       supported
+importZenlayerCloud:
+  title: Import a public cloud cluster - Zenlayer ZKS
+  desc: Import an existing ZKS cluster using a Zenlayer cloud account
+  label:
+    nodemanArea: NodeMan area
+  button:
+    test: Test
+zenlayerDetail:
+  clusterSubnet: Cluster subnet ID
+  podSubnets: Pod subnets
+  proxyMode: kube-proxy mode
+  defaultMode: Default
+  natGateway: NAT gateway
+  managedDesc: Zenlayer ZKS manages the Kubernetes control plane
+  controlPlaneSpec: Control plane spec
+  apiServerAccess: API Server access
 importTencentCloud:
   title: Import a public cloud cluster - Tencent Cloud
 importGoogleCloud:
@@ -4360,6 +4377,7 @@ provider:
   weiruanyun: AzureCloud
   blueKingyun: BlueKingCloud
   tencentPublicCloud: TencentPublicCloud
+  zenlayer: Zenlayer ZKS
 container:
   label:
     restartCnt: Restart count

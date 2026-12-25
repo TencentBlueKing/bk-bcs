@@ -83,6 +83,23 @@
       }
     },
     {
+      "cloudID": "zenlayer",
+      "name": "Zenlayer ZKS",
+      "editable": true,
+      "engineType": "zks",
+      "enable": "true",
+      "confInfo": {
+        "cloudInternalEnable": false,
+        "disableCreateCluster": true,
+        "disableImportCluster": false,
+        "disableNodeGroup": true
+      },
+      "creator": "admin",
+      "updater": "admin",
+      "cloudProvider": "zenlayer",
+      "description": "Zenlayer Kubernetes Service (ZKS)"
+    },
+    {
       "cloudID": "bluekingCloud",
       "name": "原生K8S集群",
       "engineType": "k8s",
