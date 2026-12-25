@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -302,11 +304,129 @@ func BuildCreateClusterRequest(cls *proto.Cluster, clientToken string, dryRun bo
 			return nil, fmt.Errorf("invalid ZKS %s value %q", ExtraInfoNatGatewayEnabledKey, rawNat)
 		}
 	}
-	if tags := buildZKSTags(cls.GetClusterBasicSettings().GetClusterTags()); tags != nil {
+	rawTags := cls.GetLabels()
+	if len(rawTags) == 0 {
+		rawTags = cls.GetClusterBasicSettings().GetClusterTags()
+	}
+	if tags := buildZKSTags(rawTags); tags != nil {
 		req.Tags = tags
 	}
 
 	return req, nil
+}
+
+// SyncClusterMetaFromZKS populates BCS cluster metadata fields from a ZKS ClusterInfo payload.
+func SyncClusterMetaFromZKS(cls *proto.Cluster, info *zks.ClusterInfo, area *proto.CloudArea) {
+	if cls == nil || info == nil {
+		return
+	}
+	if clusterID := utils.StringPtrToString(info.ClusterId); clusterID != "" {
+		cls.SystemID = clusterID
+	}
+	cls.ManageType = common.ClusterManageTypeManaged
+	cls.NetworkType = common.ClusterUnderlayNetwork
+	if vpcID := utils.StringPtrToString(info.VpcId); vpcID != "" {
+		cls.VpcID = vpcID
+	}
+
+	syncClusterBasicSettingByZKS(cls, info, area)
+	syncClusterAdvanceSettingByZKS(cls, info)
+	syncClusterNetworkSettingByZKS(cls, info)
+	if cls.NodeSettings == nil {
+		cls.NodeSettings = &proto.NodeSetting{}
+	}
+	if info.NatGatewayEnabled != nil {
+		if cls.ExtraInfo == nil {
+			cls.ExtraInfo = make(map[string]string)
+		}
+		cls.ExtraInfo[ExtraInfoNatGatewayEnabledKey] = strconv.FormatBool(*info.NatGatewayEnabled)
+	}
+}
+
+func syncClusterBasicSettingByZKS(cls *proto.Cluster, info *zks.ClusterInfo, area *proto.CloudArea) {
+	if cls.ClusterBasicSettings == nil {
+		cls.ClusterBasicSettings = &proto.ClusterBasicSetting{}
+	}
+	basic := cls.ClusterBasicSettings
+	version := utils.StringPtrToString(info.CurrentVersion)
+	if version == "" {
+		version = utils.StringPtrToString(info.InitVersion)
+	}
+	if version != "" {
+		basic.Version = version
+		basic.VersionName = version
+	}
+	if spec := utils.StringPtrToString(info.ClusterSpec); spec != "" {
+		basic.ClusterLevel = spec
+	}
+	if area != nil {
+		basic.Area = area
+	}
+	if subnetID := utils.StringPtrToString(info.SubnetId); subnetID != "" {
+		basic.SubnetID = subnetID
+	}
+}
+
+func syncClusterAdvanceSettingByZKS(cls *proto.Cluster, info *zks.ClusterInfo) {
+	if cls.ClusterAdvanceSettings == nil {
+		cls.ClusterAdvanceSettings = &proto.ClusterAdvanceSetting{}
+	}
+	advance := cls.ClusterAdvanceSettings
+	if proxyMode := utils.StringPtrToString(info.ProxyMode); proxyMode != "" {
+		advance.IPVS = strings.EqualFold(proxyMode, common.Ipvs)
+	}
+	if networkType := utils.StringPtrToString(info.ContainerNetworkType); networkType != "" {
+		advance.NetworkType = networkType
+	} else if advance.NetworkType == "" {
+		advance.NetworkType = DefaultContainerNetworkType
+	}
+
+	group := utils.StringPtrToString(info.SecurityGroupId)
+	if info.EndpointPublicAccess != nil || group != "" {
+		if advance.ClusterConnectSetting == nil {
+			advance.ClusterConnectSetting = &proto.ClusterConnectSetting{}
+		}
+		connect := advance.ClusterConnectSetting
+		if info.EndpointPublicAccess != nil {
+			connect.IsExtranet = *info.EndpointPublicAccess
+		}
+		if group != "" {
+			connect.SecurityGroup = group
+		}
+	}
+}
+
+func syncClusterNetworkSettingByZKS(cls *proto.Cluster, info *zks.ClusterInfo) {
+	if cls.NetworkSettings == nil {
+		cls.NetworkSettings = &proto.NetworkSetting{}
+	}
+	networkSettings := cls.NetworkSettings
+	if subnetCIDR := utils.StringPtrToString(info.SubnetCidr); subnetCIDR != "" {
+		networkSettings.ClusterIPv4CIDR = subnetCIDR
+	}
+	if info.PodSubnets != nil {
+		podSubnets := make([]string, 0, len(info.PodSubnets))
+		for _, subnet := range info.PodSubnets {
+			if subnet == nil {
+				continue
+			}
+			id := utils.StringPtrToString(subnet.SubnetId)
+			if id != "" && !slices.Contains(podSubnets, id) {
+				podSubnets = append(podSubnets, id)
+			}
+		}
+		networkSettings.EniSubnetIDs = podSubnets
+	}
+
+	if serviceCIDR := utils.StringPtrToString(info.ServiceCidr); serviceCIDR != "" {
+		networkSettings.ServiceIPv4CIDR = serviceCIDR
+		maxServiceNum, err := utils.ConvertCIDRToStep(serviceCIDR)
+		if err != nil {
+			blog.Warnf("zenlayer syncClusterNetworkSettingByZKS parse serviceCidr[%s] failed: %v", serviceCIDR, err)
+		} else {
+			networkSettings.MaxServiceNum = maxServiceNum
+		}
+	}
 }
 
 func resolvePodSubnetIDs(cls *proto.Cluster) []string {
@@ -333,18 +453,22 @@ func buildZKSTags(raw map[string]string) *zks.TagAssociation {
 	if len(raw) == 0 {
 		return nil
 	}
-	tags := make([]*zks.Tag, 0, len(raw))
-	for k, v := range raw {
-		if k == "" {
-			continue
+	keys := make([]string, 0, len(raw))
+	for k := range raw {
+		if k != "" {
+			keys = append(keys, k)
 		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	slices.Sort(keys)
+	tags := make([]*zks.Tag, 0, len(keys))
+	for _, k := range keys {
 		tags = append(tags, &zks.Tag{
 			Key:   stringPtr(k),
-			Value: stringPtr(v),
+			Value: stringPtr(raw[k]),
 		})
-	}
-	if len(tags) == 0 {
-		return nil
 	}
 	return &zks.TagAssociation{Tags: tags}
 }

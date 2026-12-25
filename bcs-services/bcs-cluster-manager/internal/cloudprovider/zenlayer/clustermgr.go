@@ -212,7 +212,7 @@ func (c *Cluster) GetCluster(cloudID string, opt *cloudprovider.GetClusterOption
 		return nil, err
 	}
 
-	syncClusterMetaFromZKS(opt.Cluster, info, nil)
+	api.SyncClusterMetaFromZKS(opt.Cluster, info, nil)
 	syncClusterRuntime(opt.Cluster)
 	return opt.Cluster, nil
 }
@@ -344,5 +344,5 @@ func (c *Cluster) CheckClusterNetworkStatus(cloudID string,
 // CheckHighAvailabilityMasterNodes checks master node high availability.
 func (c *Cluster) CheckHighAvailabilityMasterNodes(cls *proto.Cluster, nodes []*proto.Node,
 	opt *cloudprovider.CheckHaMasterNodesOption) error {
-	return cloudprovider.ErrCloudNotImplemented
+	return nil
 }

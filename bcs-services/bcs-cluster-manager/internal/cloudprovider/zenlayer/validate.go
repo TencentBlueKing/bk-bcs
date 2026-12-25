@@ -65,6 +65,7 @@ func (c *CloudValidateManager) CreateClusterValidate(req *proto.CreateClusterReq
 		ClusterName:            req.GetClusterName(),
 		Region:                 req.GetRegion(),
 		VpcID:                  req.GetVpcID(),
+		Labels:                 req.GetLabels(),
 		ClusterBasicSettings:   req.GetClusterBasicSettings(),
 		ClusterAdvanceSettings: req.GetClusterAdvanceSettings(),
 		NetworkSettings:        req.GetNetworkSettings(),

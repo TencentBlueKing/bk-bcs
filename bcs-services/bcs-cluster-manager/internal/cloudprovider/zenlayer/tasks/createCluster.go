@@ -21,7 +21,6 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	zks "github.com/zenlayer/zenlayercloud-sdk-go/zenlayercloud/zks20261201"
 
-	proto "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider/zenlayer/api"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/remote/loop"
@@ -302,59 +301,12 @@ func checkZKSClusterStatus(ctx context.Context, data *cloudprovider.CloudDependB
 	}
 
 	if latestInfo != nil {
-		syncCreatedClusterFromZKS(data.Cluster, latestInfo)
+		api.SyncClusterMetaFromZKS(data.Cluster, latestInfo, nil)
 		if err = cloudprovider.UpdateCluster(data.Cluster); err != nil {
 			return fmt.Errorf("update created ZKS cluster[%s] metadata failed: %w", data.Cluster.ClusterID, err)
 		}
 	}
 	return nil
-}
-
-func syncCreatedClusterFromZKS(cls *proto.Cluster, info *zks.ClusterInfo) {
-	if cls == nil || info == nil {
-		return
-	}
-	if vpcID := utils.StringPtrToString(info.VpcId); vpcID != "" {
-		cls.VpcID = vpcID
-	}
-	if cls.ClusterBasicSettings == nil {
-		cls.ClusterBasicSettings = &proto.ClusterBasicSetting{}
-	}
-	if subnetID := utils.StringPtrToString(info.SubnetId); subnetID != "" && cls.ClusterBasicSettings.SubnetID == "" {
-		cls.ClusterBasicSettings.SubnetID = subnetID
-	}
-	if version := utils.StringPtrToString(info.CurrentVersion); version != "" {
-		cls.ClusterBasicSettings.Version = version
-		cls.ClusterBasicSettings.VersionName = version
-	}
-	if spec := utils.StringPtrToString(info.ClusterSpec); spec != "" {
-		cls.ClusterBasicSettings.ClusterLevel = spec
-	}
-	if cls.ClusterAdvanceSettings == nil {
-		cls.ClusterAdvanceSettings = &proto.ClusterAdvanceSetting{}
-	}
-	if cls.ClusterAdvanceSettings.ClusterConnectSetting == nil {
-		cls.ClusterAdvanceSettings.ClusterConnectSetting = &proto.ClusterConnectSetting{}
-	}
-	if sgID := utils.StringPtrToString(info.SecurityGroupId); sgID != "" &&
-		cls.ClusterAdvanceSettings.ClusterConnectSetting.SecurityGroup == "" {
-		cls.ClusterAdvanceSettings.ClusterConnectSetting.SecurityGroup = sgID
-	}
-	if networkType := utils.StringPtrToString(info.ContainerNetworkType); networkType != "" {
-		cls.ClusterAdvanceSettings.NetworkType = networkType
-	}
-	if cls.NetworkSettings == nil {
-		cls.NetworkSettings = &proto.NetworkSetting{}
-	}
-	if serviceCIDR := utils.StringPtrToString(info.ServiceCidr); serviceCIDR != "" {
-		cls.NetworkSettings.ServiceIPv4CIDR = serviceCIDR
-		if maxServiceNum, err := utils.ConvertCIDRToStep(serviceCIDR); err == nil {
-			cls.NetworkSettings.MaxServiceNum = maxServiceNum
-		}
-	}
-	if subnetCIDR := utils.StringPtrToString(info.SubnetCidr); subnetCIDR != "" {
-		cls.NetworkSettings.ClusterIPv4CIDR = subnetCIDR
-	}
 }
 
 func formatZKSTaskFailure(cloudTaskID string, task *zks.TaskInfo) error {
