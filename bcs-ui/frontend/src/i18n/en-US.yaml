@@ -4741,7 +4741,7 @@ zenlayerCa:
     instanceTags: Instance Tags
     initScript: Init Script
   chargeType:
-    byTraffic: By Traffic (ByTraffic)
+    byTrafficPackage: By Traffic Package (ByTrafficPackage)
     byBandwidth: By Bandwidth (ByBandwidth)
     bandwidthCluster: Bandwidth Package (BandwidthCluster)
   placeholder:
@@ -4769,6 +4769,7 @@ zenlayerCa:
     imageMinDisk: Selected image requires system disk at least {0} GiB
     runtimeNewNodesOnly: Only containerd is supported; runtime version updates apply to new nodes only
     instanceLoadFailed: Failed to load instance types for the selected zone
+    instancePodIpHint: ZKS requires at least 12 Pod IPs per worker node; choose an instance type with 4 vCPUs or more
     dataDiskRule: Formatted data disks require unique non-system absolute mount paths and unique sizes; raw disks may share sizes
     passwordRule: '8-16 chars with letters, digits, and special chars (`~!@$^*-_=+|;:,.?)'
     instanceTagRule: 'Keys and values must be 1-64 chars; keys cannot start with zks:'

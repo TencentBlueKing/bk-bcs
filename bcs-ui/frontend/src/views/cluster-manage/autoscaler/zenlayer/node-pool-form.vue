@@ -324,6 +324,9 @@
               </template>
             </bcs-table-column>
           </bcs-table>
+          <p class="text-[12px] text-[#979BA5] mt-[6px] leading-[18px]">
+            {{ $t('zenlayerCa.tips.instancePodIpHint') }}
+          </p>
         </div>
       </bk-form-item>
 
@@ -438,7 +441,7 @@
             clearable
             v-model="form.internetAccess.internetChargeType"
             :placeholder="$t('zenlayerCa.placeholder.chargeType')">
-            <bcs-option id="ByTraffic" :name="$t('zenlayerCa.chargeType.byTraffic')" />
+            <bcs-option id="ByTrafficPackage" :name="$t('zenlayerCa.chargeType.byTrafficPackage')" />
             <bcs-option id="ByBandwidth" :name="$t('zenlayerCa.chargeType.byBandwidth')" />
             <bcs-option id="BandwidthCluster" :name="$t('zenlayerCa.chargeType.bandwidthCluster')" />
           </bcs-select>
@@ -929,9 +932,17 @@ const ensureSelectedInstanceValid = () => {
   const stillAvailable = filteredInstances.value.some(item => item.nodeType === form.value.instanceType
     && item.status === 'SELL');
   if (!stillAvailable) {
-    form.value.instanceType = filteredInstances.value.find(item => item.status === 'SELL')?.nodeType || '';
+    const preferred = filteredInstances.value.find(item => item.status === 'SELL' && Number(item.cpu) >= 4)
+      || filteredInstances.value.find(item => item.status === 'SELL');
+    form.value.instanceType = preferred?.nodeType || '';
   }
 };
+
+watch(() => form.value.internetAccess.internetChargeType, (chargeType) => {
+  if (chargeType === 'ByBandwidth' && !(Number(form.value.internetAccess.internetMaxBandwidth) > 0)) {
+    form.value.internetAccess.internetMaxBandwidth = 5;
+  }
+});
 
 watch([filterCPU, filterMem, instanceKeyword], () => {
   handleResetPage();

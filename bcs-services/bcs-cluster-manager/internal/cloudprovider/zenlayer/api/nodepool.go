@@ -55,6 +55,8 @@ const (
 	MinSystemDiskSizePrefix = "minSystemDiskSize="
 	// PublicNetworkChargeByBandwidth bills public IP by fixed bandwidth.
 	PublicNetworkChargeByBandwidth = "ByBandwidth"
+	// PublicNetworkChargeByTrafficPackage bills public IP by traffic package.
+	PublicNetworkChargeByTrafficPackage = "ByTrafficPackage"
 	// PublicNetworkChargeBandwidthCluster bills public IP via shared bandwidth package.
 	PublicNetworkChargeBandwidthCluster = "BandwidthCluster"
 
@@ -211,6 +213,13 @@ func ValidateNodePoolPublicNetwork(access *proto.InternetAccessible) error {
 		return nil
 	}
 	chargeType := strings.TrimSpace(access.GetInternetChargeType())
+	switch chargeType {
+	case "", PublicNetworkChargeByBandwidth, PublicNetworkChargeByTrafficPackage, PublicNetworkChargeBandwidthCluster:
+	default:
+		return fmt.Errorf("unsupported ZKS publicNetwork internetChargeType %q (allowed: %s, %s, %s)",
+			chargeType, PublicNetworkChargeByBandwidth, PublicNetworkChargeByTrafficPackage,
+			PublicNetworkChargeBandwidthCluster)
+	}
 	rawBw := strings.TrimSpace(access.GetInternetMaxBandwidth())
 	bw := 0
 	if rawBw != "" {

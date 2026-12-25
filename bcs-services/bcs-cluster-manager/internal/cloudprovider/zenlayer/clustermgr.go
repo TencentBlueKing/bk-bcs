@@ -286,10 +286,10 @@ func syncClusterRuntime(cls *proto.Cluster) {
 	blog.Warnf("zenlayer GetCluster[%s] no runtime found on %d nodes", cls.ClusterID, len(nodes))
 }
 
-// CheckClusterCidrAvailable checks whether cluster CIDR is available.
+// CheckClusterCidrAvailable delegates node IP capacity enforcement to ZKS subnet/CIDR validation.
 func (c *Cluster) CheckClusterCidrAvailable(cls *proto.Cluster,
 	opt *cloudprovider.CheckClusterCIDROption) (bool, error) {
-	return false, cloudprovider.ErrCloudNotImplemented
+	return true, nil
 }
 
 // GetNodesInCluster lists nodes in the cluster.

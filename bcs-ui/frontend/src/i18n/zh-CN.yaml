@@ -3826,7 +3826,7 @@ zenlayerCa:
     instanceTags: 实例标签
     initScript: 节点初始化脚本
   chargeType:
-    byTraffic: 按流量计费 (ByTraffic)
+    byTrafficPackage: 按流量包计费 (ByTrafficPackage)
     byBandwidth: 按带宽计费 (ByBandwidth)
     bandwidthCluster: 共享带宽包 (BandwidthCluster)
   placeholder:
@@ -3854,6 +3854,7 @@ zenlayerCa:
     imageMinDisk: 所选镜像要求系统盘不小于 {0} GiB
     runtimeNewNodesOnly: 仅支持 containerd；修改运行时版本仅对后续新建节点生效
     instanceLoadFailed: 加载可用区实例规格失败，请点击刷新重试
+    instancePodIpHint: ZKS 要求单节点至少可提供 12 个 Pod IP，建议选择 4 核及以上规格（如 1~2 核机型 Pod IP 不足会被 ZKS 拒绝）
     dataDiskRule: 格式化挂载的数据盘须指定不重复的绝对路径（不可为系统/运行时目录），且各挂载盘容量须互不相同；裸盘可重复容量
     passwordRule: '8~16 位，须同时包含字母、数字和特殊字符（仅支持 `~!@$^*-_=+|;:,.?）'
     instanceTagRule: '键值各 1~64 字符，键不能以 zks: 开头'
