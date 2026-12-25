@@ -1067,6 +1067,10 @@ const loadDiskTypes = async () => {
       region: region.value,
       accountID: cloudAccountID.value,
       zones: [form.value.zone],
+      instanceFamilies: [curInstance.value?.nodeFamily || 'default'],
+      diskChargeType: 'POSTPAID_BY_HOUR',
+      cpu: curInstance.value?.cpu || 1,
+      memory: curInstance.value?.memory || 1,
     }).catch(() => []);
     diskCategories.value = Array.isArray(res) ? res : [];
     if (diskCategories.value.length > 0
