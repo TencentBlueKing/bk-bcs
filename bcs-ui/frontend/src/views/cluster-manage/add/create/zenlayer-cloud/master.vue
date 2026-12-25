@@ -98,6 +98,11 @@
           <bk-radio :value="false">{{ $t('tke.label.apiServerCLB.intranet') }}</bk-radio>
         </div>
       </bk-radio-group>
+      <bk-alert
+        v-if="showPublicSecurityGroupTip"
+        class="mt-[8px]"
+        type="info"
+        :title="$t('createZenlayerCloud.tips.publicAccessSecurityGroup')" />
     </bk-form-item>
 
     <div class="flex items-center h-[48px] bg-[#FAFBFD] px-[24px] fixed bottom-0 left-0 w-full bcs-border-top">
@@ -114,7 +119,9 @@
   </bk-form>
 </template>
 <script lang="ts" setup>
-import { computed, ref, watch } from 'vue';
+import { computed, inject, ref, watch } from 'vue';
+
+import { ClusterDataInjectKey } from '../../../types/types';
 
 import { cloudClusterSpecs } from '@/api/modules/cluster-manager';
 import { useFocusOnErrorField } from '@/composables/use-focus-on-error-field';
@@ -153,6 +160,7 @@ const props = defineProps({
 
 const emits = defineEmits(['pre', 'confirm', 'cancel']);
 
+const clusterData = inject(ClusterDataInjectKey);
 const formRef = ref<any>();
 const masterConfig = ref({
   manageType: 'MANAGED_CLUSTER',
@@ -165,6 +173,11 @@ const masterConfig = ref({
     },
   },
 });
+
+const showPublicSecurityGroupTip = computed(() => (
+  masterConfig.value.clusterAdvanceSettings.clusterConnectSetting.isExtranet
+  && !!clusterData?.value?.clusterAdvanceSettings?.clusterConnectSetting?.securityGroup
+));
 
 const masterConfigRules = computed(() => ({
   'clusterBasicSettings.clusterLevel': [

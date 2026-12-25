@@ -24,7 +24,6 @@
           <BasicInfo
             :cloud-i-d="cloudID"
             ref="basicRef"
-            @region-change="handleRegionChange"
             @next="nextStep"
             @cancel="handleCancel" />
         </bcs-tab-panel>
@@ -40,7 +39,6 @@
           </template>
           <Network
             :region="clusterData.region"
-            :region-name="selectedRegionName"
             :cloud-account-i-d="clusterData.cloudAccountID"
             :cloud-i-d="cloudID"
             ref="netRef"
@@ -102,7 +100,6 @@ const steps = ref([
 
 const activeTabName = ref<typeof steps.value[number]['name']>('basicInfo');
 const clusterData = ref<DeepPartial<IClusterData>>({});
-const selectedRegionName = ref('');
 
 provide(ClusterDataInjectKey, clusterData);
 
@@ -114,12 +111,9 @@ const mergeClusterPayload = (...sources: Array<Record<string, any>>) => mergeWit
 
 const applyStepData = (data: Record<string, any>) => {
   const merged = mergeClusterPayload(clusterData.value, data);
-  // clusterTags 需要整体替换，避免删除已有标签键时被 lodash merge 保留
-  if (data.clusterBasicSettings && 'clusterTags' in data.clusterBasicSettings) {
-    merged.clusterBasicSettings = {
-      ...merged.clusterBasicSettings,
-      clusterTags: { ...(data.clusterBasicSettings.clusterTags || {}) },
-    };
+  // labels 需要整体替换，避免删除已有标签键时被 lodash merge 保留
+  if ('labels' in data) {
+    merged.labels = { ...(data.labels || {}) };
   }
   clusterData.value = merged;
 };
@@ -130,10 +124,6 @@ watch(activeTabName, () => {
     tabItem.isErr = false;
   }
 });
-
-const handleRegionChange = ({ regionName }: { region: string; regionName: string }) => {
-  selectedRegionName.value = regionName || '';
-};
 
 const preStep = () => {
   const index = steps.value.findIndex(step => activeTabName.value === step.name);

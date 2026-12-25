@@ -7,10 +7,7 @@
     ref="formRef">
     <DescList size="middle" :title="$t('cluster.create.label.basicConfig')">
       <bk-form-item :label="$t('cluster.create.label.region')" required>
-        <!-- 直接使用 bcs-select：避免 bk-select 兼容包装层在无事件监听时改写冻结的 $listeners 抛错 -->
-        <bcs-select :key="`${region}-${regionName}`" :value="region" disabled :clearable="false">
-          <bcs-option v-if="region" :id="region" :name="regionName || region" />
-        </bcs-select>
+        <Region :value="region" :cloud-account-i-d="cloudAccountID" :cloud-i-d="cloudID" disabled />
       </bk-form-item>
       <bk-form-item
         :label="$t('createZenlayerCloud.label.networkMode')"
@@ -71,6 +68,7 @@
         </bk-form-item>
         <bk-form-item
           :label="$t('createZenlayerCloud.label.clusterSubnet')"
+          :desc="$t('createZenlayerCloud.tips.clusterSubnetRule')"
           property="clusterBasicSettings.subnetID"
           error-display-type="normal"
           required>
@@ -83,11 +81,20 @@
               v-for="item in subnetList"
               :key="item.subnetID"
               :id="item.subnetID"
-              :name="`${item.subnetName || item.subnetID} (${item.cidrRange || '-'})`" />
+              :disabled="!isClusterSubnetEligible(item)"
+              :name="formatSubnetName(item)">
+              <div class="flex items-center justify-between gap-[8px]">
+                <span class="truncate">{{ item.subnetName || item.subnetID }}</span>
+                <span class="text-[#979BA5] whitespace-nowrap">
+                  {{ formatSubnetMeta(item) }}
+                </span>
+              </div>
+            </bk-option>
           </bk-select>
         </bk-form-item>
         <bk-form-item
           :label="$t('createZenlayerCloud.label.podSubnets')"
+          :desc="$t('createZenlayerCloud.tips.podSubnetRule')"
           property="networkSettings.eniSubnetIDs"
           error-display-type="normal"
           required>
@@ -101,7 +108,15 @@
               v-for="item in subnetList"
               :key="item.subnetID"
               :id="item.subnetID"
-              :name="`${item.subnetName || item.subnetID} (${item.cidrRange || '-'})`" />
+              :disabled="!isPodSubnetEligible(item)"
+              :name="formatSubnetName(item)">
+              <div class="flex items-center justify-between gap-[8px]">
+                <span class="truncate">{{ item.subnetName || item.subnetID }}</span>
+                <span class="text-[#979BA5] whitespace-nowrap">
+                  {{ formatSubnetMeta(item) }}
+                </span>
+              </div>
+            </bk-option>
           </bk-select>
         </bk-form-item>
       </template>
@@ -167,11 +182,17 @@ import { computed, ref, watch } from 'vue';
 
 import { IVpcItem } from '../../../types/types';
 
-import { cloudSecurityGroups, cloudSubnets, cloudVPC } from '@/api/modules/cluster-manager';
+import {
+  cloudCidrconflict,
+  cloudSecurityGroups,
+  cloudSubnets,
+  cloudVPC,
+} from '@/api/modules/cluster-manager';
 import { countIPsInCIDR, validateCIDR } from '@/common/util';
 import DescList from '@/components/desc-list.vue';
 import { useFocusOnErrorField } from '@/composables/use-focus-on-error-field';
 import $i18n from '@/i18n/i18n-setup';
+import Region from '@/views/cluster-manage/add/components/region.vue';
 
 const props = defineProps({
   cloudID: {
@@ -179,10 +200,6 @@ const props = defineProps({
     default: 'zenlayer',
   },
   region: {
-    type: String,
-    default: '',
-  },
-  regionName: {
     type: String,
     default: '',
   },
@@ -221,6 +238,24 @@ const requiredRule = {
   trigger: 'blur',
 };
 
+const conflictCIDR = ref('');
+const cidrConflict = async (cidr: string) => {
+  if (networkConfig.value.vpcMode !== 'existing' || !networkConfig.value.vpcID || !props.region || !props.cloudAccountID) {
+    conflictCIDR.value = '';
+    return true;
+  }
+  const res = await cloudCidrconflict({
+    $cloudId: props.cloudID,
+    $vpc: networkConfig.value.vpcID,
+    region: props.region,
+    accountID: props.cloudAccountID,
+    cidr,
+  }).catch(() => null);
+  const cidrs = res?.cidrs || [];
+  conflictCIDR.value = cidrs.join(',');
+  return !cidrs.length;
+};
+
 const networkRules = ref({
   vpcMode: [requiredRule],
   vpcID: [
@@ -249,6 +284,17 @@ const networkRules = ref({
       validator: (val: string) => !val || validateCIDR(val),
       message: $i18n.t('generic.validate.cidr'),
       trigger: 'blur',
+    },
+    {
+      trigger: 'blur',
+      message: () => $i18n.t('generic.validate.cidrConflict', { cidr: conflictCIDR.value }),
+      async validator(val: string) {
+        if (!val || !validateCIDR(val) || networkConfig.value.vpcMode !== 'existing') {
+          conflictCIDR.value = '';
+          return true;
+        }
+        return await cidrConflict(val);
+      },
     },
   ],
 });
@@ -283,9 +329,38 @@ const handleGetVpcList = async () => {
 };
 
 // 子网列表（带防串序保护）
+interface ISubnetItem {
+  subnetID: string;
+  subnetName: string;
+  cidrRange: string;
+  availableIPAddressCount?: number;
+}
+
 const subnetLoading = ref(false);
-const subnetList = ref<Array<{ subnetID: string; subnetName: string; cidrRange: string }>>([]);
+const subnetList = ref<ISubnetItem[]>([]);
 let subnetReqSeq = 0;
+
+const getIPv4Mask = (cidr?: string) => {
+  if (!cidr || !validateCIDR(cidr)) return 0;
+  const mask = Number(cidr.split('/')[1]);
+  return Number.isInteger(mask) ? mask : 0;
+};
+
+const isClusterSubnetEligible = (item: ISubnetItem) => {
+  const mask = getIPv4Mask(item.cidrRange);
+  return mask > 0 && mask <= 27 && (item.availableIPAddressCount ?? 0) >= 16;
+};
+
+const isPodSubnetEligible = (item: ISubnetItem) => {
+  const mask = getIPv4Mask(item.cidrRange);
+  return mask > 0 && mask <= 26 && (item.availableIPAddressCount ?? 0) >= 32;
+};
+
+const formatSubnetMeta = (item: ISubnetItem) => (
+  `${item.cidrRange || '-'} · ${$i18n.t('createZenlayerCloud.label.availableIps', [item.availableIPAddressCount ?? 0])}`
+);
+
+const formatSubnetName = (item: ISubnetItem) => `${item.subnetName || item.subnetID} (${formatSubnetMeta(item)})`;
 
 const handleGetSubnetList = async () => {
   const { vpcID } = networkConfig.value;

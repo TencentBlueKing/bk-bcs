@@ -3822,6 +3822,7 @@ createZenlayerCloud:
     endpointPublicAccess: API Server endpoint access
     endpointAccessDesc: Choose how the BCS platform and clients connect to the ZKS API Server
     natGatewayEnabled: NAT gateway egress
+    availableIps: '{0} available IPs'
   networkMode:
     auto: Auto-create VPC and subnets
     existing: Use existing VPC and subnets
@@ -3833,8 +3834,12 @@ createZenlayerCloud:
     podSubnets: Select 1 to 5 Pod subnets
     securityGroup: Optional; auto-created by ZKS if omitted
     serviceCidr: Optional; platform default CIDR if omitted
+  tips:
+    clusterSubnetRule: Must have an IPv4 CIDR with mask <= /27 and at least 16 available IPs
+    podSubnetRule: Must have an IPv4 CIDR with mask <= /26 and at least 32 available IPs (select 1-5)
+    publicAccessSecurityGroup: When enabling public API Server access with an existing security group, ZKS does not modify its rules; ensure inbound TCP 6443 and outbound internet access are allowed.
   validate:
-    clusterName: Must be 1-63 characters and cannot start with '-'
+    clusterName: Must be 1-63 chars (letters, digits, Chinese, or '-') and cannot start with '-'
     podSubnets: Select 1 to 5 Pod subnets when using an existing VPC
 importZenlayerCloud:
   title: Import a public cloud cluster - Zenlayer ZKS

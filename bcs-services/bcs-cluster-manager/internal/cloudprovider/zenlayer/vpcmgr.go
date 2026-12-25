@@ -15,9 +15,12 @@ package zenlayer
 import (
 	"fmt"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
+	zec "github.com/zenlayer/zenlayercloud-sdk-go/zenlayercloud/zec20250901"
 
 	proto "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider"
@@ -187,10 +190,110 @@ func (vm *VPCManager) ListBandwidthPacks(opt *cloudprovider.CommonOption) ([]*pr
 	return nil, cloudprovider.ErrCloudNotImplemented
 }
 
-// CheckConflictInVpcCidr checks whether a CIDR conflicts with existing VPC CIDRs.
+// CheckConflictInVpcCidr checks whether a CIDR conflicts with existing VPC CIDRs or ZKS clusters in the VPC.
 func (vm *VPCManager) CheckConflictInVpcCidr(vpcID string, cidr string,
 	opt *cloudprovider.CheckConflictInVpcCidrOption) ([]string, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if opt == nil || opt.Account == nil {
+		return nil, fmt.Errorf("%s CheckConflictInVpcCidr lost credential info", cloudName)
+	}
+	if !api.ValidResourceID(vpcID) {
+		return nil, fmt.Errorf("%s CheckConflictInVpcCidr invalid vpcID %q", cloudName, vpcID)
+	}
+
+	target, err := parseIPv4CIDR(cidr)
+	if err != nil {
+		return nil, fmt.Errorf("%s CheckConflictInVpcCidr invalid IPv4 CIDR %q", cloudName, cidr)
+	}
+
+	zecCli, err := api.NewZECClient(&opt.CommonOption)
+	if err != nil {
+		return nil, err
+	}
+	vpcs, err := zecCli.ListVpcs(vpcID)
+	if err != nil {
+		return nil, err
+	}
+	var targetVPC *zec.VpcInfo
+	for _, vpc := range vpcs {
+		if vpc != nil && utils.StringPtrToString(vpc.VpcId) == vpcID {
+			targetVPC = vpc
+			break
+		}
+	}
+	if targetVPC == nil {
+		return nil, fmt.Errorf("%s CheckConflictInVpcCidr vpc[%s] not found", cloudName, vpcID)
+	}
+
+	occupied := collectZECVpcCIDRs(targetVPC)
+	if opt.Region != "" {
+		if zksCli, cliErr := api.NewZKSClient(&opt.CommonOption); cliErr == nil {
+			clusters, listErr := zksCli.ListClusters(opt.Region)
+			if listErr != nil {
+				blog.Warnf("zenlayer CheckConflictInVpcCidr ListClusters[%s:%s] skipped: %v",
+					opt.Region, vpcID, listErr)
+			} else {
+				for _, cls := range clusters {
+					if cls == nil || utils.StringPtrToString(cls.VpcId) != vpcID {
+						continue
+					}
+					for _, raw := range []string{
+						utils.StringPtrToString(cls.ServiceCidr),
+						utils.StringPtrToString(cls.SubnetCidr),
+					} {
+						if parsed, parseErr := parseIPv4CIDR(raw); parseErr == nil {
+							occupied = append(occupied, parsed)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return findOverlappingIPv4CIDRs(target, occupied), nil
+}
+
+func parseIPv4CIDR(raw string) (*net.IPNet, error) {
+	trimmed := strings.TrimSpace(raw)
+	ip, ipNet, err := net.ParseCIDR(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	if ip == nil || ip.To4() == nil {
+		return nil, fmt.Errorf("not an IPv4 CIDR: %s", trimmed)
+	}
+	return ipNet, nil
+}
+
+func collectZECVpcCIDRs(vpc *zec.VpcInfo) []*net.IPNet {
+	if vpc == nil {
+		return nil
+	}
+	cidrs := make([]*net.IPNet, 0, 1+len(vpc.SecondaryCidrBlocks))
+	if primary, err := parseIPv4CIDR(utils.StringPtrToString(vpc.CidrBlock)); err == nil {
+		cidrs = append(cidrs, primary)
+	}
+	for _, secondary := range vpc.SecondaryCidrBlocks {
+		if parsed, err := parseIPv4CIDR(secondary); err == nil {
+			cidrs = append(cidrs, parsed)
+		}
+	}
+	return cidrs
+}
+
+func findOverlappingIPv4CIDRs(target *net.IPNet, occupied []*net.IPNet) []string {
+	conflicts := make([]string, 0)
+	for _, item := range occupied {
+		if item == nil {
+			continue
+		}
+		if cidrtree.CidrContains(item, target) || cidrtree.CidrContains(target, item) {
+			cidrStr := item.String()
+			if !slices.Contains(conflicts, cidrStr) {
+				conflicts = append(conflicts, cidrStr)
+			}
+		}
+	}
+	return conflicts
 }
 
 // AllocateOverlayCidr allocates overlay CIDRs for a cluster.

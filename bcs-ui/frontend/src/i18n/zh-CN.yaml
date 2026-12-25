@@ -3092,6 +3092,7 @@ createZenlayerCloud:
     endpointPublicAccess: API Server 访问入口
     endpointAccessDesc: 选择蓝鲸容器管理平台及外部客户端连接 ZKS API Server 的网络方式
     natGatewayEnabled: NAT 公网出口
+    availableIps: 可用 IP {0}
   networkMode:
     auto: 自动创建 VPC 与子网
     existing: 使用已有 VPC 与子网
@@ -3103,8 +3104,12 @@ createZenlayerCloud:
     podSubnets: 请选择 1~5 个 Pod 子网
     securityGroup: 可选，留空由 ZKS 自动创建
     serviceCidr: 可选，留空使用平台默认网段
+  tips:
+    clusterSubnetRule: 须包含 IPv4 网段、掩码不超过 /27 且至少 16 个可用 IP
+    podSubnetRule: 须包含 IPv4 网段、掩码不超过 /26 且至少 32 个可用 IP（可选择 1~5 个）
+    publicAccessSecurityGroup: 开启 API Server 公网访问且使用已有安全组时，ZKS 不会自动修改安全组规则，请确保已放行入方向 TCP 6443 及出方向公网访问。
   validate:
-    clusterName: 1~63个字符且不能以短划线开头
+    clusterName: 1~63个字符，仅支持字母、数字、中文和短划线，且不能以短划线开头
     podSubnets: 使用已有 VPC 时须选择 1~5 个 Pod 子网
 importZenlayerCloud:
   title: 导入公有云集群 - Zenlayer ZKS

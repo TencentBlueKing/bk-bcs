@@ -75,10 +75,10 @@
       </bk-form-item>
       <bk-form-item
         :label="$t('k8s.label')"
-        property="clusterBasicSettings.clusterTags"
+        property="labels"
         error-display-type="normal">
         <KeyValue
-          v-model="basicInfo.clusterBasicSettings.clusterTags"
+          v-model="basicInfo.labels"
           :key-rules="[
             {
               message: $t('generic.validate.label'),
@@ -106,18 +106,11 @@
           property="region"
           error-display-type="normal"
           required>
-          <!-- 公共 Region 组件会过滤 regionState === 'AVAILABLE'，Zenlayer 后端未返回该字段，故局部实现 -->
-          <bk-select
-            :loading="regionLoading"
-            :clearable="false"
-            searchable
-            v-model="basicInfo.region">
-            <bk-option
-              v-for="item in regionList"
-              :key="item.region"
-              :id="item.region"
-              :name="item.regionName" />
-          </bk-select>
+          <Region
+            :cloud-account-i-d="basicInfo.cloudAccountID"
+            :cloud-i-d="cloudID"
+            init-data
+            v-model="basicInfo.region" />
         </bk-form-item>
         <bk-form-item
           :label="$t('importZenlayerCloud.label.nodemanArea')"
@@ -147,10 +140,7 @@
 <script lang="ts" setup>
 import { computed, onBeforeMount, PropType, ref, watch } from 'vue';
 
-import {
-  cloudKubernetesVersions,
-  cloudRegionByAccount,
-} from '@/api/modules/cluster-manager';
+import { cloudKubernetesVersions } from '@/api/modules/cluster-manager';
 import { LABEL_KEY_REGEXP } from '@/common/constant';
 import DescList from '@/components/desc-list.vue';
 import SelectExtension from '@/components/select-extension.vue';
@@ -159,6 +149,7 @@ import $i18n from '@/i18n/i18n-setup';
 import $router from '@/router';
 import $store from '@/store';
 import NodeManArea from '@/views/cluster-manage/add/components/nodeman-area.vue';
+import Region from '@/views/cluster-manage/add/components/region.vue';
 import KeyValue from '@/views/cluster-manage/components/key-value.vue';
 import useCloud, { ICloudAccount } from '@/views/cluster-manage/use-cloud';
 
@@ -169,7 +160,7 @@ const props = defineProps({
   },
 });
 
-const emits = defineEmits(['next', 'cancel', 'region-change']);
+const emits = defineEmits(['next', 'cancel']);
 
 const { cloudAccounts } = useCloud();
 const curProject = computed(() => $store.state.curProject);
@@ -181,9 +172,9 @@ interface IBasicInfo {
   region: string;
   environment: string;
   description: string;
+  labels: Record<string, string>;
   clusterBasicSettings: {
     version: string;
-    clusterTags: Record<string, string>;
     area: {
       bkCloudID: number;
     };
@@ -197,9 +188,9 @@ const basicInfo = ref<IBasicInfo>({
   region: '',
   environment: 'prod',
   description: '',
+  labels: {},
   clusterBasicSettings: {
     version: '',
-    clusterTags: {},
     area: {
       bkCloudID: 0,
     },
@@ -212,11 +203,13 @@ const requiredRule = {
   trigger: 'blur',
 };
 
+const CLUSTER_NAME_REGEXP = /^[A-Za-z0-9\u4e00-\u9fa5][A-Za-z0-9\u4e00-\u9fa5-]{0,62}$/;
+
 const basicInfoRules = ref({
   clusterName: [
     requiredRule,
     {
-      validator: (val: string) => val.length >= 1 && val.length <= 63 && !val.startsWith('-'),
+      validator: (val: string) => CLUSTER_NAME_REGEXP.test(val),
       message: $i18n.t('createZenlayerCloud.validate.clusterName'),
       trigger: 'blur',
     },
@@ -226,14 +219,14 @@ const basicInfoRules = ref({
   environment: [requiredRule],
   'clusterBasicSettings.version': [requiredRule],
   'clusterBasicSettings.area.bkCloudID': [requiredRule],
-  'clusterBasicSettings.clusterTags': [
+  labels: [
     {
       message: $i18n.t('generic.validate.label'),
       trigger: 'custom',
       validator: () => {
-        const tags = basicInfo.value.clusterBasicSettings.clusterTags || {};
+        const labels = basicInfo.value.labels || {};
         const rule = new RegExp(LABEL_KEY_REGEXP);
-        return Object.keys(tags).every(key => rule.test(key) && rule.test(tags[key]));
+        return Object.keys(labels).every(key => rule.test(key) && rule.test(labels[key]));
       },
     },
   ],
@@ -291,42 +284,13 @@ const handleGetVersions = async () => {
   versionLoading.value = false;
 };
 
-// 地域列表（带防串序保护）
-const regionLoading = ref(false);
-const regionList = ref<Array<{ region: string; regionName: string }>>([]);
-let regionReqSeq = 0;
-
-const handleGetRegionList = async () => {
-  const { cloudAccountID } = basicInfo.value;
-  regionReqSeq += 1;
-  const reqVersion = regionReqSeq;
-  if (!cloudAccountID) {
-    regionLoading.value = false;
-    return;
-  }
-  regionLoading.value = true;
-  const data = await cloudRegionByAccount({
-    $cloudId: props.cloudID,
-    accountID: cloudAccountID,
-  }).catch(() => []);
-  if (reqVersion !== regionReqSeq) return;
-
-  regionList.value = data || [];
-  regionLoading.value = false;
-};
-
 watch(() => basicInfo.value.cloudAccountID, () => {
-  regionList.value = [];
   basicInfo.value.region = '';
   versionList.value = [];
   basicInfo.value.clusterBasicSettings.version = '';
-  emits('region-change', { region: '', regionName: '' });
-  handleGetRegionList();
 });
 
-watch(() => basicInfo.value.region, (region) => {
-  const item = regionList.value.find(r => r.region === region);
-  emits('region-change', { region, regionName: item?.regionName || region || '' });
+watch(() => basicInfo.value.region, () => {
   handleGetVersions();
 });
 
@@ -344,10 +308,7 @@ const handleNextStep = async () => {
   }
   emits('next', {
     ...basicInfo.value,
-    clusterBasicSettings: {
-      ...basicInfo.value.clusterBasicSettings,
-      clusterTags: { ...(basicInfo.value.clusterBasicSettings.clusterTags || {}) },
-    },
+    labels: { ...(basicInfo.value.labels || {}) },
     provider: props.cloudID,
   });
 };
