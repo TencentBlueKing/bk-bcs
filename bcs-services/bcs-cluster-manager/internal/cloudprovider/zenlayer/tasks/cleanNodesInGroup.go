@@ -215,10 +215,12 @@ func waitZKSTasksCompletion(ctx context.Context, cli *api.ZKSClient, cloudTaskID
 			if detail.Task == nil {
 				continue
 			}
-			switch strings.ToUpper(utils.StringPtrToString(detail.Task.TaskStatus)) {
+			taskStatus := strings.ToUpper(utils.StringPtrToString(detail.Task.TaskStatus))
+			blog.Infof("waitZKSTasksCompletion[%s] cloudTask[%s] status[%s]", taskID, id, taskStatus)
+			switch taskStatus {
 			case api.TaskStatusSuccess:
 				done[id] = struct{}{}
-			case api.TaskStatusFailed:
+			case api.TaskStatusFailed, api.TaskStatusPartiallySucceeded:
 				terminalErr = formatZKSTaskFailure(id, detail.Task)
 				return loop.EndLoop
 			}

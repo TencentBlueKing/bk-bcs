@@ -128,7 +128,7 @@ func deleteZKSCluster(ctx context.Context, data *cloudprovider.CloudDependBasicI
 				switch status {
 				case api.TaskStatusSuccess:
 					return loop.EndLoop
-				case api.TaskStatusFailed:
+				case api.TaskStatusFailed, api.TaskStatusPartiallySucceeded:
 					terminalErr = formatZKSTaskFailure(cloudTaskID, taskDetail.Task)
 					return loop.EndLoop
 				}

@@ -254,16 +254,18 @@ func waitZKSNodePoolReady(ctx context.Context, cli *api.ZKSClient, systemID, nod
 	var terminalErr error
 	err := loop.LoopDoFunc(pollCtx, func() error {
 		taskDone := cloudTaskID == ""
+		taskStatus := ""
 		if cloudTaskID != "" {
 			detail, errTask := cli.GetClusterTaskDetail(cloudTaskID)
 			if errTask != nil {
 				blog.Warnf("waitZKSNodePoolReady[%s] GetClusterTaskDetail[%s] failed: %v",
 					taskID, cloudTaskID, errTask)
 			} else if detail.Task != nil {
-				switch strings.ToUpper(utils.StringPtrToString(detail.Task.TaskStatus)) {
+				taskStatus = strings.ToUpper(utils.StringPtrToString(detail.Task.TaskStatus))
+				switch taskStatus {
 				case api.TaskStatusSuccess:
 					taskDone = true
-				case api.TaskStatusFailed:
+				case api.TaskStatusFailed, api.TaskStatusPartiallySucceeded:
 					terminalErr = formatZKSTaskFailure(cloudTaskID, detail.Task)
 					return loop.EndLoop
 				}
@@ -271,14 +273,18 @@ func waitZKSNodePoolReady(ctx context.Context, cli *api.ZKSClient, systemID, nod
 		}
 
 		pool, errPool := cli.GetNodePool(systemID, nodePoolID)
+		if errors.Is(errPool, api.ErrNodePoolNotFound) {
+			terminalErr = fmt.Errorf("ZKS node pool[%s] not found during wait", nodePoolID)
+			return loop.EndLoop
+		}
 		if errPool != nil {
 			blog.Warnf("waitZKSNodePoolReady[%s] GetNodePool[%s] failed: %v", taskID, nodePoolID, errPool)
 			return nil
 		}
 
 		status := strings.ToUpper(utils.StringPtrToString(pool.NodePoolStatus))
-		blog.Infof("waitZKSNodePoolReady[%s] cluster[%s] nodePool[%s] status[%s] ready[%d] failed[%d]",
-			taskID, systemID, nodePoolID, status,
+		blog.Infof("waitZKSNodePoolReady[%s] cluster[%s] nodePool[%s] taskStatus[%s] status[%s] ready[%d] failed[%d]",
+			taskID, systemID, nodePoolID, taskStatus, status,
 			intPtrVal(pool.ReadyNodeCount), intPtrVal(pool.FailedNodeCount))
 		if status == api.NodePoolStatusFailed {
 			terminalErr = fmt.Errorf("ZKS node pool[%s] entered FAILED status", nodePoolID)

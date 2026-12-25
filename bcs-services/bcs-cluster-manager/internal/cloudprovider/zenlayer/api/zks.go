@@ -51,7 +51,9 @@ const (
 	// ClusterStatusRecycle indicates a ZKS cluster is in the recycle bin.
 	ClusterStatusRecycle = "RECYCLE"
 	// TaskStatusSuccess indicates an async ZKS cluster task succeeded.
-	TaskStatusSuccess = "SUCCESS"
+	TaskStatusSuccess = "SUCCEEDED"
+	// TaskStatusPartiallySucceeded indicates a ZKS node pool task partially succeeded with failed sub-items.
+	TaskStatusPartiallySucceeded = "PARTIALLY_SUCCEEDED"
 	// TaskStatusFailed indicates an async ZKS cluster task failed.
 	TaskStatusFailed = "FAILED"
 	// NodeStatusRunning indicates a ZKS node has joined the cluster.

@@ -113,10 +113,13 @@ func deleteZKSNodePool(ctx context.Context, data *cloudprovider.CloudDependBasic
 			if errTask != nil {
 				blog.Warnf("deleteZKSNodePool[%s] GetClusterTaskDetail[%s] failed: %v", taskID, cloudTaskID, errTask)
 			} else if detail.Task != nil {
-				switch strings.ToUpper(utils.StringPtrToString(detail.Task.TaskStatus)) {
+				taskStatus := strings.ToUpper(utils.StringPtrToString(detail.Task.TaskStatus))
+				blog.Infof("deleteZKSNodePool[%s] nodePool[%s] cloudTask[%s] status[%s]",
+					taskID, cloudNodePoolID, cloudTaskID, taskStatus)
+				switch taskStatus {
 				case api.TaskStatusSuccess:
 					return loop.EndLoop
-				case api.TaskStatusFailed:
+				case api.TaskStatusFailed, api.TaskStatusPartiallySucceeded:
 					terminalErr = formatZKSTaskFailure(cloudTaskID, detail.Task)
 					return loop.EndLoop
 				}
@@ -154,12 +157,21 @@ func cleanNodeGroupNodesFromDB(ctx context.Context, clusterID, nodeGroupID strin
 		return
 	}
 	for _, node := range nodes {
-		if node == nil || node.InnerIP == "" {
+		if node == nil {
 			continue
 		}
-		if delErr := model.DeleteClusterNodeByIP(ctx, clusterID, node.InnerIP); delErr != nil {
-			blog.Warnf("cleanNodeGroupNodesFromDB cluster[%s] node[%s] delete failed: %v",
-				clusterID, node.InnerIP, delErr)
+		if node.InnerIP != "" {
+			if delErr := model.DeleteClusterNodeByIP(ctx, clusterID, node.InnerIP); delErr != nil {
+				blog.Warnf("cleanNodeGroupNodesFromDB cluster[%s] node[%s] delete failed: %v",
+					clusterID, node.InnerIP, delErr)
+			}
+			continue
+		}
+		if node.NodeID != "" {
+			if delErr := model.DeleteClusterNode(ctx, clusterID, node.NodeID); delErr != nil {
+				blog.Warnf("cleanNodeGroupNodesFromDB cluster[%s] virtual node[%s] delete failed: %v",
+					clusterID, node.NodeID, delErr)
+			}
 		}
 	}
 }
