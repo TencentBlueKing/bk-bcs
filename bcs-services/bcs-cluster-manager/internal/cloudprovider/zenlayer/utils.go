@@ -22,6 +22,8 @@ import (
 const (
 	// createClusterTaskTemplate create cluster task name template
 	createClusterTaskTemplate = "zks-create cluster: %s"
+	// deleteClusterTaskTemplate delete cluster task name template
+	deleteClusterTaskTemplate = "zks-delete cluster: %s"
 	// importClusterTaskTemplate import cluster task name template
 	importClusterTaskTemplate = "zks-import cluster: %s"
 )
@@ -39,6 +41,16 @@ var (
 	registerZKSClusterKubeConfigStep = cloudprovider.StepInfo{
 		StepMethod: fmt.Sprintf("%s-RegisterZKSClusterKubeConfigTask", cloudName),
 		StepName:   "注册集群连接信息",
+	}
+
+	// delete cluster task steps
+	deleteZKSClusterStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-DeleteZKSClusterTask", cloudName),
+		StepName:   "删除集群",
+	}
+	cleanClusterDBInfoStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-CleanClusterDBInfoTask", cloudName),
+		StepName:   "清理集群数据",
 	}
 
 	// import cluster task steps
@@ -85,6 +97,35 @@ func (cc *CreateClusterTaskOption) BuildRegisterClsKubeConfigStep(task *proto.Ta
 
 	task.Steps[registerZKSClusterKubeConfigStep.StepMethod] = registerStep
 	task.StepSequence = append(task.StepSequence, registerZKSClusterKubeConfigStep.StepMethod)
+}
+
+// DeleteClusterTaskOption builds task steps for deleting a ZKS cluster.
+type DeleteClusterTaskOption struct {
+	Cluster           *proto.Cluster
+	DeleteMode        string
+	LastClusterStatus string
+}
+
+// BuildDeleteClusterStep appends the cloud cluster deletion step to the task.
+func (dc *DeleteClusterTaskOption) BuildDeleteClusterStep(task *proto.Task) {
+	deleteStep := cloudprovider.InitTaskStep(deleteZKSClusterStep)
+	deleteStep.Params[cloudprovider.ClusterIDKey.String()] = dc.Cluster.ClusterID
+	deleteStep.Params[cloudprovider.CloudIDKey.String()] = dc.Cluster.Provider
+	deleteStep.Params[cloudprovider.DeleteModeKey.String()] = dc.DeleteMode
+	deleteStep.Params[cloudprovider.LastClusterStatus.String()] = dc.LastClusterStatus
+
+	task.Steps[deleteZKSClusterStep.StepMethod] = deleteStep
+	task.StepSequence = append(task.StepSequence, deleteZKSClusterStep.StepMethod)
+}
+
+// BuildCleanClusterDBInfoStep appends the local cluster DB cleanup step to the task.
+func (dc *DeleteClusterTaskOption) BuildCleanClusterDBInfoStep(task *proto.Task) {
+	cleanStep := cloudprovider.InitTaskStep(cleanClusterDBInfoStep)
+	cleanStep.Params[cloudprovider.ClusterIDKey.String()] = dc.Cluster.ClusterID
+	cleanStep.Params[cloudprovider.CloudIDKey.String()] = dc.Cluster.Provider
+
+	task.Steps[cleanClusterDBInfoStep.StepMethod] = cleanStep
+	task.StepSequence = append(task.StepSequence, cleanClusterDBInfoStep.StepMethod)
 }
 
 // ImportClusterTaskOption builds task steps for importing a ZKS cluster.

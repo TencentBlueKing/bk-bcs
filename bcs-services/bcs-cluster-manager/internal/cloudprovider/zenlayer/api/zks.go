@@ -84,6 +84,9 @@ const (
 )
 
 var (
+	// ErrClusterNotFound indicates the target ZKS cluster no longer exists on Zenlayer.
+	ErrClusterNotFound = errors.New("ZKS cluster not found")
+
 	validIDPattern          = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 	validClusterSpecPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
 	accessKeyIDPattern      = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
@@ -647,6 +650,37 @@ func (cli *ZKSClient) CreateCluster(req *zks.CreateClusterRequest) (*zks.CreateC
 	return resp.Response, nil
 }
 
+// DeleteCluster submits an async deletion request for a ZKS cluster and returns the cloud task ID.
+func (cli *ZKSClient) DeleteCluster(clusterID string) (string, error) {
+	if cli == nil || cli.client == nil {
+		return "", cloudprovider.ErrServerIsNil
+	}
+	if !ValidResourceID(clusterID) {
+		return "", fmt.Errorf("invalid ZKS cluster ID %q", clusterID)
+	}
+
+	req := zks.NewDeleteClusterRequest()
+	req.ClusterId = stringPtr(clusterID)
+
+	resp, err := cli.client.DeleteCluster(req)
+	if err != nil {
+		blog.Errorf("zenlayer DeleteCluster clusterID[%s] failed: %s", clusterID, formatZKSErr(err))
+		if isNotFoundSDKError(err) {
+			return "", fmt.Errorf("%w: delete ZKS cluster[%s] failed: %s",
+				ErrClusterNotFound, clusterID, formatZKSErr(err))
+		}
+		return "", fmt.Errorf("delete ZKS cluster[%s] failed: %s", clusterID, formatZKSErr(err))
+	}
+	if resp == nil || resp.Response == nil {
+		return "", cloudprovider.ErrCloudLostResponse
+	}
+
+	taskID := utils.StringPtrToString(resp.Response.TaskId)
+	blog.Infof("RequestId[%s] zenlayer DeleteCluster clusterID[%s] taskID[%s] submitted",
+		utils.StringPtrToString(resp.Response.RequestId), clusterID, taskID)
+	return taskID, nil
+}
+
 // GetClusterTaskDetail queries progress and failure details for an async ZKS cluster task.
 func (cli *ZKSClient) GetClusterTaskDetail(taskID string) (*zks.DescribeClusterTaskDetailResponseParams, error) {
 	if cli == nil || cli.client == nil {
@@ -718,6 +752,10 @@ func (cli *ZKSClient) GetClusterDetail(clusterID string) (*zks.ClusterInfo, erro
 	if err != nil {
 		blog.Errorf("zenlayer DescribeClusterDetail clusterID[%s] failed: %s",
 			clusterID, formatZKSErr(err))
+		if isNotFoundSDKError(err) {
+			return nil, fmt.Errorf("%w: describe ZKS cluster detail[%s] failed: %s",
+				ErrClusterNotFound, clusterID, formatZKSErr(err))
+		}
 		return nil, fmt.Errorf("describe ZKS cluster detail[%s] failed: %s", clusterID, formatZKSErr(err))
 	}
 	if resp == nil || resp.Response == nil || resp.Response.Cluster == nil {
@@ -869,6 +907,15 @@ func collectPages[T any](fetch func(page, size int) ([]*T, *int, error)) ([]*T, 
 func stringPtr(v string) *string { return &v }
 
 func boolPtr(v bool) *bool { return &v }
+
+func isNotFoundSDKError(err error) bool {
+	var sdkErr *zcommon.ZenlayerCloudSdkError
+	if !errors.As(err, &sdkErr) {
+		return false
+	}
+	code := strings.ToUpper(strings.TrimSpace(sdkErr.Code))
+	return strings.Contains(code, "NOT_FOUND") || strings.Contains(code, "NOTFOUND")
+}
 
 // formatZKSErr sanitizes SDK errors into code/message/requestId without leaking credentials.
 func formatZKSErr(err error) string {

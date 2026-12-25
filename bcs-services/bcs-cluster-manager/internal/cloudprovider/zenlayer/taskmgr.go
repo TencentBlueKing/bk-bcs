@@ -43,6 +43,10 @@ func newtask() *Task {
 	task.works[checkZKSClusterStatusStep.StepMethod] = tasks.CheckZKSClusterStatusTask
 	task.works[registerZKSClusterKubeConfigStep.StepMethod] = tasks.RegisterZKSClusterKubeConfigTask
 
+	// delete cluster task
+	task.works[deleteZKSClusterStep.StepMethod] = tasks.DeleteZKSClusterTask
+	task.works[cleanClusterDBInfoStep.StepMethod] = tasks.CleanClusterDBInfoTask
+
 	// import cluster task
 	task.works[registerClusterKubeConfigStep.StepMethod] = tasks.RegisterClusterKubeConfigTask
 	task.works[importClusterNodesStep.StepMethod] = tasks.ImportClusterNodesTask
@@ -236,10 +240,56 @@ func (t *Task) BuildCreateClusterTask(cls *proto.Cluster,
 	return task, nil
 }
 
-// BuildDeleteClusterTask builds delete cluster task.
+// BuildDeleteClusterTask builds the async task for deleting a managed ZKS cluster.
 func (t *Task) BuildDeleteClusterTask(cls *proto.Cluster,
 	opt *cloudprovider.DeleteClusterOption) (*proto.Task, error) {
-	return nil, cloudprovider.ErrCloudNotImplemented
+	if cls == nil || cls.GetClusterID() == "" {
+		return nil, fmt.Errorf("BuildDeleteClusterTask cluster info empty")
+	}
+	if opt == nil || opt.Cloud == nil {
+		return nil, fmt.Errorf("BuildDeleteClusterTask TaskOptions is lost")
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	task := &proto.Task{
+		TaskID:         uuid.New().String(),
+		TaskType:       cloudprovider.GetTaskType(cloudName, cloudprovider.DeleteCluster),
+		TaskName:       cloudprovider.DeleteClusterTask.String(),
+		Status:         cloudprovider.TaskStatusInit,
+		Message:        "task initializing",
+		Start:          nowStr,
+		Steps:          make(map[string]*proto.Step),
+		StepSequence:   make([]string, 0),
+		ClusterID:      cls.ClusterID,
+		ProjectID:      cls.ProjectID,
+		Creator:        opt.Operator,
+		Updater:        opt.Operator,
+		LastUpdate:     nowStr,
+		CommonParams:   make(map[string]string),
+		ForceTerminate: false,
+	}
+	taskName := fmt.Sprintf(deleteClusterTaskTemplate, cls.ClusterID)
+	task.CommonParams[cloudprovider.TaskNameKey.String()] = taskName
+	task.CommonParams[cloudprovider.UserKey.String()] = opt.Operator
+
+	deleteTask := &DeleteClusterTaskOption{
+		Cluster:           cls,
+		DeleteMode:        opt.DeleteMode.String(),
+		LastClusterStatus: opt.LatsClusterStatus,
+	}
+	// step1: delete cluster on Zenlayer ZKS and wait for completion
+	deleteTask.BuildDeleteClusterStep(task)
+	// step2: clean cluster nodes, node groups, and cluster DB status
+	deleteTask.BuildCleanClusterDBInfoStep(task)
+
+	if len(task.StepSequence) == 0 {
+		return nil, fmt.Errorf("BuildDeleteClusterTask task StepSequence empty")
+	}
+	task.CurrentStep = task.StepSequence[0]
+	task.CommonParams[cloudprovider.OperatorKey.String()] = opt.Operator
+	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.DeleteClusterJob.String()
+
+	return task, nil
 }
 
 // BuildAddNodesToClusterTask builds add nodes to cluster task.
