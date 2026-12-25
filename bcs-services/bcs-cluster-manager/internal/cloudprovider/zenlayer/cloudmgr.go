@@ -78,7 +78,10 @@ func (c *CloudInfoManager) SyncClusterCloudInfo(cls *proto.Cluster,
 
 // UpdateClusterCloudInfo updates cluster cloud configuration.
 func (c *CloudInfoManager) UpdateClusterCloudInfo(cls *proto.Cluster) error {
-	return cloudprovider.ErrCloudNotImplemented
+	if c == nil || cls == nil {
+		return fmt.Errorf("%s UpdateClusterCloudInfo request is empty", cloudName)
+	}
+	return nil
 }
 
 func syncClusterMetaFromZKS(cls *proto.Cluster, info *zks.ClusterInfo, area *proto.CloudArea) {

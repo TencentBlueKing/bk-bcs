@@ -297,6 +297,14 @@ func TestClusterAndNodeManagerContracts(t *testing.T) {
 	if _, err := nm.GetCloudRegions(nil); err == nil {
 		t.Fatal("expected error for nil option in GetCloudRegions")
 	}
+
+	cim := &CloudInfoManager{}
+	if err := cim.UpdateClusterCloudInfo(&proto.Cluster{}); err != nil {
+		t.Fatalf("UpdateClusterCloudInfo should return nil, got %v", err)
+	}
+	if err := cim.UpdateClusterCloudInfo(nil); err == nil {
+		t.Fatal("expected error for nil cluster in UpdateClusterCloudInfo")
+	}
 }
 
 // mockZKS routes SDK requests to a local TLS endpoint.
