@@ -15,6 +15,8 @@ package controller
 
 import (
 	"context"
+	"reflect"
+	"time"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -33,7 +35,23 @@ type ImageLoaderReconciler struct {
 	Scheme    *runtime.Scheme
 	Recorder  record.EventRecorder
 	APIReader client.Reader
+
+	// MaxConcurrentPodsPerNode limits how many image-loader pods, across every
+	// ImageLoader object in the cluster, are allowed to be active (Pending/Running)
+	// on the same node at the same time. It protects a single node's disk from being
+	// overloaded by many simultaneous image pulls. 0 (default) means unlimited.
+	MaxConcurrentPodsPerNode int
+	// MaxConcurrentPods limits how many image-loader pods, across every ImageLoader
+	// object in the cluster, are allowed to be active (Pending/Running) at the same
+	// time in the whole cluster. It protects the image registry from being overloaded
+	// by too many concurrent pulls. 0 (default) means unlimited.
+	MaxConcurrentPods int
 }
+
+// concurrencyThrottledRequeue is the requeue interval used when pod creation is
+// deferred because the cluster-level concurrency limit has been reached, so the
+// ImageLoader is retried shortly after without busy-looping.
+const concurrencyThrottledRequeue = 5 * time.Second
 
 var logger logr.Logger
 
@@ -65,10 +83,14 @@ func (r *ImageLoaderReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 	imageLoader.Status = *newStatus
-	err = r.Client.Status().Patch(ctx, imageLoader, client.MergeFrom(originImageLoader))
-	if err != nil {
-		logger.Error(err, "failed to update imageLoader status")
-		return ctrl.Result{}, err
+	// skip the Status Patch call when nothing actually changed, e.g. while an ImageLoader
+	// is repeatedly requeued due to the cluster-level concurrency throttle, to avoid
+	// flooding the API server with no-op writes.
+	if !reflect.DeepEqual(originImageLoader.Status, *newStatus) {
+		if err = r.Client.Status().Patch(ctx, imageLoader, client.MergeFrom(originImageLoader)); err != nil {
+			logger.Error(err, "failed to update imageLoader status")
+			return ctrl.Result{}, err
+		}
 	}
 	if requeueTime != nil {
 		logger.Info("imageLoader will be requeue", "requeue time", *requeueTime)

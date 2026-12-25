@@ -46,6 +46,15 @@ const (
 
 	// ImageLoaderRevisionKey the annotation key of imageloader revision
 	ImageLoaderRevisionKey = "imageloader.tkex.tencent.com/revision-hash"
+
+	// ManagedByImageLoaderKey marks a pod as created by the image-loader controller,
+	// regardless of which ImageLoader object owns it. It is used to account for the
+	// number of preloading pods running across the whole cluster (cluster-level
+	// concurrency control), so it must be set on every pod created by this controller.
+	ManagedByImageLoaderKey = "imageloader.tkex.tencent.com/managed-by"
+
+	// ManagedByImageLoaderValue is the value of ManagedByImageLoaderKey.
+	ManagedByImageLoaderValue = "image-loader"
 )
 
 func getRevisionHash(spec *tkexv1alpha1.ImageLoaderSpec) string {
@@ -87,7 +96,47 @@ func newPod(loader *tkexv1alpha1.ImageLoader, newStatus *tkexv1alpha1.ImageLoade
 	}
 	pod.Labels[ImageLoaderNameKey] = loader.Name
 	pod.Labels[ImageLoaderRevisionKey] = newStatus.Revision
+	pod.Labels[ManagedByImageLoaderKey] = ManagedByImageLoaderValue
 	return pod
+}
+
+// clusterPodConcurrency holds the cluster-wide accounting of currently active
+// (Pending/Running, non-terminating) image-loader pods, used to enforce the
+// cluster-level concurrency limits across all ImageLoader objects.
+type clusterPodConcurrency struct {
+	// total is the number of active image-loader pods in the whole cluster.
+	total int
+	// perNode is the number of active image-loader pods on each node.
+	perNode map[string]int
+}
+
+// listClusterActivePods lists every pod created by this controller across all
+// ImageLoader objects and all namespaces in the cluster, and counts how many of
+// them are currently active (i.e. occupying node disk/registry bandwidth), both
+// in total and per node. This is the source of truth for cluster-level
+// concurrency control, independent of any single ImageLoader's own status.
+func (r *ImageLoaderReconciler) listClusterActivePods(ctx context.Context) (*clusterPodConcurrency, error) {
+	podList := &corev1.PodList{}
+	if err := r.Client.List(ctx, podList, client.MatchingLabels{
+		ManagedByImageLoaderKey: ManagedByImageLoaderValue,
+	}); err != nil {
+		return nil, err
+	}
+	concurrency := &clusterPodConcurrency{perNode: make(map[string]int)}
+	for i := range podList.Items {
+		pod := &podList.Items[i]
+		if !pod.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		concurrency.total++
+		if pod.Spec.NodeName != "" {
+			concurrency.perNode[pod.Spec.NodeName]++
+		}
+	}
+	return concurrency, nil
 }
 
 func (r *ImageLoaderReconciler) handleSelector(ctx context.Context, imageLoader *tkexv1alpha1.ImageLoader,

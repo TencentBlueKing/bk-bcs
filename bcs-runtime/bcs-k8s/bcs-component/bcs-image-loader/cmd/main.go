@@ -55,6 +55,8 @@ func main() {
 	var enableHTTP2 bool
 	var qps float64
 	var burst int
+	var maxConcurrentPodsPerNode int
+	var maxConcurrentPods int
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
@@ -66,6 +68,14 @@ func main() {
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	flag.Float64Var(&qps, "client-qps", 20.0, "The maximum QPS to the master from this client, default 20")
 	flag.IntVar(&burst, "client-burst", 30, "The maximum burst for throttle, default 30")
+	flag.IntVar(&maxConcurrentPodsPerNode, "max-concurrent-pods-per-node", 0,
+		"Cluster-level limit: the maximum number of image-loader pods (across all ImageLoader objects "+
+			"in the cluster) allowed to be active on the same node at the same time. "+
+			"0 (default) means unlimited.")
+	flag.IntVar(&maxConcurrentPods, "max-concurrent-pods", 0,
+		"Cluster-level limit: the maximum number of image-loader pods (across all ImageLoader objects "+
+			"in the cluster) allowed to be active in the whole cluster at the same time, used to protect "+
+			"the image registry from too many concurrent pulls. 0 means unlimited.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -126,10 +136,12 @@ func main() {
 	}
 
 	if err = (&controller.ImageLoaderReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Recorder:  mgr.GetEventRecorderFor("imageloader"),
-		APIReader: mgr.GetAPIReader(),
+		Client:                   mgr.GetClient(),
+		Scheme:                   mgr.GetScheme(),
+		Recorder:                 mgr.GetEventRecorderFor("imageloader"),
+		APIReader:                mgr.GetAPIReader(),
+		MaxConcurrentPodsPerNode: maxConcurrentPodsPerNode,
+		MaxConcurrentPods:        maxConcurrentPods,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "ImageLoader")
 		os.Exit(1)

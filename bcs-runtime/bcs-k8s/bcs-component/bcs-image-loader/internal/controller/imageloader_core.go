@@ -84,13 +84,20 @@ func (r *ImageLoaderReconciler) reconcileImageLoader(ctx context.Context,
 	}
 
 	// 3. load image
-	err = r.loadImage(ctx, imageLoader, basePod, newStatus)
+	throttled, err := r.loadImage(ctx, imageLoader, basePod, newStatus)
 	if err != nil {
 		return newStatus, nil, err
 	}
 
 	// 4. renew status
 	r.renewStatus(imageLoader, newStatus)
+
+	if throttled {
+		logger.V(1).Info("requeue later due to cluster-level concurrency throttle",
+			"requeueAfter", concurrencyThrottledRequeue)
+		requeue = concurrencyThrottledRequeue
+		return newStatus, &requeue, nil
+	}
 
 	return newStatus, nil, nil
 }
@@ -124,7 +131,7 @@ func (r *ImageLoaderReconciler) cleanPods(ctx context.Context,
 
 func (r *ImageLoaderReconciler) loadImage(ctx context.Context, loader *tkexv1alpha1.ImageLoader,
 	basePod *corev1.Pod, newStatus *tkexv1alpha1.ImageLoaderStatus,
-) error {
+) (bool, error) {
 	expectedNodes := strings.Split(basePod.Annotations[NodeNameKey], ",")
 	delete(basePod.Annotations, NodeNameKey)
 	newStatus.Desired = int32(len(expectedNodes))
@@ -133,19 +140,49 @@ func (r *ImageLoaderReconciler) loadImage(ctx context.Context, loader *tkexv1alp
 	// 检查现有 pods
 	toDeletePods, toCreatePods, ignoredNodes, err := r.processPods(ctx, loader, newStatus)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	// 执行删除 pod
 	err = deletePods(ctx, r.Client, toDeletePods)
 	if err != nil {
-		return err
+		return false, err
+	}
+
+	// 集群层面并发限制：统计全集群（跨所有 ImageLoader）正在运行/等待中的预热 pod 数量，
+	// 避免单节点同时被多个 ImageLoader 拉起大量 pod 造成磁盘压力，以及整体并发拉取对镜像源造成压力。
+	concurrency, err := r.listClusterActivePods(ctx)
+	if err != nil {
+		return false, err
+	}
+	remainingGlobal := -1 // -1 表示不限制
+	if r.MaxConcurrentPods > 0 {
+		remainingGlobal = r.MaxConcurrentPods - concurrency.total
+		if remainingGlobal < 0 {
+			remainingGlobal = 0
+		}
 	}
 
 	// 检查节点
+	throttledByNode := 0
+	throttledByCluster := 0
 	for _, node := range expectedNodes {
 		// 忽略节点直接跳过
 		if _, ok := ignoredNodes[node]; ok {
+			continue
+		}
+		// 单节点并发超限，本次跳过，等待下次 reconcile 重试
+		if r.MaxConcurrentPodsPerNode > 0 && concurrency.perNode[node] >= r.MaxConcurrentPodsPerNode {
+			logger.V(1).Info("skip creating pod, node concurrency limit reached", "node", node,
+				"limit", r.MaxConcurrentPodsPerNode)
+			throttledByNode++
+			continue
+		}
+		// 全集群并发超限，本次跳过，等待下次 reconcile 重试
+		if remainingGlobal == 0 {
+			logger.V(1).Info("skip creating pod, cluster concurrency limit reached", "node", node,
+				"limit", r.MaxConcurrentPods)
+			throttledByCluster++
 			continue
 		}
 		newPod := basePod.DeepCopy()
@@ -155,8 +192,17 @@ func (r *ImageLoaderReconciler) loadImage(ctx context.Context, loader *tkexv1alp
 			logger.Error(err, "failed to set owner for pod", "pod", newPod.Name)
 			continue
 		}
-		logger.Info("want to create pod", "pod", newPod.Name, "node", node)
+		logger.V(1).Info("want to create pod", "pod", newPod.Name, "node", node)
 		toCreatePods = append(toCreatePods, newPod)
+		concurrency.perNode[node]++
+		if remainingGlobal > 0 {
+			remainingGlobal--
+		}
+	}
+	throttled := throttledByNode > 0 || throttledByCluster > 0
+	if throttled {
+		logger.Info("pod creation throttled by cluster-level concurrency limit",
+			"throttledByNode", throttledByNode, "throttledByCluster", throttledByCluster)
 	}
 
 	// 创建 pod
@@ -165,7 +211,7 @@ func (r *ImageLoaderReconciler) loadImage(ctx context.Context, loader *tkexv1alp
 		logger.Info("new status in loadImage", "active", newStatus.Active, "succeed", newStatus.Succeeded, "desired",
 			newStatus.Desired)
 	}
-	return err
+	return throttled, err
 }
 
 func (r *ImageLoaderReconciler) processPods(ctx context.Context, loader *tkexv1alpha1.ImageLoader,
