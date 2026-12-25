@@ -107,7 +107,7 @@
         required>
         <div class="flex items-center gap-[8px]">
           <bcs-select
-            class="flex-1"
+            class="flex-1 min-w-0"
             v-model="form.zone"
             :loading="zoneLoading"
             :disabled="isEdit"
@@ -120,7 +120,7 @@
               :id="item.zone"
               :name="item.zoneName && item.zoneName !== item.zone ? `${item.zoneName} (${item.zone})` : item.zone" />
           </bcs-select>
-          <bk-button v-if="!isEdit" text :disabled="zoneLoading" @click="loadZones">
+          <bk-button v-if="!isEdit" text class="shrink-0 whitespace-nowrap" :disabled="zoneLoading" @click="loadZones">
             {{ $t('generic.button.refresh') }}
           </bk-button>
         </div>
@@ -136,7 +136,7 @@
         error-display-type="normal">
         <div class="flex items-center gap-[8px]">
           <bcs-select
-            class="flex-1"
+            class="flex-1 min-w-0"
             v-model="form.subnetID"
             :loading="subnetLoading"
             :disabled="!vpcID"
@@ -149,7 +149,7 @@
               :id="item.subnetID"
               :name="formatSubnetLabel(item)" />
           </bcs-select>
-          <bk-button text :disabled="subnetLoading || !vpcID" @click="loadSubnets">
+          <bk-button text class="shrink-0 whitespace-nowrap" :disabled="subnetLoading || !vpcID" @click="loadSubnets">
             {{ $t('generic.button.refresh') }}
           </bk-button>
         </div>
@@ -162,7 +162,7 @@
         error-display-type="normal">
         <div class="flex items-center gap-[8px]">
           <bcs-select
-            class="flex-1"
+            class="flex-1 min-w-0"
             v-model="form.securityGroupID"
             :loading="sgLoading"
             clearable
@@ -174,7 +174,7 @@
               :id="sg.securityGroupID"
               :name="sg.securityGroupName ? `${sg.securityGroupName} (${sg.securityGroupID})` : sg.securityGroupID" />
           </bcs-select>
-          <bk-button text :disabled="sgLoading" @click="loadSecurityGroups">
+          <bk-button text class="shrink-0 whitespace-nowrap" :disabled="sgLoading" @click="loadSecurityGroups">
             {{ $t('generic.button.refresh') }}
           </bk-button>
         </div>
@@ -189,7 +189,7 @@
         required>
         <div class="flex items-center gap-[8px]">
           <bcs-select
-            class="flex-1"
+            class="flex-1 min-w-0"
             v-model="form.imageID"
             :loading="osLoading"
             :disabled="isEdit"
@@ -202,7 +202,7 @@
               :id="img.imageID"
               :name="formatImageLabel(img)" />
           </bcs-select>
-          <bk-button v-if="!isEdit" text :disabled="osLoading" @click="loadOsImages">
+          <bk-button v-if="!isEdit" text class="shrink-0 whitespace-nowrap" :disabled="osLoading" @click="loadOsImages">
             {{ $t('generic.button.refresh') }}
           </bk-button>
         </div>
@@ -216,9 +216,9 @@
         property="runtimeVersion"
         error-display-type="normal">
         <div class="flex items-center gap-[10px]">
-          <bk-input class="w-[140px]" value="containerd" disabled />
+          <bk-input class="w-[140px] shrink-0" value="containerd" disabled />
           <bcs-select
-            class="flex-1"
+            class="flex-1 min-w-0"
             v-model="form.runtimeVersion"
             :loading="runtimeLoading"
             clearable
@@ -254,8 +254,9 @@
               <bcs-select
                 v-model="filterCPU"
                 :clearable="false"
+                :placeholder="' '"
                 class="w-[100px] ml-[-1px] bg-[#fff]">
-                <bcs-option id="" :name="$t('generic.label.total')" />
+                <bcs-option id="ALL" :name="$t('generic.label.total')" />
                 <bcs-option v-for="c in cpuOptions" :key="c" :id="c" :name="`${c}${$t('units.suffix.cores')}`" />
               </bcs-select>
             </div>
@@ -264,8 +265,9 @@
               <bcs-select
                 v-model="filterMem"
                 :clearable="false"
+                :placeholder="' '"
                 class="w-[100px] ml-[-1px] bg-[#fff]">
-                <bcs-option id="" :name="$t('generic.label.total')" />
+                <bcs-option id="ALL" :name="$t('generic.label.total')" />
                 <bcs-option v-for="m in memOptions" :key="m" :id="m" :name="`${m}G`" />
               </bcs-select>
             </div>
@@ -879,8 +881,8 @@ const formatSubnetLabel = (item: ISubnet): string => [
   item.cidrRange,
 ].filter(Boolean).join(' · ');
 
-const filterCPU = ref<number | ''>('');
-const filterMem = ref<number | ''>('');
+const filterCPU = ref<number | 'ALL'>('ALL');
+const filterMem = ref<number | 'ALL'>('ALL');
 const instanceKeyword = ref('');
 
 const cpuOptions = computed(() => sortBy(Array.from(new Set(allInstances.value.map(i => i.cpu)))));
@@ -889,8 +891,8 @@ const memOptions = computed(() => sortBy(Array.from(new Set(allInstances.value.m
 const filteredInstances = computed(() => {
   const kw = instanceKeyword.value.toLowerCase();
   return allInstances.value.filter((item) => {
-    if (filterCPU.value !== '' && item.cpu !== filterCPU.value) return false;
-    if (filterMem.value !== '' && item.memory !== filterMem.value) return false;
+    if (filterCPU.value !== 'ALL' && item.cpu !== filterCPU.value) return false;
+    if (filterMem.value !== 'ALL' && item.memory !== filterMem.value) return false;
     if (kw && !item.nodeType.toLowerCase().includes(kw) && !(item.nodeFamily || '').toLowerCase().includes(kw)) {
       return false;
     }
