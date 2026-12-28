@@ -168,3 +168,29 @@ func (c *Client) ListAuthorizationSubject(ctx context.Context, systemID string,
 		nil, req, nil, &data)
 	return &data, err
 }
+
+// ListAuthorizedResource 查询主体在某操作上已授权的顶层资源 ID
+// POST /api/v1/open/rbac/authorization/systems/{system_id}/relation/authorized-resources/
+// 隐藏接口：仅用于第一层顶级资源；分页、截断、限流与无权限空列表语义尚未冻结
+func (c *Client) ListAuthorizedResource(ctx context.Context, systemID string,
+	req ListAuthorizedResourceRequest) ([]AuthorizedResource, error) {
+	systemID, err := c.systemID(systemID)
+	if err != nil {
+		return nil, err
+	}
+	if err = requireNonEmpty("subject.id", req.Subject.ID); err != nil {
+		return nil, err
+	}
+	if err = requireNonEmpty("subject.type", req.Subject.Type); err != nil {
+		return nil, err
+	}
+	if err = requireModelID("action_id", req.ActionID); err != nil {
+		return nil, err
+	}
+	var data []AuthorizedResource
+	err = c.do(ctx, http.MethodPost,
+		fmt.Sprintf("/api/v1/open/rbac/authorization/systems/%s/relation/authorized-resources/",
+			url.PathEscape(systemID)),
+		nil, req, nil, &data)
+	return data, err
+}

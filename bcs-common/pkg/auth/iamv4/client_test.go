@@ -149,6 +149,42 @@ func TestAuthHeaderAndDirectAuth(t *testing.T) {
 	}
 }
 
+func TestListAuthorizedResource(t *testing.T) {
+	cli := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost ||
+			r.URL.Path != "/api/v1/open/rbac/authorization/systems/bk_bcs/relation/authorized-resources/" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		var req ListAuthorizedResourceRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode: %v", err)
+		}
+		if req.Subject.Type != SubjectUser || req.Subject.ID != "alice" || req.ActionID != string(ProjectView) {
+			t.Errorf("req = %+v", req)
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"data": []map[string]interface{}{{"type": "project", "ids": []string{"p1", "p2"}}},
+		})
+	})
+	got, err := cli.ListAuthorizedResource(context.Background(), "", ListAuthorizedResourceRequest{
+		Subject:  Subject{Type: SubjectUser, ID: "alice"},
+		ActionID: string(ProjectView),
+	})
+	if err != nil {
+		t.Fatalf("ListAuthorizedResource: %v", err)
+	}
+	if len(got) != 1 || got[0].Type != "project" || len(got[0].IDs) != 2 || got[0].IDs[1] != "p2" {
+		t.Fatalf("got = %+v", got)
+	}
+
+	_, err = cli.ListAuthorizedResource(context.Background(), "", ListAuthorizedResourceRequest{
+		Subject: Subject{Type: SubjectUser}, ActionID: string(ProjectView),
+	})
+	if err == nil {
+		t.Fatal("expected subject.id required")
+	}
+}
+
 func TestDirectAuthValidation(t *testing.T) {
 	cli := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("should not call gateway")

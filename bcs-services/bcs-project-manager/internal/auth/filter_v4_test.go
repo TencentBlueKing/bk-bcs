@@ -15,10 +15,8 @@ package auth
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 
 	bcsIAM "github.com/Tencent/bk-bcs/bcs-common/pkg/auth/iam"
@@ -27,40 +25,42 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-project-manager/internal/config"
 )
 
-func TestV4UnrestrictedProjectView(t *testing.T) {
-	var authCalls int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/open/rbac/mgmt/systems/"+bcsIAM.SystemIDBKBCS+"/authorizations/query-subject/" {
-			t.Errorf("path = %s", r.URL.Path)
+const authorizedResourcePath = "/api/v1/open/rbac/authorization/systems/" + bcsIAM.SystemIDBKBCS +
+	"/relation/authorized-resources/"
+
+// authorizedResourceServer 模拟 list_authorized_resource，校验请求后返回 data
+func authorizedResourceServer(t *testing.T, data interface{}, calls *int) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != authorizedResourcePath {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
 		}
 		if r.Header.Get(iamv4.HeaderTenantID) != "tenant-a" {
 			t.Errorf("tenant = %s", r.Header.Get(iamv4.HeaderTenantID))
 		}
-		var req iamv4.ListAuthorizationSubjectRequest
+		var req iamv4.ListAuthorizedResourceRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			t.Errorf("decode: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if req.Resource == nil || req.Resource.ID != unrestrictedResourceID || req.Resource.Type != "project" {
-			t.Errorf("resource = %+v", req.Resource)
+		if req.Subject.Type != iamv4.SubjectUser || req.Subject.ID != "alice" || req.ActionID != ProjectView {
+			t.Errorf("req = %+v", req)
 		}
-		results := []iamv4.AuthorizationSubject{}
-		if req.RoleID == iamv4.RoleOperator.String() {
-			results = append(results, iamv4.AuthorizationSubject{
-				Subject: iamv4.Subject{Type: iamv4.SubjectUser, ID: "alice"},
-			})
+		if calls != nil {
+			*calls++
 		}
-		writeIAMData(w, map[string]interface{}{"count": len(results), "results": results})
-		authCalls++
+		writeIAMData(w, data)
 	}))
+}
+
+func TestV4UnrestrictedProjectView(t *testing.T) {
+	var calls int
+	srv := authorizedResourceServer(t, []map[string]interface{}{
+		{"type": "project", "ids": []string{"p1", unrestrictedResourceID}},
+	}, &calls)
 	defer srv.Close()
 	useIAMV4(t, srv.URL)
-	restoreLister := stubProjectLister(t, func(context.Context, string) ([]string, error) {
-		t.Fatal("unrestricted grant should not list local projects")
-		return nil, nil
-	})
-	defer restoreLister()
 
 	ids, any, err := ListAuthorizedProjectIDs(context.Background(), "alice", "tenant-a")
 	if err != nil {
@@ -69,60 +69,19 @@ func TestV4UnrestrictedProjectView(t *testing.T) {
 	if !any || len(ids) != 0 {
 		t.Fatalf("ids=%v any=%v", ids, any)
 	}
-	if authCalls == 0 {
-		t.Fatal("expected query-subject calls")
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
 	}
 }
 
-func TestV4FilterProjectView(t *testing.T) {
-	var batches [][]string
-	var mu sync.Mutex
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/open/rbac/mgmt/systems/" + bcsIAM.SystemIDBKBCS + "/authorizations/query-subject/":
-			writeIAMData(w, map[string]interface{}{"count": 0, "results": []iamv4.AuthorizationSubject{}})
-		case "/api/v1/open/rbac/authorization/systems/" + bcsIAM.SystemIDBKBCS + "/auth-by-resources/":
-			var req iamv4.AuthByResourcesRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Errorf("decode: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			if req.ActionID != ProjectView || req.Subject.ID != "alice" {
-				t.Errorf("auth request = %+v", req)
-			}
-			ids := make([]string, 0, len(req.Resources))
-			results := make([]map[string]interface{}, 0, len(req.Resources))
-			for _, res := range req.Resources {
-				ids = append(ids, res.ID)
-				results = append(results, map[string]interface{}{
-					"resource_id": res.ID,
-					"allowed":     res.ID == "p1" || res.ID == "p3",
-				})
-			}
-			mu.Lock()
-			batches = append(batches, ids)
-			mu.Unlock()
-			writeIAMData(w, results)
-		default:
-			t.Errorf("path = %s", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
+func TestV4AuthorizedProjectIDs(t *testing.T) {
+	srv := authorizedResourceServer(t, []map[string]interface{}{
+		{"type": "project", "ids": []string{"p1", "", "p3", "p1"}},
+		// 非 project 类型（含 "*"）必须忽略
+		{"type": "cluster", "ids": []string{"*"}},
+	}, nil)
 	defer srv.Close()
 	useIAMV4(t, srv.URL)
-	restoreLister := stubProjectLister(t, func(_ context.Context, tenantID string) ([]string, error) {
-		if tenantID != "tenant-a" {
-			t.Errorf("tenant = %s", tenantID)
-		}
-		ids := []string{"p1", "", "p2", "p1"}
-		for i := 0; i < 18; i++ {
-			ids = append(ids, fmt.Sprintf("n%d", i))
-		}
-		ids = append(ids, "p3")
-		return ids, nil
-	})
-	defer restoreLister()
 
 	ids, any, err := ListAuthorizedProjectIDs(context.Background(), "alice", "tenant-a")
 	if err != nil {
@@ -134,8 +93,41 @@ func TestV4FilterProjectView(t *testing.T) {
 	if len(ids) != 2 || ids[0] != "p1" || ids[1] != "p3" {
 		t.Fatalf("ids = %v", ids)
 	}
-	if len(batches) != 2 {
-		t.Fatalf("batches = %d, want 2", len(batches))
+}
+
+func TestV4NoAuthorizedProjects(t *testing.T) {
+	for name, data := range map[string]interface{}{
+		"empty list": []map[string]interface{}{},
+		"null data":  nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := authorizedResourceServer(t, data, nil)
+			defer srv.Close()
+			useIAMV4(t, srv.URL)
+
+			ids, any, err := ListAuthorizedProjectIDs(context.Background(), "alice", "tenant-a")
+			if err != nil {
+				t.Fatalf("ListAuthorizedProjectIDs: %v", err)
+			}
+			if any || len(ids) != 0 {
+				t.Fatalf("ids=%v any=%v", ids, any)
+			}
+		})
+	}
+}
+
+func TestV4AuthorizedResourceError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"error": map[string]string{"code": "TOO_MANY_REQUESTS", "message": "rate limited"},
+		})
+	}))
+	defer srv.Close()
+	useIAMV4(t, srv.URL)
+
+	if _, _, err := ListAuthorizedProjectIDs(context.Background(), "alice", "tenant-a"); err == nil {
+		t.Fatal("iam error should be returned")
 	}
 }
 
@@ -161,13 +153,6 @@ func useIAMV4(t *testing.T, host string) {
 		IAM: config.IAMConfig{EnableV4: true, V4GatewayHost: host},
 	}
 	t.Cleanup(func() { config.GlobalConf = prev })
-}
-
-func stubProjectLister(t *testing.T, fn func(context.Context, string) ([]string, error)) func() {
-	t.Helper()
-	prev := projectIDLister
-	projectIDLister = fn
-	return func() { projectIDLister = prev }
 }
 
 func writeIAMData(w http.ResponseWriter, data interface{}) {
