@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,15 +27,17 @@ import (
 	proto "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider/zenlayer/api"
+	icommon "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/common"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/remote/encrypt"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/remote/loop"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/utils"
 )
 
 const (
-	zksCloudNodeGroupIDKey  = "CloudNodeGroupID"
-	zksNodePoolPollTimeout  = 25 * time.Minute
-	zksNodePoolPollInterval = 10 * time.Second
+	zksCloudNodeGroupIDKey    = "CloudNodeGroupID"
+	zksNodePoolTaskIDParamKey = "zksNodePoolTaskID"
+	zksNodePoolPollTimeout    = 25 * time.Minute
+	zksNodePoolPollInterval   = 10 * time.Second
 )
 
 // CreateZKSNodeGroupTask submits a ZKS CreateNodePool request and persists CloudNodeGroupID.
@@ -84,6 +87,22 @@ func CreateZKSNodeGroupTask(taskID string, stepName string) error {
 	if err != nil {
 		cloudprovider.GetStorageModel().CreateTaskStepLogError(context.Background(), taskID, stepName,
 			"decrypt node login password failed")
+		_ = cloudprovider.UpdateNodeGroupStatus(nodeGroupID, icommon.StatusCreateNodeGroupFailed)
+		_ = state.UpdateStepFailure(start, stepName, err)
+		return err
+	}
+
+	cli, err := api.NewZKSClient(basicInfo.CmOption)
+	if err != nil {
+		_ = cloudprovider.UpdateNodeGroupStatus(nodeGroupID, icommon.StatusCreateNodeGroupFailed)
+		_ = state.UpdateStepFailure(start, stepName, err)
+		return err
+	}
+
+	if err = resolveDefaultOfficialWorkerImage(cli, basicInfo.Cluster.SystemID, group); err != nil {
+		cloudprovider.GetStorageModel().CreateTaskStepLogError(context.Background(), taskID, stepName,
+			fmt.Sprintf("resolve ZKS official worker image failed [%s]", err))
+		_ = cloudprovider.UpdateNodeGroupStatus(nodeGroupID, icommon.StatusCreateNodeGroupFailed)
 		_ = state.UpdateStepFailure(start, stepName, err)
 		return err
 	}
@@ -99,12 +118,7 @@ func CreateZKSNodeGroupTask(taskID string, stepName string) error {
 	if err != nil {
 		cloudprovider.GetStorageModel().CreateTaskStepLogError(context.Background(), taskID, stepName,
 			fmt.Sprintf("build create ZKS node pool request failed [%s]", err))
-		_ = state.UpdateStepFailure(start, stepName, err)
-		return err
-	}
-
-	cli, err := api.NewZKSClient(basicInfo.CmOption)
-	if err != nil {
+		_ = cloudprovider.UpdateNodeGroupStatus(nodeGroupID, icommon.StatusCreateNodeGroupFailed)
 		_ = state.UpdateStepFailure(start, stepName, err)
 		return err
 	}
@@ -113,6 +127,7 @@ func CreateZKSNodeGroupTask(taskID string, stepName string) error {
 	if err != nil {
 		cloudprovider.GetStorageModel().CreateTaskStepLogError(context.Background(), taskID, stepName,
 			fmt.Sprintf("create ZKS node pool failed [%s]", err))
+		_ = cloudprovider.UpdateNodeGroupStatus(nodeGroupID, icommon.StatusCreateNodeGroupFailed)
 		_ = state.UpdateStepFailure(start, stepName, err)
 		return err
 	}
@@ -120,12 +135,16 @@ func CreateZKSNodeGroupTask(taskID string, stepName string) error {
 	cloudNodePoolID := utils.StringPtrToString(resp.NodePoolId)
 	if cloudNodePoolID == "" {
 		retErr := errors.New("zenlayer CreateNodePool returned empty nodePoolId")
+		_ = cloudprovider.UpdateNodeGroupStatus(nodeGroupID, icommon.StatusCreateNodeGroupFailed)
 		_ = state.UpdateStepFailure(start, stepName, retErr)
 		return retErr
 	}
 	cloudTaskID := utils.StringPtrToString(resp.TaskId)
 
 	group.CloudNodeGroupID = cloudNodePoolID
+	if group.AutoScaling != nil && group.AutoScaling.VpcID == "" && basicInfo.Cluster.VpcID != "" {
+		group.AutoScaling.VpcID = basicInfo.Cluster.VpcID
+	}
 	if err = cloudprovider.GetStorageModel().UpdateNodeGroup(context.Background(), group); err != nil {
 		retErr := fmt.Errorf("persist ZKS cloudNodeGroupID[%s] failed: %w", cloudNodePoolID, err)
 		_ = state.UpdateStepFailure(start, stepName, retErr)
@@ -133,9 +152,7 @@ func CreateZKSNodeGroupTask(taskID string, stepName string) error {
 	}
 
 	state.Task.CommonParams[zksCloudNodeGroupIDKey] = cloudNodePoolID
-	if cloudTaskID != "" {
-		state.Task.CommonParams[zksTaskIDParamKey] = cloudTaskID
-	}
+	state.Task.CommonParams[zksNodePoolTaskIDParamKey] = cloudTaskID
 
 	cloudprovider.GetStorageModel().CreateTaskStepLogInfo(context.Background(), taskID, stepName,
 		fmt.Sprintf("ZKS node pool submitted: nodePoolId=%s taskId=%s", cloudNodePoolID, cloudTaskID))
@@ -162,7 +179,7 @@ func CheckZKSNodeGroupStatusTask(taskID string, stepName string) error {
 	clusterID := step.Params[cloudprovider.ClusterIDKey.String()]
 	nodeGroupID := step.Params[cloudprovider.NodeGroupIDKey.String()]
 	cloudID := step.Params[cloudprovider.CloudIDKey.String()]
-	cloudTaskID := state.Task.CommonParams[zksTaskIDParamKey]
+	cloudTaskID := state.Task.CommonParams[zksNodePoolTaskIDParamKey]
 
 	basicInfo, err := cloudprovider.GetClusterDependBasicInfo(cloudprovider.GetBasicInfoReq{
 		ClusterID:   clusterID,
@@ -171,6 +188,7 @@ func CheckZKSNodeGroupStatusTask(taskID string, stepName string) error {
 	})
 	if err != nil {
 		retErr := fmt.Errorf("getClusterDependBasicInfo failed, %s", err.Error())
+		_ = cloudprovider.UpdateNodeGroupStatus(nodeGroupID, icommon.StatusCreateNodeGroupFailed)
 		_ = state.UpdateStepFailure(start, stepName, retErr)
 		return retErr
 	}
@@ -181,12 +199,14 @@ func CheckZKSNodeGroupStatusTask(taskID string, stepName string) error {
 	}
 	if cloudNodePoolID == "" {
 		retErr := errors.New("ZKS cloudNodeGroupID is empty")
+		_ = cloudprovider.UpdateNodeGroupStatus(nodeGroupID, icommon.StatusCreateNodeGroupFailed)
 		_ = state.UpdateStepFailure(start, stepName, retErr)
 		return retErr
 	}
 
 	cli, err := api.NewZKSClient(basicInfo.CmOption)
 	if err != nil {
+		_ = cloudprovider.UpdateNodeGroupStatus(nodeGroupID, icommon.StatusCreateNodeGroupFailed)
 		_ = state.UpdateStepFailure(start, stepName, err)
 		return err
 	}
@@ -195,6 +215,7 @@ func CheckZKSNodeGroupStatusTask(taskID string, stepName string) error {
 	if err = waitZKSNodePoolReady(ctx, cli, basicInfo.Cluster.SystemID, cloudNodePoolID, cloudTaskID); err != nil {
 		cloudprovider.GetStorageModel().CreateTaskStepLogError(context.Background(), taskID, stepName,
 			fmt.Sprintf("wait ZKS node pool[%s] active failed [%s]", cloudNodePoolID, err))
+		_ = cloudprovider.UpdateNodeGroupStatus(nodeGroupID, icommon.StatusCreateNodeGroupFailed)
 		_ = state.UpdateStepFailure(start, stepName, err)
 		return err
 	}
@@ -203,6 +224,7 @@ func CheckZKSNodeGroupStatusTask(taskID string, stepName string) error {
 		items, listErr := cli.ListNodePoolNodes(basicInfo.Cluster.SystemID, cloudNodePoolID)
 		if listErr != nil {
 			retErr := fmt.Errorf("list ZKS node pool[%s] nodes failed: %w", cloudNodePoolID, listErr)
+			_ = cloudprovider.UpdateNodeGroupStatus(nodeGroupID, icommon.StatusCreateNodeGroupFailed)
 			_ = state.UpdateStepFailure(start, stepName, retErr)
 			return retErr
 		}
@@ -221,12 +243,83 @@ func CheckZKSNodeGroupStatusTask(taskID string, stepName string) error {
 			fmt.Sprintf("synced %d initial ZKS node(s) to BCS DB", len(nodeIPs)))
 	}
 
+	basicInfo.NodeGroup.Status = icommon.StatusRunning
+	if err = cloudprovider.GetStorageModel().UpdateNodeGroup(context.Background(), basicInfo.NodeGroup); err != nil {
+		blog.Warnf("CheckZKSNodeGroupStatusTask[%s] mark node group[%s] RUNNING failed: %v",
+			taskID, nodeGroupID, err)
+	}
+
 	cloudprovider.GetStorageModel().CreateTaskStepLogInfo(context.Background(), taskID, stepName,
 		fmt.Sprintf("ZKS node pool [%s] is ACTIVE", cloudNodePoolID))
 
 	if err = state.UpdateStepSucc(start, stepName); err != nil {
 		blog.Errorf("CheckZKSNodeGroupStatusTask[%s] task %s %s update to storage fatal", taskID, taskID, stepName)
 		return err
+	}
+	return nil
+}
+
+func resolveDefaultOfficialWorkerImage(cli *api.ZKSClient, clusterSystemID string, group *proto.NodeGroup) error {
+	if group == nil {
+		return errors.New("node group is nil")
+	}
+	imageSource := api.ResolveNodePoolImageSource(
+		group.GetLaunchTemplate().GetImageInfo(), group.GetNodeTemplate().GetImage(),
+	)
+	imageID := api.ResolveNodePoolImageID(
+		group.GetLaunchTemplate().GetImageInfo(), group.GetNodeTemplate().GetImage(), group.GetNodeOS(),
+	)
+	if imageID != "" || imageSource != api.ImageSourceOfficial {
+		return nil
+	}
+
+	resp, err := cli.ListWorkerImages(clusterSystemID)
+	if err != nil {
+		return fmt.Errorf("list ZKS worker images for cluster[%s] failed: %w", clusterSystemID, err)
+	}
+	return applyDefaultOfficialWorkerImage(group, resp.Images)
+}
+
+func applyDefaultOfficialWorkerImage(group *proto.NodeGroup, images []*zks.WorkerImageInfo) error {
+	var selected *zks.WorkerImageInfo
+	for _, img := range images {
+		if img != nil && api.ValidResourceID(utils.StringPtrToString(img.ImageId)) {
+			selected = img
+			break
+		}
+	}
+	if selected == nil {
+		return errors.New("no official ZKS worker images available for this cluster")
+	}
+
+	imgID := utils.StringPtrToString(selected.ImageId)
+	imgName := utils.StringPtrToString(selected.ImageName)
+	if imgName == "" {
+		imgName = imgID
+	}
+
+	group.NodeOS = imgID
+	if group.LaunchTemplate == nil {
+		group.LaunchTemplate = &proto.LaunchConfiguration{}
+	}
+	group.LaunchTemplate.ImageInfo = &proto.ImageInfo{
+		ImageID:   imgID,
+		ImageName: imgName,
+		ImageType: api.ImageSourceOfficial,
+	}
+	if group.NodeTemplate == nil {
+		group.NodeTemplate = &proto.NodeTemplate{}
+	}
+	group.NodeTemplate.Image = &proto.ImageInfo{
+		ImageID:   imgID,
+		ImageName: imgName,
+		ImageType: api.ImageSourceOfficial,
+	}
+
+	if minDisk := intPtrVal(selected.MinSystemDiskSize); minDisk > 0 && group.LaunchTemplate.SystemDisk != nil {
+		if curSize, err := strconv.Atoi(strings.TrimSpace(group.LaunchTemplate.SystemDisk.GetDiskSize())); err != nil || curSize < minDisk {
+			group.LaunchTemplate.SystemDisk.DiskSize = strconv.Itoa(minDisk)
+		}
 	}
 	return nil
 }

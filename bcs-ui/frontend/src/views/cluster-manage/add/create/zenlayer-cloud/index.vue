@@ -60,8 +60,31 @@
             :region="clusterData.region"
             :cloud-account-i-d="clusterData.cloudAccountID"
             :cloud-i-d="cloudID"
-            :submitting="submitting"
             ref="masterRef"
+            @pre="preStep"
+            @next="nextStep"
+            @cancel="handleCancel" />
+        </bcs-tab-panel>
+        <!-- 添加节点池 -->
+        <bcs-tab-panel :name="steps[3].name" :disabled="steps[3].disabled">
+          <template #label>
+            <StepTabLabel
+              :title="$t('createZenlayerCloud.nodePool.tabTitle')"
+              :step-num="4"
+              :active="activeTabName === steps[3].name"
+              :disabled="steps[3].disabled"
+              :is-error="steps[3].isErr" />
+          </template>
+          <Nodes
+            :region="clusterData.region"
+            :cloud-account-i-d="clusterData.cloudAccountID"
+            :cloud-i-d="cloudID"
+            :vpc-i-d="clusterData.vpcID"
+            :nat-gateway-enabled="clusterData.extraInfo?.natGatewayEnabled === 'true'"
+            :bk-cloud-i-d="clusterData.clusterBasicSettings?.area?.bkCloudID || 0"
+            :active="activeTabName === steps[3].name"
+            :submitting="submitting"
+            ref="nodesRef"
             @pre="preStep"
             @confirm="handleShowConfirmDialog"
             @cancel="handleCancel" />
@@ -79,6 +102,7 @@ import { ClusterDataInjectKey, DeepPartial, IClusterData } from '../../../types/
 import BasicInfo from './basic.vue';
 import Master from './master.vue';
 import Network from './network.vue';
+import Nodes from './nodes.vue';
 
 import { createCluster } from '@/api/modules/cluster-manager';
 import $bkMessage from '@/common/bkmagic';
@@ -96,6 +120,7 @@ const steps = ref([
   { name: 'basicInfo', disabled: false, isErr: false },
   { name: 'network', disabled: true, isErr: false },
   { name: 'master', disabled: true, isErr: false },
+  { name: 'nodes', disabled: true, isErr: false },
 ]);
 
 const activeTabName = ref<typeof steps.value[number]['name']>('basicInfo');
@@ -148,6 +173,7 @@ const handleCancel = () => {
 const basicRef = ref<any>();
 const netRef = ref<any>();
 const masterRef = ref<any>();
+const nodesRef = ref<any>();
 const validate = async () => {
   const list = [
     basicRef.value.validate().then((result: boolean) => {
@@ -162,6 +188,10 @@ const validate = async () => {
       steps.value[2].isErr = !result;
       return result;
     }),
+    nodesRef.value.validate().then((result: boolean) => {
+      steps.value[3].isErr = !result;
+      return result;
+    }),
   ];
   const data = await Promise.all(list);
   return data.every(result => !!result);
@@ -171,8 +201,8 @@ const submitting = ref(false);
 const { curProject } = useProject();
 const user = computed(() => $store.state.user);
 
-const handleShowConfirmDialog = async (masterPayload: Record<string, any> = {}) => {
-  applyStepData(masterPayload);
+const handleShowConfirmDialog = async (nodesPayload: Record<string, any> = {}) => {
+  applyStepData(nodesPayload);
   const valid = await validate();
   if (!valid) return;
 
@@ -182,12 +212,12 @@ const handleShowConfirmDialog = async (masterPayload: Record<string, any> = {}) 
     title: $i18n.t('cluster.create.button.confirmCreateCluster.text'),
     defaultInfo: true,
     confirmFn: async () => {
-      await handleCreateCluster(masterPayload);
+      await handleCreateCluster(nodesPayload);
     },
   });
 };
 
-const handleCreateCluster = async (masterPayload: Record<string, any>) => {
+const handleCreateCluster = async (nodesPayload: Record<string, any>) => {
   submitting.value = true;
   const params = mergeClusterPayload(
     {
@@ -202,7 +232,7 @@ const handleCreateCluster = async (masterPayload: Record<string, any>) => {
       creator: user.value.username,
     },
     clusterData.value,
-    masterPayload,
+    nodesPayload,
   );
   // 若用户从「已有 VPC」切回「自动创建 VPC」，确保清空 VPC 与子网相关字段
   if (!params.vpcID) {
@@ -212,6 +242,18 @@ const handleCreateCluster = async (masterPayload: Record<string, any>) => {
     }
     if (params.networkSettings) {
       params.networkSettings.eniSubnetIDs = [];
+    }
+    if (Array.isArray(params.nodeGroups)) {
+      params.nodeGroups = params.nodeGroups.map((ng: any) => (ng?.autoScaling
+        ? {
+          ...ng,
+          autoScaling: {
+            ...ng.autoScaling,
+            vpcID: '',
+            subnetIDs: [],
+          },
+        }
+        : ng));
     }
   }
   const result = await createCluster(params).catch(() => false);

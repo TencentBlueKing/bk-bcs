@@ -110,9 +110,8 @@
       <bk-button
         theme="primary"
         class="ml10"
-        :loading="submitting"
-        @click="handleConfirm">
-        {{ $t('generic.button.confirm') }}
+        @click="handleNextStep">
+        {{ $t('generic.button.next') }}
       </bk-button>
       <bk-button class="ml10" @click="handleCancel">{{ $t('generic.button.cancel') }}</bk-button>
     </div>
@@ -152,13 +151,9 @@ const props = defineProps({
     type: String,
     default: '',
   },
-  submitting: {
-    type: Boolean,
-    default: false,
-  },
 });
 
-const emits = defineEmits(['pre', 'confirm', 'cancel']);
+const emits = defineEmits(['pre', 'next', 'cancel']);
 
 const clusterData = inject(ClusterDataInjectKey);
 const formRef = ref<any>();
@@ -246,13 +241,13 @@ const handlePreStep = () => {
 };
 
 const { focusOnErrorField } = useFocusOnErrorField();
-const handleConfirm = async () => {
+const handleNextStep = async () => {
   const result = await validate();
   if (!result) {
     focusOnErrorField();
     return;
   }
-  emits('confirm', {
+  emits('next', {
     manageType: masterConfig.value.manageType,
     clusterBasicSettings: {
       clusterLevel: masterConfig.value.clusterBasicSettings.clusterLevel,

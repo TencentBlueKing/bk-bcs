@@ -81,3 +81,37 @@ func TestSyncZKSNodePoolNodesToDB(t *testing.T) {
 		t.Fatalf("unexpected saved node: %+v", saved)
 	}
 }
+
+func TestApplyDefaultOfficialWorkerImage(t *testing.T) {
+	strPtr := func(v string) *string { return &v }
+	intPtr := func(v int) *int { return &v }
+
+	group := &proto.NodeGroup{
+		NodeGroupID: "BCS-NG-40001",
+		LaunchTemplate: &proto.LaunchConfiguration{
+			SystemDisk: &proto.DataDisk{DiskType: api.DiskCategoryStandardNVMeSSD, DiskSize: "40"},
+		},
+		NodeTemplate: &proto.NodeTemplate{},
+	}
+
+	if err := applyDefaultOfficialWorkerImage(group, nil); err == nil {
+		t.Fatal("expected error when no official worker images are available")
+	}
+
+	err := applyDefaultOfficialWorkerImage(group, []*zks.WorkerImageInfo{
+		{ImageId: strPtr("img-zks-latest"), ImageName: strPtr("Ubuntu 22.04 K8s 1.31"), MinSystemDiskSize: intPtr(60)},
+		{ImageId: strPtr("img-zks-older"), ImageName: strPtr("Ubuntu 22.04 K8s 1.31 old"), MinSystemDiskSize: intPtr(40)},
+	})
+	if err != nil {
+		t.Fatalf("applyDefaultOfficialWorkerImage returned err: %v", err)
+	}
+	if group.NodeOS != "img-zks-latest" ||
+		group.LaunchTemplate.ImageInfo.GetImageID() != "img-zks-latest" ||
+		group.LaunchTemplate.ImageInfo.GetImageName() != "Ubuntu 22.04 K8s 1.31" ||
+		group.NodeTemplate.Image.GetImageID() != "img-zks-latest" {
+		t.Fatalf("unexpected image resolution result: %+v", group)
+	}
+	if group.LaunchTemplate.SystemDisk.GetDiskSize() != "60" {
+		t.Fatalf("expected system disk size bumped to 60, got %q", group.LaunchTemplate.SystemDisk.GetDiskSize())
+	}
+}

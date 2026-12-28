@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 
 	proto "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/actions"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider/common"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider/zenlayer/tasks"
@@ -566,6 +567,19 @@ func (t *Task) BuildCreateClusterTask(cls *proto.Cluster,
 	if opt == nil || opt.Cloud == nil {
 		return nil, fmt.Errorf("BuildCreateClusterTask TaskOptions is lost")
 	}
+	if len(opt.NodeGroupIDs) > 1 {
+		return nil, fmt.Errorf("BuildCreateClusterTask Zenlayer ZKS supports at most 1 initial node pool")
+	}
+
+	var initGroup *proto.NodeGroup
+	if len(opt.NodeGroupIDs) == 1 {
+		ng, errGet := actions.GetNodeGroupByGroupID(cloudprovider.GetStorageModel(), opt.NodeGroupIDs[0])
+		if errGet != nil {
+			return nil, fmt.Errorf("BuildCreateClusterTask GetNodeGroupByGroupID[%s] failed: %w",
+				opt.NodeGroupIDs[0], errGet)
+		}
+		initGroup = ng
+	}
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	task := &proto.Task{
@@ -595,10 +609,31 @@ func (t *Task) BuildCreateClusterTask(cls *proto.Cluster,
 	createTask.BuildCheckClusterStatusStep(task)
 	// step3: register managed cluster kubeConfig and credential
 	createTask.BuildRegisterClsKubeConfigStep(task)
-	// step4: install cluster watch component
+	// optional step4: create initial ZKS node pool and onboard initial worker nodes
+	if initGroup != nil {
+		appendNodeGroupStep(task, createZKSNodeGroupStep, initGroup, nil)
+		appendNodeGroupStep(task, checkZKSNodeGroupStatusStep, initGroup, nil)
+		if initGroup.GetAutoScaling().GetDesiredSize() > 0 {
+			if passwd := initGroup.GetLaunchTemplate().GetInitLoginPassword(); passwd != "" {
+				task.CommonParams[cloudprovider.PasswordKey.String()] = passwd
+			}
+			common.BuildInstallGseAgentTaskStep(task, buildZKSGseInstallInfo(cls, initGroup),
+				cloudprovider.WithStepAllowSkip(true))
+			if moduleID := cloudprovider.GetTransModuleInfo(cls, nil, initGroup); moduleID != "" {
+				common.BuildTransferHostModuleStep(task, cls.BusinessID, moduleID, "")
+			}
+			if annotations := cloudprovider.GetAnnotationsByNg(initGroup); len(annotations) > 0 {
+				common.BuildNodeAnnotationsTaskStep(task, cls.ClusterID, nil, annotations)
+			}
+		}
+	}
+	// step5: install cluster watch component
 	common.BuildWatchComponentTaskStep(task, cls, "")
-	// step5: install image pull secret addon if configured
+	// step6: install image pull secret addon if configured
 	common.BuildInstallImageSecretAddonTaskStep(task, cls)
+	if initGroup != nil {
+		common.BuildEnsureAutoScalerTaskStep(task, cls.ClusterID, cls.Provider)
+	}
 
 	if len(task.StepSequence) == 0 {
 		return nil, fmt.Errorf("BuildCreateClusterTask task StepSequence empty")

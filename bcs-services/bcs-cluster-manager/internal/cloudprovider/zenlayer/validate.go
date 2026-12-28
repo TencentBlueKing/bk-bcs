@@ -68,6 +68,9 @@ func (c *CloudValidateManager) CreateClusterValidate(req *proto.CreateClusterReq
 	if len(req.GetMaster()) > 0 || len(req.GetNodes()) > 0 {
 		return errors.New("managed ZKS cluster creation does not accept pre-existing master or worker node IPs")
 	}
+	if err := validateCreateClusterNodeGroups(req); err != nil {
+		return fmt.Errorf("%s CreateClusterValidate initial node pool failed: %w", cloudName, err)
+	}
 
 	probeCluster := &proto.Cluster{
 		ClusterName:            req.GetClusterName(),
@@ -395,8 +398,10 @@ func (c *CloudValidateManager) CreateNodeGroupValidate(req *proto.CreateNodeGrou
 }
 
 func validateNodeGroupScalingAndNetwork(req *proto.CreateNodeGroupRequest) error {
-	as := req.GetAutoScaling()
-	lt := req.GetLaunchTemplate()
+	return validateNodeGroupScalingAndNetworkSpec(req.GetAutoScaling(), req.GetLaunchTemplate())
+}
+
+func validateNodeGroupScalingAndNetworkSpec(as *proto.AutoScalingGroup, lt *proto.LaunchConfiguration) error {
 	if as == nil || lt == nil {
 		return errors.New("autoScaling and launchTemplate are required")
 	}
@@ -431,6 +436,86 @@ func validateNodeGroupScalingAndNetwork(req *proto.CreateNodeGroupRequest) error
 		return fmt.Errorf("invalid ZKS securityGroupId %q", lt.GetSecurityGroupIDs()[0])
 	}
 	return nil
+}
+
+func validateCreateClusterNodeGroups(req *proto.CreateClusterReq) error {
+	groups := req.GetNodeGroups()
+	if len(groups) == 0 {
+		return nil
+	}
+	if len(groups) > 1 {
+		return errors.New("Zenlayer ZKS cluster creation supports at most 1 initial node pool")
+	}
+	ng := groups[0]
+	if ng == nil {
+		return errors.New("initial node pool entry is nil")
+	}
+	if ng.GetLaunchTemplate() == nil || ng.GetNodeTemplate() == nil || ng.GetAutoScaling() == nil {
+		return errors.New("initial node pool requires autoScaling, launchTemplate, and nodeTemplate")
+	}
+	if err := api.ValidateNodePoolName(ng.GetName()); err != nil {
+		return err
+	}
+	if err := validateNodeGroupScalingAndNetworkSpec(ng.GetAutoScaling(), ng.GetLaunchTemplate()); err != nil {
+		return err
+	}
+	if strings.TrimSpace(req.GetVpcID()) == "" && len(ng.GetAutoScaling().GetSubnetIDs()) > 0 {
+		return errors.New("node pool subnetId cannot be specified when cluster VPC is auto-created")
+	}
+	if err := validateNodeGroupLogin(ng.GetLaunchTemplate()); err != nil {
+		return err
+	}
+	if err := api.ValidateNodePoolPublicNetwork(ng.GetLaunchTemplate().GetInternetAccess()); err != nil {
+		return err
+	}
+
+	imageSource := api.ResolveNodePoolImageSource(ng.GetLaunchTemplate().GetImageInfo(), ng.GetNodeTemplate().GetImage())
+	if imageSource != api.ImageSourceOfficial && imageSource != api.ImageSourceCustom {
+		return fmt.Errorf("unsupported ZKS imageSource %q", imageSource)
+	}
+	imageID := api.ResolveNodePoolImageID(
+		ng.GetLaunchTemplate().GetImageInfo(), ng.GetNodeTemplate().GetImage(), ng.GetNodeOS(),
+	)
+	if imageSource == api.ImageSourceCustom {
+		if !api.ValidResourceID(imageID) {
+			return errors.New("a valid custom ZKS imageId is required when imageSource is CUSTOM")
+		}
+	} else if imageID != "" && !api.ValidResourceID(imageID) {
+		return fmt.Errorf("invalid ZKS worker imageId %q", imageID)
+	}
+
+	runtimeName := strings.TrimSpace(ng.GetNodeTemplate().GetRuntime().GetContainerRuntime())
+	if runtimeName != "" && !strings.EqualFold(runtimeName, api.DefaultNodePoolRuntime) {
+		return fmt.Errorf("ZKS node pools only support %s container runtime", api.DefaultNodePoolRuntime)
+	}
+
+	dataDisks := api.ResolveNodePoolDataDisks(ng.GetNodeTemplate().GetDataDisks(), ng.GetLaunchTemplate().GetDataDisks())
+	if err := api.ValidateNodePoolDisks(ng.GetLaunchTemplate().GetSystemDisk(), dataDisks, 0); err != nil {
+		return err
+	}
+
+	mergedLabels := make(map[string]string, len(ng.GetLabels())+len(ng.GetNodeTemplate().GetLabels()))
+	for k, v := range ng.GetLabels() {
+		mergedLabels[k] = v
+	}
+	for k, v := range ng.GetNodeTemplate().GetLabels() {
+		mergedLabels[k] = v
+	}
+	if err := api.ValidateNodePoolLabels(mergedLabels); err != nil {
+		return err
+	}
+	if err := api.ValidateNodePoolTaints(ng.GetNodeTemplate().GetTaints()); err != nil {
+		return err
+	}
+	if err := api.ValidateNodePoolTags(ng.GetTags()); err != nil {
+		return err
+	}
+
+	initScript := ng.GetNodeTemplate().GetPreStartUserScript()
+	if initScript == "" {
+		initScript = ng.GetNodeTemplate().GetUserScript()
+	}
+	return api.ValidateNodePoolInitScriptRaw(initScript)
 }
 
 func validateNodeGroupLogin(lt *proto.LaunchConfiguration) error {

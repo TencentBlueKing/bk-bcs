@@ -3841,6 +3841,17 @@ createZenlayerCloud:
   validate:
     clusterName: Must be 1-63 chars (letters, digits, Chinese, or '-') and cannot start with '-'
     podSubnets: Select 1 to 5 Pod subnets when using an existing VPC
+  nodePool:
+    tabTitle: Add Node Pool
+    sectionBasic: Initial Node Pool Configuration
+    skipLabel: Initial Node Pool
+    skipFalse: Create Initial Node Pool
+    skipTrue: Skip for Now
+    skipFalseTip: Automatically creates this node pool and provisions initial worker nodes after the control plane becomes RUNNING
+    skipTrueTip: Creates a 0-node managed cluster; you can add node pools later from the Node Pool page
+    autoSubnetDesc: Cluster VPC is auto-created; the node pool will automatically use the newly created default subnet
+    autoOfficialImage: Latest official Worker image matching the Kubernetes version (Ubuntu + containerd)
+    autoOfficialImageDesc: ZKS official worker images are resolved per cluster; the latest matching official image is automatically selected once the cluster is RUNNING
 importZenlayerCloud:
   title: Import a public cloud cluster - Zenlayer ZKS
   desc: Import an existing ZKS cluster using a Zenlayer cloud account

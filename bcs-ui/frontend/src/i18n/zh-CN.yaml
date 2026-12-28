@@ -3111,6 +3111,17 @@ createZenlayerCloud:
   validate:
     clusterName: 1~63个字符，仅支持字母、数字、中文和短划线，且不能以短划线开头
     podSubnets: 使用已有 VPC 时须选择 1~5 个 Pod 子网
+  nodePool:
+    tabTitle: 添加节点池
+    sectionBasic: 初始节点池配置
+    skipLabel: 添加初始节点池
+    skipFalse: 创建初始节点池
+    skipTrue: 暂不创建（跳过）
+    skipFalseTip: 集群控制面就绪后，将自动创建该节点池并拉起初始节点（随后自动安装 GSE Agent 与转移 CMDB 模块）
+    skipTrueTip: 仅创建 0 节点托管集群，待集群就绪后可在「节点池」页面随时新增节点池
+    autoSubnetDesc: 当前为自动创建 VPC 模式，节点池将自动使用集群新建的默认子网
+    autoOfficialImage: 自动匹配最新官方 Worker 镜像（Ubuntu + containerd）
+    autoOfficialImageDesc: ZKS 官方节点镜像按集群版本动态匹配，集群就绪后系统将自动选用对应 K8s 版本的最新官方镜像
 importZenlayerCloud:
   title: 导入公有云集群 - Zenlayer ZKS
   desc: 通过 Zenlayer 云账号导入已有的 ZKS 集群
