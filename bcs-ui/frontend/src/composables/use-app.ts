@@ -167,6 +167,7 @@ function getFeatureFlags(params: { projectCode: string; businessID?: string }) {
       DEPLOYMENTMANAGEPULL: false,
       ENABLEPOPUP: false, // ai小鲸划词弹窗默认不开启
       CLUSTER_UPGRADE: false, // 集群升级默认不开启
+      BKMONITOR_EVENT: true, // 默认开启监控平台事件
     };
     featureFlagsLoader = featureFlagsUtils.createFeatureFlagsLoader({
       requestFlags: requestParams => featureFlagsApi(requestParams),
