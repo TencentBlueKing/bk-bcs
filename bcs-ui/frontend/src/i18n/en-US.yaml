@@ -4736,6 +4736,8 @@ zenlayerCa:
     loginType: Login Method
     password: Password
     sshKeyPair: SSH Key Pair
+    sshPrivateKey: Private Key (Optional)
+    loginUsername: SSH Username (Optional)
     setPassword: Password
     confirmPassword: Confirm Password
     instanceTags: Instance Tags
@@ -4756,6 +4758,7 @@ zenlayerCa:
     chargeType: Platform default charge type
     bandwidthClusterId: Enter bandwidth package ID
     keyPair: Select SSH key pair
+    loginUsername: Leave blank for root (e.g. ubuntu for Zenlayer Ubuntu images)
     initScript: Optional shell script executed on first boot before kubelet starts
   tips:
     nameRule: 1-56 chars, lowercase letters, digits, and '-', starting and ending with a letter or digit
@@ -4772,6 +4775,9 @@ zenlayerCa:
     instancePodIpHint: ZKS requires at least 12 Pod IPs per worker node; choose an instance type with 4 vCPUs or more
     dataDiskRule: Formatted data disks require unique non-system absolute mount paths and unique sizes; raw disks may share sizes
     passwordRule: '8-16 chars with letters, digits, and special chars (`~!@$^*-_=+|;:,.?)'
+    sshPrivateKeyDesc: Encrypted and used only by BlueKing NodeMan to install GSE Agent on scaled nodes (never sent to Zenlayer); can be left blank if skipping GSE installation
+    loginUsernameDesc: Used only by BlueKing NodeMan SSH login when installing GSE Agent; defaults to root when left blank
+    publicNetworkRequiredWithoutNat: Cluster NAT gateway is disabled; nodes without a public IP may fail to install containerd during scale-out. Consider assigning a public IP
     instanceTagRule: 'Keys and values must be 1-64 chars; keys cannot start with zks:'
     initScriptRule: UTF-8 text up to 24 KiB (24576 bytes)
     reuseClusterDefault: Reuse cluster default

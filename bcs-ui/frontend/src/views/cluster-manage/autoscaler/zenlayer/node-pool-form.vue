@@ -435,6 +435,11 @@
         <bk-checkbox v-model="form.internetAccess.publicIPAssigned">
           {{ $t('cluster.ca.nodePool.create.instanceTypeConfig.publicIPAssigned.text') }}
         </bk-checkbox>
+        <bk-alert
+          v-if="showPublicNetworkWarning"
+          class="mt-[8px]"
+          type="warning"
+          :title="$t('zenlayerCa.tips.publicNetworkRequiredWithoutNat')" />
         <div v-if="form.internetAccess.publicIPAssigned" class="flex flex-wrap items-center gap-[10px] mt-[8px]">
           <bcs-select
             class="w-[190px]"
@@ -527,7 +532,34 @@
                 :id="kp.KeyID"
                 :name="kp.KeyName ? `${kp.KeyName} (${kp.KeyID})` : kp.KeyID" />
             </bcs-select>
+            <div class="mt-[12px]">
+              <div class="text-[12px] text-[#63656E] mb-[4px]">
+                {{ $t('zenlayerCa.label.sshPrivateKey') }}
+              </div>
+              <bcs-input
+                class="bg-[#fff]"
+                type="textarea"
+                :rows="4"
+                :placeholder="$t('cluster.ca.nodePool.create.loginType.ssh.placeholder.privateKey')"
+                v-model="form.keyPairSecret" />
+              <p class="text-[12px] text-[#979BA5] mt-[4px] leading-[18px]">
+                {{ $t('zenlayerCa.tips.sshPrivateKeyDesc') }}
+              </p>
+            </div>
           </template>
+          <div class="mt-[12px] pt-[12px] border-t border-[#DCDEE5]">
+            <div class="text-[12px] text-[#63656E] mb-[4px]">
+              {{ $t('zenlayerCa.label.loginUsername') }}
+            </div>
+            <bcs-input
+              class="bg-[#fff]"
+              :maxlength="32"
+              :placeholder="$t('zenlayerCa.placeholder.loginUsername')"
+              v-model.trim="form.initLoginUsername" />
+            <p class="text-[12px] text-[#979BA5] mt-[4px] leading-[18px]">
+              {{ $t('zenlayerCa.tips.loginUsernameDesc') }}
+            </p>
+          </div>
         </div>
       </bk-form-item>
 
@@ -718,9 +750,11 @@ interface NodePoolFormState {
     bandwidthPackageId: string
   }
   loginType: 'password' | 'ssh'
+  initLoginUsername: string
   initLoginPassword: string
   confirmPassword: string
   keyPairID: string
+  keyPairSecret: string
   labels: Record<string, string>
   taints: ITaint[]
   tags: Record<string, string>
@@ -749,6 +783,10 @@ const region = computed(() => props.cluster?.region || '');
 const cloudAccountID = computed(() => props.cluster?.cloudAccountID || '');
 const vpcID = computed(() => props.cluster?.vpcID || '');
 const currentDesiredSize = computed<number>(() => Number(props.defaultValues?.autoScaling?.desiredSize || 0));
+const showPublicNetworkWarning = computed(() => (
+  props.cluster?.extraInfo?.natGatewayEnabled !== 'true'
+  && !form.value.internetAccess.publicIPAssigned
+));
 
 const buildInitialForm = (): NodePoolFormState => {
   const dv = props.defaultValues;
@@ -798,9 +836,11 @@ const buildInitialForm = (): NodePoolFormState => {
       bandwidthPackageId: dv?.launchTemplate?.internetAccess?.bandwidthPackageId || '',
     },
     loginType: existingKeyID ? 'ssh' : 'password',
+    initLoginUsername: dv?.launchTemplate?.initLoginUsername || '',
     initLoginPassword: '',
     confirmPassword: '',
     keyPairID: existingKeyID,
+    keyPairSecret: '',
     labels,
     taints,
     tags: cloneDeep(dv?.tags || {}),
@@ -1278,6 +1318,10 @@ const formRules = computed(() => ({
       message: $i18n.t('zenlayerCa.validate.loginInvalid'),
       validator: () => {
         if (props.isEdit) return true;
+        const username = (form.value.initLoginUsername || '').trim();
+        if (username && !/^[a-zA-Z0-9._-]{1,32}$/.test(username)) {
+          return false;
+        }
         if (form.value.loginType === 'ssh') {
           return Boolean(form.value.keyPairID);
         }
@@ -1439,9 +1483,15 @@ const getData = () => {
       },
       internetAccess,
       securityGroupIDs: np.securityGroupID ? [np.securityGroupID] : [],
+      initLoginUsername: np.initLoginUsername.trim(),
       initLoginPassword: np.loginType === 'password' ? np.initLoginPassword : '',
       ...(np.loginType === 'ssh'
-        ? { keyPair: { keyID: np.keyPairID } }
+        ? {
+          keyPair: {
+            keyID: np.keyPairID,
+            ...(np.keyPairSecret.trim() ? { keySecret: np.keyPairSecret.trim() } : {}),
+          },
+        }
         : {}),
     },
     nodeTemplate: {

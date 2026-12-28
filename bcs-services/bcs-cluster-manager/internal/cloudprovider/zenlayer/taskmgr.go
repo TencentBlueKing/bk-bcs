@@ -169,6 +169,19 @@ func (t *Task) BuildCreateNodeGroupTask(group *proto.NodeGroup,
 
 	appendNodeGroupStep(task, createZKSNodeGroupStep, group, nil)
 	appendNodeGroupStep(task, checkZKSNodeGroupStatusStep, group, nil)
+	if group.GetAutoScaling().GetDesiredSize() > 0 {
+		if passwd := group.GetLaunchTemplate().GetInitLoginPassword(); passwd != "" {
+			task.CommonParams[cloudprovider.PasswordKey.String()] = passwd
+		}
+		common.BuildInstallGseAgentTaskStep(task, buildZKSGseInstallInfo(opt.Cluster, group),
+			cloudprovider.WithStepAllowSkip(true))
+		if moduleID := cloudprovider.GetTransModuleInfo(opt.Cluster, nil, group); moduleID != "" {
+			common.BuildTransferHostModuleStep(task, opt.Cluster.BusinessID, moduleID, "")
+		}
+		if annotations := cloudprovider.GetAnnotationsByNg(group); len(annotations) > 0 {
+			common.BuildNodeAnnotationsTaskStep(task, opt.Cluster.ClusterID, nil, annotations)
+		}
+	}
 	common.BuildEnsureAutoScalerTaskStep(task, group.ClusterID, group.Provider)
 
 	task.CurrentStep = task.StepSequence[0]
@@ -238,6 +251,7 @@ func (t *Task) BuildCleanNodesInGroupTask(nodes []*proto.Node, group *proto.Node
 
 	nodeIPs := make([]string, 0, len(nodes))
 	nodeIDs := make([]string, 0, len(nodes))
+	nodeNames := make([]string, 0, len(nodes))
 	for _, n := range nodes {
 		if n == nil {
 			continue
@@ -247,6 +261,9 @@ func (t *Task) BuildCleanNodesInGroupTask(nodes []*proto.Node, group *proto.Node
 		}
 		if n.NodeID != "" {
 			nodeIDs = append(nodeIDs, n.NodeID)
+		}
+		if n.NodeName != "" {
+			nodeNames = append(nodeNames, n.NodeName)
 		}
 	}
 	if len(nodeIPs) == 0 && len(nodeIDs) == 0 {
@@ -290,6 +307,10 @@ func (t *Task) BuildCleanNodesInGroupTask(nodes []*proto.Node, group *proto.Node
 		cloudprovider.NodeIDsKey.String(): joinedIDs,
 		cloudprovider.NodeIPsKey.String(): joinedIPs,
 	})
+	common.BuildCheckClusterCleanNodesTaskStep(task, group.Provider, opt.Cluster.ClusterID, nodeNames)
+	if len(nodeIPs) > 0 {
+		common.BuildRemoveHostStep(task, opt.Cluster.BusinessID, nodeIPs)
+	}
 
 	task.CurrentStep = task.StepSequence[0]
 	return task, nil
@@ -341,12 +362,24 @@ func (t *Task) BuildUpdateDesiredNodesTask(desired uint32, group *proto.NodeGrou
 	task.CommonParams[cloudprovider.ScalingNodesNumKey.String()] = scalingNum
 	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.UpdateNodeGroupDesiredNodeJob.String()
 
+	if passwd := group.GetLaunchTemplate().GetInitLoginPassword(); passwd != "" {
+		task.CommonParams[cloudprovider.PasswordKey.String()] = passwd
+	}
+
 	stepExtra := map[string]string{
 		cloudprovider.ScalingNodesNumKey.String(): scalingNum,
 		cloudprovider.OperatorKey.String():        operator,
 	}
 	appendNodeGroupStep(task, scaleZKSNodeGroupStep, group, stepExtra)
 	appendNodeGroupStep(task, checkZKSScaleNodesStep, group, stepExtra)
+	common.BuildInstallGseAgentTaskStep(task, buildZKSGseInstallInfo(opt.Cluster, group),
+		cloudprovider.WithStepAllowSkip(true))
+	if moduleID := cloudprovider.GetTransModuleInfo(opt.Cluster, opt.AsOption, group); moduleID != "" {
+		common.BuildTransferHostModuleStep(task, opt.Cluster.BusinessID, moduleID, "")
+	}
+	if annotations := cloudprovider.GetAnnotationsByNg(group); len(annotations) > 0 {
+		common.BuildNodeAnnotationsTaskStep(task, opt.Cluster.ClusterID, nil, annotations)
+	}
 
 	task.CurrentStep = task.StepSequence[0]
 	return task, nil
@@ -489,9 +522,27 @@ func (t *Task) BuildUpdateNodeGroupTask(group *proto.NodeGroup,
 	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.UpdateNodeGroupJob.String()
 
 	appendNodeGroupStep(task, updateZKSNodeGroupStep, group, nil)
+	common.BuildEnsureAutoScalerTaskStep(task, group.ClusterID, group.Provider)
 
 	task.CurrentStep = task.StepSequence[0]
 	return task, nil
+}
+
+func buildZKSGseInstallInfo(cls *proto.Cluster, group *proto.NodeGroup) *common.GseInstallInfo {
+	cloudArea := group.GetArea()
+	if cloudArea == nil {
+		cloudArea = cls.GetClusterBasicSettings().GetArea()
+	}
+	return &common.GseInstallInfo{
+		ClusterId:   cls.GetClusterID(),
+		NodeGroupId: group.GetNodeGroupID(),
+		BusinessId:  cls.GetBusinessID(),
+		CloudArea:   cloudArea,
+		User:        group.GetLaunchTemplate().GetInitLoginUsername(),
+		Passwd:      group.GetLaunchTemplate().GetInitLoginPassword(),
+		KeyInfo:     group.GetLaunchTemplate().GetKeyPair(),
+		Port:        "",
+	}
 }
 
 // BuildCreateVirtualClusterTask builds create virtual cluster task.

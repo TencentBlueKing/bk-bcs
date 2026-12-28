@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -30,9 +31,15 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/utils"
 )
 
-const cloudName = "zenlayer"
+const (
+	cloudName        = "zenlayer"
+	maxKeySecretSize = 16384
+)
 
-var validateMgr sync.Once
+var (
+	validateMgr               sync.Once
+	validLoginUsernamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,32}$`)
+)
 
 func init() {
 	validateMgr.Do(func() {
@@ -427,6 +434,11 @@ func validateNodeGroupScalingAndNetwork(req *proto.CreateNodeGroupRequest) error
 }
 
 func validateNodeGroupLogin(lt *proto.LaunchConfiguration) error {
+	if username := strings.TrimSpace(lt.GetInitLoginUsername()); username != "" {
+		if !validLoginUsernamePattern.MatchString(username) {
+			return errors.New("invalid SSH login username; must be 1~32 chars of letters, digits, '.', '_', or '-'")
+		}
+	}
 	keyPairID := strings.TrimSpace(lt.GetKeyPair().GetKeyID())
 	password := lt.GetInitLoginPassword()
 	if keyPairID == "" && password == "" {
@@ -438,6 +450,14 @@ func validateNodeGroupLogin(lt *proto.LaunchConfiguration) error {
 	if keyPairID != "" {
 		if !api.ValidResourceID(keyPairID) {
 			return fmt.Errorf("invalid Zenlayer keyPairId %q", keyPairID)
+		}
+		if keySecret := lt.GetKeyPair().GetKeySecret(); keySecret != "" {
+			if len(keySecret) > maxKeySecretSize {
+				return errors.New("SSH private key exceeds maximum allowed length")
+			}
+			if opts := options.GetGlobalCMOptions(); opts == nil || !opts.Encrypt.Enabled {
+				return errors.New("credential encryption must be enabled when specifying an SSH private key")
+			}
 		}
 		return nil
 	}

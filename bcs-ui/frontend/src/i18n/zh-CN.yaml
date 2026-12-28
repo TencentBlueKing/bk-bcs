@@ -3821,6 +3821,8 @@ zenlayerCa:
     loginType: 登录方式
     password: 密码登录
     sshKeyPair: SSH 密钥对
+    sshPrivateKey: 指定私钥（可选）
+    loginUsername: SSH 登录用户名（可选）
     setPassword: 设置密码
     confirmPassword: 确认密码
     instanceTags: 实例标签
@@ -3841,6 +3843,7 @@ zenlayerCa:
     chargeType: 默认平台计费方式
     bandwidthClusterId: 请输入共享带宽包 ID
     keyPair: 请选择账号密钥对
+    loginUsername: 留空默认 root（Zenlayer Ubuntu 镜像可按需填 ubuntu）
     initScript: 节点首次启动且 kubelet 启动前执行的 Shell 脚本（可选）
   tips:
     nameRule: 1~56 个字符，仅支持小写字母、数字和短划线（-），且须以字母或数字开头和结尾
@@ -3857,6 +3860,9 @@ zenlayerCa:
     instancePodIpHint: ZKS 要求单节点至少可提供 12 个 Pod IP，建议选择 4 核及以上规格（如 1~2 核机型 Pod IP 不足会被 ZKS 拒绝）
     dataDiskRule: 格式化挂载的数据盘须指定不重复的绝对路径（不可为系统/运行时目录），且各挂载盘容量须互不相同；裸盘可重复容量
     passwordRule: '8~16 位，须同时包含字母、数字和特殊字符（仅支持 `~!@$^*-_=+|;:,.?）'
+    sshPrivateKeyDesc: 私钥将加密存储，仅用于蓝鲸节点管理在扩容节点上安装 GSE Agent（不会发送至 Zenlayer）；留空时安装 GSE Agent 步骤可在任务页跳过
+    loginUsernameDesc: 仅用于蓝鲸节点管理安装 GSE Agent 时 SSH 登录，留空默认使用 root
+    publicNetworkRequiredWithoutNat: 当前集群未开启 NAT 网关，若节点不分配公网 IP，扩容安装 containerd 时可能因无法访问公网而失败，建议勾选分配公网 IP
     instanceTagRule: '键值各 1~64 字符，键不能以 zks: 开头'
     initScriptRule: UTF-8 文本，不超过 24 KiB（24576 字节）
     reuseClusterDefault: 复用集群默认
