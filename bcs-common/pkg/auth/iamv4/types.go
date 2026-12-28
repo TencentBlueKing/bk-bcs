@@ -414,6 +414,19 @@ type AuthorizationSubject struct {
 	ExpiredAt int64   `json:"expired_at"`
 }
 
+// ListAuthorizedResourceRequest 查询主体在某操作上已授权的顶层资源
+// 仅适用于直接关联第一层顶级资源的操作，不得用于下级精确资源
+type ListAuthorizedResourceRequest struct {
+	Subject  Subject `json:"subject"`
+	ActionID string  `json:"action_id"`
+}
+
+// AuthorizedResource 已授权资源，IDs 含 "*" 表示该资源类型的全部实例
+type AuthorizedResource struct {
+	Type string   `json:"type"`
+	IDs  []string `json:"ids"`
+}
+
 // PermissionInstance 权限范围实例
 type PermissionInstance struct {
 	ID   string `json:"id"`
