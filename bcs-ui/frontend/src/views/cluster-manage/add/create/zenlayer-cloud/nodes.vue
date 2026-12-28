@@ -1208,6 +1208,7 @@ const buildPayload = () => {
   basePayload.nodeGroups = [
     {
       name: np.name,
+      status: 'CREATING',
       region: props.region,
       provider: props.cloudID,
       creator: user.value.username,
@@ -1229,6 +1230,7 @@ const buildPayload = () => {
         CPU: curInstance.value?.cpu || 0,
         Mem: curInstance.value?.memory || 0,
         instanceType: np.instanceType,
+        instanceChargeType: 'POSTPAID_BY_HOUR',
         imageInfo: {
           imageID: '',
           imageName: '',
