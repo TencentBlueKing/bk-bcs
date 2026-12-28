@@ -631,9 +631,6 @@ func (t *Task) BuildCreateClusterTask(cls *proto.Cluster,
 	common.BuildWatchComponentTaskStep(task, cls, "")
 	// step6: install image pull secret addon if configured
 	common.BuildInstallImageSecretAddonTaskStep(task, cls)
-	if initGroup != nil {
-		common.BuildEnsureAutoScalerTaskStep(task, cls.ClusterID, cls.Provider)
-	}
 
 	if len(task.StepSequence) == 0 {
 		return nil, fmt.Errorf("BuildCreateClusterTask task StepSequence empty")
