@@ -28,8 +28,21 @@ MCP_SERVER_TAGS = {
 }
 TAGS = {
     "Project", "Namespace", "Cluster", "ClusterResources", "Helm", "Addons", "TemplateFile", "Monitor",
-    "Webconsole", "User",
+    "Webconsole", "User", "Kubernetes",
 }
+# Kubernetes API 资源: 唯一允许匹配子路径的资源, 后端为 BCS 网关的 /clusters、/projects 路由, 按方法拆分授权
+KUBERNETES_API_METHODS = ("get", "post", "put", "patch", "delete")
+KUBERNETES_API_PATHS = {
+    "kubernetes": "/clusters/{clusterID}/",
+    "project_kubernetes": "/projects/{projectIDOrCode}/clusters/{clusterID}/",
+}
+KUBERNETES_API = {
+    "%s_%s" % (prefix, method): (path, method)
+    for prefix, path in KUBERNETES_API_PATHS.items()
+    for method in KUBERNETES_API_METHODS
+}
+# 蓝鲸网关允许的后端超时最大值（MAX_BACKEND_TIMEOUT_IN_SECOND 默认 600）
+MAX_BACKEND_TIMEOUT = 600
 # The legacy path conflicts with GET .../template/{template_space_id}/metadatas under the gateway's path check.
 RENAMED_LEGACY_PATHS = {
     "get_template": "/clusterresources/v1/projects/{project_code}/template_metadatas/{id}",
@@ -85,6 +98,8 @@ class BKBCSGatewayTests(unittest.TestCase):
             config = operation["x-bk-apigateway-resource"]
             backend = config["backend"]
             is_system = name.startswith(SYSTEM_PREFIX)
+            if name in KUBERNETES_API:
+                continue
             with self.subTest(operation=name):
                 self.assertEqual(backend["method"], method)
                 self.assertTrue(backend["path"].startswith("/bcsapi/"))
@@ -101,6 +116,39 @@ class BKBCSGatewayTests(unittest.TestCase):
                 if is_system:
                     self.assertIs(config["isPublic"], False)
                     self.assertIs(config["allowApplyPermission"], False)
+
+    def test_kubernetes_api_resources(self):
+        """Kubernetes API 按方法拆分, 只支持用户态, 公开、可申请权限, 由 BCS 网关 bkbcs-auth 按用户鉴权。"""
+        kubernetes_resources = {name for name, operation in self.by_name.items()
+                                if operation["x-bk-apigateway-resource"]["matchSubpath"]
+                                or operation["x-bk-apigateway-resource"]["backend"]["matchSubpath"]
+                                or operation["tags"] == ["Kubernetes"]}
+        self.assertEqual(kubernetes_resources, set(KUBERNETES_API))
+        for name, (path, method) in KUBERNETES_API.items():
+            operation = self.by_name[name]
+            config = operation["x-bk-apigateway-resource"]
+            backend = config["backend"]
+            with self.subTest(operation=name):
+                self.assertEqual(self.path_of[name], path)
+                self.assertIn(method, self.resources["paths"][path])
+                self.assertEqual(operation["tags"], ["Kubernetes"])
+                self.assertEqual(backend["method"], method)
+                self.assertEqual(backend["path"], path)
+                self.assertIs(config["matchSubpath"], True)
+                self.assertIs(backend["matchSubpath"], True)
+                self.assertEqual(backend["timeout"], MAX_BACKEND_TIMEOUT)
+                self.assertIs(config["enableWebsocket"], True)
+                self.assertIs(config["isPublic"], True)
+                self.assertIs(config["allowApplyPermission"], True)
+                self.assertEqual(config["authConfig"], {
+                    "userVerifiedRequired": True,
+                    "appVerifiedRequired": True,
+                    "resourcePermissionRequired": True,
+                    "oauth2PersonalClientEnabled": True,
+                })
+                self.assertNotIn(config.get("descriptionEn"), (None, "", "None"))
+        self.assertFalse([name for name in self.by_name
+                          if name.startswith(SYSTEM_PREFIX) and name[len(SYSTEM_PREFIX):] in KUBERNETES_API])
 
     def test_legacy_resources_are_classified(self):
         for name, legacy in self.legacy.items():
@@ -125,7 +173,7 @@ class BKBCSGatewayTests(unittest.TestCase):
 
     def test_new_resources_are_private(self):
         for name in self.by_name.keys() - self.legacy.keys():
-            if name.startswith(SYSTEM_PREFIX):
+            if name.startswith(SYSTEM_PREFIX) or name in KUBERNETES_API:
                 continue
             with self.subTest(operation=name):
                 self.assertIs(self.config(name)["isPublic"], False)
@@ -133,9 +181,9 @@ class BKBCSGatewayTests(unittest.TestCase):
         for name in ("create_token", "update_token", "delete_token"):
             self.assertIn(name, self.by_name)
 
-    def test_only_mcp_resources_are_public(self):
+    def test_only_mcp_and_kubernetes_resources_are_public(self):
         exposed = {name for server in render_definition()["stages"][0]["mcp_servers"]
-                   for name in server["resource_names"]}
+                   for name in server["resource_names"]} | set(KUBERNETES_API)
         for name in self.by_name:
             with self.subTest(operation=name):
                 self.assertIs(self.config(name)["isPublic"], name in exposed)

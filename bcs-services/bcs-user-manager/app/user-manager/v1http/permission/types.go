@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 )
 
 const (
@@ -73,6 +74,7 @@ type ClusterResource struct {
 	Namespace    string
 	ResourceType string
 	URL          string
+	usernameMode bool // 由验证后的身份模式决定，不使用请求中的 gateway 字段
 }
 
 // VerifyClusterPermissionRequest cluster request permission
@@ -102,9 +104,24 @@ type VerifyServicePermissionRequest struct {
 	Action string `json:"action"`
 }
 
+var (
+	// 用户名模式的路径格式与 bkbcs-auth 的 parse_k8s_uri 一致。
+	clusterURLRegex = regexp.MustCompile(`^/(?:projects/([^/]+)/)?clusters/(BCS-K8S-[0-9]+)/.*$`)
+	// usernameRegex 蓝鲸用户名，网关 JWT 中的 user.username
+	usernameRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._@-]{0,127}$`)
+	// tenantIDRegex 租户 ID，与 BCS 网关插件的校验一致
+	tenantIDRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+)
+
 // VerifyPermissionReq for permission v2 request
+// user_token 与 username 二选一: user_token 为 BCS token; username 为 BCS 网关已认证的蓝鲸用户（如 bk-bcs 网关用户态），
+// 只支持 k8s 集群资源, 直接按权限中心鉴权
 type VerifyPermissionReq struct {
-	UserToken    string       `json:"user_token" validate:"required"`
+	UserToken string `json:"user_token"`
+	Username  string `json:"username"`
+	TenantID  string `json:"tenant_id"`
+	// Gateway 用户的认证来源（如 bk-bcs）, 用于日志与排查
+	Gateway      string       `json:"gateway"`
 	ResourceType ResourceType `json:"resource_type" validate:"required"`
 	// clusterType mesos/k8s when ResourceType="cluster"
 	ClusterType ClusterType `json:"cluster_type"`
@@ -121,8 +138,16 @@ func (vpr *VerifyPermissionReq) validate() error {
 		return errors.New("VerifyPermissionRequest is null")
 	}
 
-	if vpr.UserToken == "" {
+	if vpr.UserToken == "" && vpr.Username == "" {
 		return errors.New("VerifyPermissionRequest user token is null")
+	}
+	if vpr.UserToken != "" && vpr.Username != "" {
+		return errors.New("VerifyPermissionRequest user_token and username are mutually exclusive")
+	}
+	if vpr.Username != "" {
+		if err := vpr.validateUsernameMode(); err != nil {
+			return err
+		}
 	}
 
 	switch vpr.Action {
@@ -142,5 +167,38 @@ func (vpr *VerifyPermissionReq) validate() error {
 		}
 	}
 
+	return nil
+}
+
+// validateUsernameMode 用户名模式只支持 k8s 集群资源
+func (vpr *VerifyPermissionReq) validateUsernameMode() error {
+	if !usernameRegex.MatchString(vpr.Username) {
+		return errors.New("VerifyPermissionRequest invalid username")
+	}
+	if vpr.TenantID != "" && !tenantIDRegex.MatchString(vpr.TenantID) {
+		return errors.New("VerifyPermissionRequest invalid tenant_id")
+	}
+	if vpr.ResourceType != Cluster || vpr.ClusterType != K8s {
+		return errors.New("VerifyPermissionRequest username only supports k8s cluster resource")
+	}
+	if vpr.RequestURL == "" {
+		return errors.New("VerifyPermissionRequest request_url is null")
+	}
+	return nil
+}
+
+// checkRequestURL 校验 k8s 集群请求的 URL 与鉴权的集群、项目一致, 防止按集群 A 鉴权而实际访问集群 B
+func (vpr *VerifyPermissionReq) checkRequestURL() error {
+	matches := clusterURLRegex.FindStringSubmatch(vpr.RequestURL)
+	if matches == nil {
+		return fmt.Errorf("url format err: %s", vpr.RequestURL)
+	}
+	projectID, clusterID := matches[1], matches[2]
+	if clusterID != vpr.ClusterID {
+		return fmt.Errorf("cluster_id %s mismatches request_url %s", vpr.ClusterID, vpr.RequestURL)
+	}
+	if vpr.ProjectID != "" && projectID != vpr.ProjectID {
+		return fmt.Errorf("project_id %s mismatches request_url %s", vpr.ProjectID, vpr.RequestURL)
+	}
 	return nil
 }

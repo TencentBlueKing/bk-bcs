@@ -53,7 +53,7 @@
 
 ### 资源路由迁移（--allow-route-change）
 
-基础镜像 5.0.4 起，`sync_apigw_resources` 新增默认关闭的 `--allow-route-change`：允许按同名 `operationId` 原地修改资源的请求方法或路径，并保留资源 ID 与已有授权。镜像通过 `SYNC_APIGW_RESOURCES_ARGS` 透传该参数，`bcs-api-gateway` chart 对应 `migration.<网关名>.allowRouteChange`。
+基础镜像 5.0.4 起，`sync_apigw_resources` 新增默认关闭的 `--allow-route-change`：允许按同名 `operationId` 原地修改资源的请求方法或路径，并保留资源 ID 与已有授权。镜像通过 `SYNC_APIGW_RESOURCES_ARGS` 传入该参数，`bcs-api-gateway` chart 对应 `migration.<网关名>.allowRouteChange`。
 
 - 开启顺序不能反：先在目标环境部署支持 `allow_route_change` 请求字段与 `data.route_changes` 响应的服务端，再开启开关。服务端不支持时，SDK 会先标记待发版再以错误退出，Job 直接失败。
 - 保留 `--delete` 时需显式写出：`SYNC_APIGW_RESOURCES_ARGS="--delete --allow-route-change"`（`overrideResources: true` 时 chart 会自动带上 `--delete`）；只迁移不删除时可设为 `--allow-route-change`。
@@ -81,10 +81,25 @@
 - 旧网关的资源按接口归类为用户态、应用态或双态（同时注册 `xxx` 和 `system_xxx`）：系统回调、平台级全量数据、无用户上下文的自动化接口为应用态；有用户上下文的周边系统一律走用户态。
 - webconsole 开放接口为双态：用户态 `create_web_console_sessions` 以网关认证的用户创建会话，请求体没有 `operator`、`viewers`；应用态 `system_create_web_console_sessions` 以 `operator` 指定会话用户，不校验 webconsole 应用白名单。两者都不支持 `viewers`。
 - bcs-ui 调用而旧网关没有的接口注册为用户态资源，不公开、不可申请。只声明了路径参数，请求参数后续补充。
-- 只有 MCP Server 引用的资源公开（`isPublic: true`），其余资源（包括旧网关迁来的公开资源）都不公开；MCP 增减资源时需同步调整 `isPublic`。
-- 不注册整模块转发资源，所有资源 `matchSubpath: false`。federation-manager、mesh-manager、platform-manager 的接口暂不加入。
+- 只有 MCP Server 引用的资源和 Kubernetes API 资源公开（`isPublic: true`）且可申请权限（`allowApplyPermission: true`），其余资源（包括旧网关迁来的公开资源）都不公开；MCP 增减资源时需同步调整 `isPublic`。
+- 不注册整模块转发资源，除下文 Kubernetes API 资源外，所有资源 `matchSubpath: false`。federation-manager、mesh-manager、platform-manager 的接口暂不加入。
 - 每个资源都有中英文文档（`bk-bcs/docs/zh`、`bk-bcs/docs/en`），由 `tools/gen_bk_bcs_docs.py` 根据 `resources.yaml` 生成，不要手工修改。文档包含描述、请求参数、请求体字段和调用示例；旧网关文档中有响应示例的资源会带上该示例。资源的 `descriptionEn` 为英文标题。
 - 新增或修改资源后：先执行 `python tools/gen_bk_bcs_docs.py --extract` 列出未翻译的中文文本，把译文加入 `tools/bk_bcs_docs_en.yaml`，再执行 `python tools/gen_bk_bcs_docs.py` 重新生成文档。测试会校验文档与资源定义一致、没有缺少翻译。
+
+### Kubernetes API 资源
+
+以网关认证的用户身份访问集群的 Kubernetes 原生 API（如 client-go、kubectl 使用个人令牌调用），按请求方法拆成资源，分别授权：
+
+| 对外路径 | 资源名 | 适用集群 |
+| -------- | ------ | -------- |
+| `/clusters/{clusterID}/` | `kubernetes_{get,post,put,patch,delete}` | 集群 |
+| `/projects/{projectIDOrCode}/clusters/{clusterID}/` | `project_kubernetes_{get,post,put,patch,delete}` | 项目下集群，**共享集群必须使用该路径** |
+
+- 只有用户态：`userVerifiedRequired: true`，不提供 `system_` 应用态资源；公开、可申请权限，可由 BCS 管理员按资源授权，只读应用只授权 `*_get`。不接入 MCP。
+- `matchSubpath: true`，子路径为 Kubernetes API 路径（如 `api/v1/namespaces/default/pods`），后端路径与对外路径一致，对应 BCS 网关的 `/clusters/*`、`/projects/*` 路由（`bkbcs-auth` + `bcs-dynamic-route`）。
+- 全部方法都开启 WebSocket（exec、attach 等升级请求；kubectl 等客户端可能用 GET 或 POST 发起升级）；`kubectl apply` 更新、`edit`、`scale` 等使用 PATCH。
+- 后端超时取网关允许的最大值 600 秒；watch、`logs -f` 超时或网关断开 WebSocket 空闲连接后由客户端重连。
+- 鉴权：BCS 网关 `bkbcs-auth` 插件只接受 `kid=bk-bcs` 并用 `bk-bcs` 公钥验签的 `X-Bkapi-JWT`，要求 `user.verified`，忽略请求中的 BCS token，以 JWT 中的用户名和租户调用 user-manager 按权限中心鉴权（共享集群按 URL 中的项目校验命名空间归属）。用户名和租户都与 BCS 管理员一致时直接放行。请求路径必须严格符合上表格式，否则拒绝；`/version`、`/api`、`/apis`、`/openapi`、`/healthz` 等只读非资源请求不鉴权，`/metrics`、`/logs` 等其他非资源请求按集群域权限鉴权。BCS 网关需在 `bkbcs-auth` 插件配置 `bkapigw_jwt_verify_key_map.bk-bcs`（网关公钥）。
 
 ### 授权
 
@@ -142,7 +157,7 @@ PYTHONDONTWRITEBYTECODE=1 /tmp/bcs-apigw-check/bin/python -m unittest discover \
 测试覆盖：
 
 - 旧网关（`test_mcp_config.py`）：OpenAPI 格式与引用、资源与文档的一致性、MCP 按资源域拆分、路径参数、无参声明、监控参数、请求体、默认授权策略，以及资源名集合不超出 `tests/data/bcs-api-gateway-frozen-resources.txt`。
-- 新网关（`test_bk_bcs_gateway.py`）：后端路径 `/bcsapi/v4/system/` 只出现在 `system_` 资源上，`system_` 资源不公开、不可申请、不验用户，其余资源必须验用户并开启个人令牌访问；禁止 `matchSubpath`；请求路径无网关判定的路径冲突；旧网关资源都已归类，后端路径不变；新增资源不公开、不可申请；只有 MCP 引用的资源公开；每个资源都有英文描述，中英文文档与生成结果一致；MCP 只引用用户态资源；授权应用与 MCP 授权一致；环境名取自 `BKAPI_STAGE_NAME`，为空时为 `prod`；MCP 是否公开取自 `BKAPI_MCP_SERVER_IS_PUBLIC`，为空时公开；镜像默认同步新网关。
+- 新网关（`test_bk_bcs_gateway.py`）：后端路径 `/bcsapi/v4/system/` 只出现在 `system_` 资源上，`system_` 资源不公开、不可申请、不验用户，其余资源必须验用户并开启个人令牌访问；除 Kubernetes API 资源外禁止 `matchSubpath`，Kubernetes API 资源按方法齐全、只验用户态、公开、可申请权限、超时取最大值；请求路径无网关判定的路径冲突；旧网关资源都已归类，后端路径不变；新增资源不公开、不可申请；只有 MCP 引用的资源和 Kubernetes API 资源公开且可申请；每个资源都有英文描述，中英文文档与生成结果一致；MCP 只引用用户态资源；授权应用与 MCP 授权一致；环境名取自 `BKAPI_STAGE_NAME`，为空时为 `prod`；MCP 是否公开取自 `BKAPI_MCP_SERVER_IS_PUBLIC`，为空时公开；镜像默认同步新网关。
 
 ## 参考
 

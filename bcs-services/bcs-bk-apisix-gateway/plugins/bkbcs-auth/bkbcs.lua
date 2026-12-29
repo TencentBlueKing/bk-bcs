@@ -40,6 +40,21 @@ local userTarget = {
     try_count = 0,
 }
 
+-- 从 k8s 请求路径解析项目和集群, 只接受下面两种格式, 必须从路径开头匹配:
+--   /clusters/{clusterID}/...
+--   /projects/{projectIDOrCode}/clusters/{clusterID}/...
+-- 鉴权的集群必须与 bcs-dynamic-route 转发的集群一致, 不能在路径任意位置查找集群 ID
+-- @return: cluster_id, project_id; 格式不符时 cluster_id 为 nil
+local function parse_k8s_uri(uri)
+    local cluster_id = string.match(uri, "^/clusters/(BCS%-K8S%-%d+)/")
+    if cluster_id then
+        return cluster_id, ""
+    end
+    local project_id
+    project_id, cluster_id = string.match(uri, "^/projects/([^/]+)/clusters/(BCS%-K8S%-%d+)/")
+    return cluster_id, project_id
+end
+
 local function is_cluster_resource(mod)
     return mod == KUBEAGENT or mod == MESOSDRIVER
 end
@@ -137,6 +152,26 @@ function BKUserCli:init()
         end
     end
     return nil
+end
+
+-- 仅 bk-bcs 用户态使用严格路径；下方 token 模式保留原解析逻辑。
+function BKUserCli:construct_resource(conf, request)
+    if conf.module ~= KUBEAGENT then
+        return nil, "bk-bcs only supports kubernetes"
+    end
+    local cluster_id, project_id = parse_k8s_uri(ngx.var.uri)
+    if not cluster_id then
+        return nil, "kubernetes BCS-ClusterID parse failed"
+    end
+    return {
+        resource_type = "cluster",
+        cluster_type = "k8s",
+        cluster_id = cluster_id,
+        project_id = project_id,
+        request_url = ngx.var.uri,
+        resource = cluster_id,
+        action = request.get_method(),
+    }
 end
 
 -- contruct identity information for authentication

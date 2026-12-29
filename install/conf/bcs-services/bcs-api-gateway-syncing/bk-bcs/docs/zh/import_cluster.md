@@ -32,7 +32,7 @@
 | cloudMode | object | 否 | 云provider导入集群模式 |
 | cloudMode.inter | boolean | 否 | 默认外网方式导入, 为true时候以内网方式导入. 该字段仅对云导入生效 |
 | cloudMode.cloudID | string | 否 | 云集群ID(例如: 腾讯云: cls-xxx) |
-| cloudMode.nodeIps | string[] | 否 | 集群Master或者节点IP列表, 需要提前纳管至蓝鲸平台。通过反向代理实现集群纳管 |
+| cloudMode.nodeIps | string[] | 否 | 集群Master或者节点IP列表, 需要提前纳管至蓝鲸平台 |
 | cloudMode.kubeConfig | string | 否 | 集群kubeConfig文件 |
 | cloudMode.resourceGroup | string | 否 | 集群所在的资源组(azure云) |
 | clusterID | string | 否 | 集群ID，例如BCS-K8S-000000(手动录入信息时直接指定clusterID,自动导入会默认生成集群ID) |

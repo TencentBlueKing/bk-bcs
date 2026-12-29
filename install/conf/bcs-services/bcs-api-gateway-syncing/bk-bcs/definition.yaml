@@ -22,7 +22,7 @@ stages:
   - name: "{{ environ.BKAPI_STAGE_NAME|default:'prod' }}"
     # 环境变量
     vars: {}
-    # 保留原代理地址、超时和负载均衡配置
+    # 保留原后端地址、超时和负载均衡配置
     backends:
       - name: "default"
         config:

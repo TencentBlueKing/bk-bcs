@@ -4809,7 +4809,7 @@ components:
               items:
                 type: string
               title: nodeIps
-              description: 集群Master或者节点IP列表, 需要提前纳管至蓝鲸平台。通过反向代理实现集群纳管
+              description: 集群Master或者节点IP列表, 需要提前纳管至蓝鲸平台
             kubeConfig:
               type: string
               title: kubeConfig
@@ -26260,7 +26260,7 @@ paths:
         isPublic: false
         allowApplyPermission: false
         matchSubpath: false
-        enableWebsocket: false
+        enableWebsocket: true
         backend:
           name: default
           method: get
@@ -26273,3 +26273,320 @@ paths:
           appVerifiedRequired: true
           resourcePermissionRequired: true
         descriptionEn: List clusters of a project (app-only)
+  /clusters/{clusterID}/:
+    get:
+      operationId: kubernetes_get
+      parameters:
+        - $ref: '#/components/parameters/ClusterID'
+      responses:
+        default:
+          description: Kubernetes API 原生响应
+      description: '查询集群 Kubernetes 资源
+
+
+        调用集群的 Kubernetes API 查询资源，支持 list、watch、查看日志和 exec/attach（WebSocket）。在路径后拼接 Kubernetes API 路径，如 api/v1/namespaces/default/pods。需要用户有对应集群或命名空间的权限。'
+      tags:
+        - Kubernetes
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: true
+        enableWebsocket: true
+        backend:
+          name: default
+          method: get
+          path: /clusters/{clusterID}/
+          matchSubpath: true
+          timeout: 600
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: Query Kubernetes resources of a cluster
+    post:
+      operationId: kubernetes_post
+      parameters:
+        - $ref: '#/components/parameters/ClusterID'
+      responses:
+        default:
+          description: Kubernetes API 原生响应
+      description: '创建集群 Kubernetes 资源
+
+
+        调用集群的 Kubernetes API 创建资源，如 kubectl create、kubectl apply 新建资源。在路径后拼接 Kubernetes API 路径，如 api/v1/namespaces/default/pods。需要用户有对应集群或命名空间的权限。'
+      tags:
+        - Kubernetes
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: true
+        enableWebsocket: true
+        backend:
+          name: default
+          method: post
+          path: /clusters/{clusterID}/
+          matchSubpath: true
+          timeout: 600
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: Create Kubernetes resources of a cluster
+    put:
+      operationId: kubernetes_put
+      parameters:
+        - $ref: '#/components/parameters/ClusterID'
+      responses:
+        default:
+          description: Kubernetes API 原生响应
+      description: '替换集群 Kubernetes 资源
+
+
+        调用集群的 Kubernetes API 整体替换资源，如 kubectl replace。在路径后拼接 Kubernetes API 路径，如 api/v1/namespaces/default/pods。需要用户有对应集群或命名空间的权限。'
+      tags:
+        - Kubernetes
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: true
+        enableWebsocket: true
+        backend:
+          name: default
+          method: put
+          path: /clusters/{clusterID}/
+          matchSubpath: true
+          timeout: 600
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: Replace Kubernetes resources of a cluster
+    patch:
+      operationId: kubernetes_patch
+      parameters:
+        - $ref: '#/components/parameters/ClusterID'
+      responses:
+        default:
+          description: Kubernetes API 原生响应
+      description: '更新集群 Kubernetes 资源
+
+
+        调用集群的 Kubernetes API 部分更新资源，如 kubectl apply 更新、edit、scale、label、annotate、rollout restart。在路径后拼接 Kubernetes API 路径，如 api/v1/namespaces/default/pods。需要用户有对应集群或命名空间的权限。'
+      tags:
+        - Kubernetes
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: true
+        enableWebsocket: true
+        backend:
+          name: default
+          method: patch
+          path: /clusters/{clusterID}/
+          matchSubpath: true
+          timeout: 600
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: Update Kubernetes resources of a cluster
+    delete:
+      operationId: kubernetes_delete
+      parameters:
+        - $ref: '#/components/parameters/ClusterID'
+      responses:
+        default:
+          description: Kubernetes API 原生响应
+      description: '删除集群 Kubernetes 资源
+
+
+        调用集群的 Kubernetes API 删除资源，如 kubectl delete。在路径后拼接 Kubernetes API 路径，如 api/v1/namespaces/default/pods。需要用户有对应集群或命名空间的权限。'
+      tags:
+        - Kubernetes
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: true
+        enableWebsocket: true
+        backend:
+          name: default
+          method: delete
+          path: /clusters/{clusterID}/
+          matchSubpath: true
+          timeout: 600
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: Delete Kubernetes resources of a cluster
+  /projects/{projectIDOrCode}/clusters/{clusterID}/:
+    get:
+      operationId: project_kubernetes_get
+      parameters:
+        - $ref: '#/components/parameters/ProjectIDOrCode'
+        - $ref: '#/components/parameters/ClusterID'
+      responses:
+        default:
+          description: Kubernetes API 原生响应
+      description: '查询项目集群 Kubernetes 资源（含共享集群）
+
+
+        调用项目下集群（含共享集群）的 Kubernetes API 查询资源，支持 list、watch、查看日志和 exec/attach（WebSocket）。在路径后拼接 Kubernetes API 路径，如 api/v1/namespaces/default/pods。需要用户有对应集群或命名空间的权限。共享集群必须使用该接口，只能访问项目下的命名空间。'
+      tags:
+        - Kubernetes
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: true
+        enableWebsocket: true
+        backend:
+          name: default
+          method: get
+          path: /projects/{projectIDOrCode}/clusters/{clusterID}/
+          matchSubpath: true
+          timeout: 600
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: Query Kubernetes resources of a project cluster (including shared clusters)
+    post:
+      operationId: project_kubernetes_post
+      parameters:
+        - $ref: '#/components/parameters/ProjectIDOrCode'
+        - $ref: '#/components/parameters/ClusterID'
+      responses:
+        default:
+          description: Kubernetes API 原生响应
+      description: '创建项目集群 Kubernetes 资源（含共享集群）
+
+
+        调用项目下集群（含共享集群）的 Kubernetes API 创建资源，如 kubectl create、kubectl apply 新建资源。在路径后拼接 Kubernetes API 路径，如 api/v1/namespaces/default/pods。需要用户有对应集群或命名空间的权限。共享集群必须使用该接口，只能访问项目下的命名空间。'
+      tags:
+        - Kubernetes
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: true
+        enableWebsocket: true
+        backend:
+          name: default
+          method: post
+          path: /projects/{projectIDOrCode}/clusters/{clusterID}/
+          matchSubpath: true
+          timeout: 600
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: Create Kubernetes resources of a project cluster (including shared clusters)
+    put:
+      operationId: project_kubernetes_put
+      parameters:
+        - $ref: '#/components/parameters/ProjectIDOrCode'
+        - $ref: '#/components/parameters/ClusterID'
+      responses:
+        default:
+          description: Kubernetes API 原生响应
+      description: '替换项目集群 Kubernetes 资源（含共享集群）
+
+
+        调用项目下集群（含共享集群）的 Kubernetes API 整体替换资源，如 kubectl replace。在路径后拼接 Kubernetes API 路径，如 api/v1/namespaces/default/pods。需要用户有对应集群或命名空间的权限。共享集群必须使用该接口，只能访问项目下的命名空间。'
+      tags:
+        - Kubernetes
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: true
+        enableWebsocket: true
+        backend:
+          name: default
+          method: put
+          path: /projects/{projectIDOrCode}/clusters/{clusterID}/
+          matchSubpath: true
+          timeout: 600
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: Replace Kubernetes resources of a project cluster (including shared clusters)
+    patch:
+      operationId: project_kubernetes_patch
+      parameters:
+        - $ref: '#/components/parameters/ProjectIDOrCode'
+        - $ref: '#/components/parameters/ClusterID'
+      responses:
+        default:
+          description: Kubernetes API 原生响应
+      description: '更新项目集群 Kubernetes 资源（含共享集群）
+
+
+        调用项目下集群（含共享集群）的 Kubernetes API 部分更新资源，如 kubectl apply 更新、edit、scale、label、annotate、rollout restart。在路径后拼接 Kubernetes API 路径，如 api/v1/namespaces/default/pods。需要用户有对应集群或命名空间的权限。共享集群必须使用该接口，只能访问项目下的命名空间。'
+      tags:
+        - Kubernetes
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: true
+        enableWebsocket: true
+        backend:
+          name: default
+          method: patch
+          path: /projects/{projectIDOrCode}/clusters/{clusterID}/
+          matchSubpath: true
+          timeout: 600
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: Update Kubernetes resources of a project cluster (including shared clusters)
+    delete:
+      operationId: project_kubernetes_delete
+      parameters:
+        - $ref: '#/components/parameters/ProjectIDOrCode'
+        - $ref: '#/components/parameters/ClusterID'
+      responses:
+        default:
+          description: Kubernetes API 原生响应
+      description: '删除项目集群 Kubernetes 资源（含共享集群）
+
+
+        调用项目下集群（含共享集群）的 Kubernetes API 删除资源，如 kubectl delete。在路径后拼接 Kubernetes API 路径，如 api/v1/namespaces/default/pods。需要用户有对应集群或命名空间的权限。共享集群必须使用该接口，只能访问项目下的命名空间。'
+      tags:
+        - Kubernetes
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: true
+        enableWebsocket: true
+        backend:
+          name: default
+          method: delete
+          path: /projects/{projectIDOrCode}/clusters/{clusterID}/
+          matchSubpath: true
+          timeout: 600
+        pluginConfigs: []
+        authConfig:
+          userVerifiedRequired: true
+          appVerifiedRequired: true
+          resourcePermissionRequired: true
+          oauth2PersonalClientEnabled: true
+        descriptionEn: Delete Kubernetes resources of a project cluster (including shared clusters)

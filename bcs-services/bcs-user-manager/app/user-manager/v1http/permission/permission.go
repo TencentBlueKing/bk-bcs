@@ -600,6 +600,36 @@ func (cli *PermVerifyClient) VerifyPermissionV2(request *restful.Request, respon
 		return
 	}
 
+	// 仅用户名模式严格校验 URL，且必须先于管理员直通。保留原 token 鉴权流程。
+	if req.Username != "" {
+		if err = req.checkRequestURL(); err != nil {
+			blog.Log(ctx).Warnf("VerifyPermissionV2 request from %s is denied, %s", request.Request.RemoteAddr, err.Error())
+			data := utils.CreateResponseData(nil, "success", &VerifyPermissionResponse{
+				Allowed: false,
+				Message: err.Error(),
+			})
+			_, _ = response.Write([]byte(data))
+			metrics.ReportRequestAPIMetrics("VerifyPermissionV2", request.Request.Method, metrics.ErrStatus, start)
+			return
+		}
+
+		user := userFromVerifiedUsername(req)
+		blog.Log(ctx).Infof("VerifyPermissionV2 verified user %s/%s from gateway %s, type: %d, cluster: %s, project: %s",
+			user.Name, user.TenantID, req.Gateway, user.UserType, req.ClusterID, req.ProjectID)
+		if user.IsAdmin() {
+			data := utils.CreateResponseData(nil, "success", &VerifyPermissionResponse{
+				Allowed: true,
+				Message: "admin user skip cluster permission check",
+			})
+			_, _ = response.Write([]byte(data))
+			metrics.ReportRequestAPIMetrics("VerifyPermissionV2", request.Request.Method, metrics.SucStatus, start)
+			return
+		}
+		cli.verifyV2Permission(ctx, req, user, response)
+		metrics.ReportRequestAPIMetrics("VerifyPermissionV2", request.Request.Method, metrics.SucStatus, start)
+		return
+	}
+
 	// userInfo by token
 	user, temp, hasExpired := getUserInfoByToken(ctx, req.UserToken)
 	if user == nil {
@@ -659,6 +689,32 @@ func (cli *PermVerifyClient) VerifyPermissionV2(request *restful.Request, respon
 	metrics.ReportRequestAPIMetrics("VerifyPermissionV2", request.Request.Method, metrics.SucStatus, start)
 }
 
+// getBCSAdminUser 按用户名和租户查询 BCS 管理员, 测试可替换
+var getBCSAdminUser = func(name, tenantID string) *models.BcsUser {
+	return sqlstore.GetUserByCondition(&models.BcsUser{Name: name, TenantID: tenantID, UserType: models.AdminUser})
+}
+
+// userFromVerifiedUsername 构造网关已认证的用户: 用户名和租户都与 BCS 管理员 (AdminUser) 一致时标记为管理员,
+// 其余为普通用户; 租户为空时取默认租户. SaasUser 是平台账号, 不对应自然人, 不能按用户名直通
+func userFromVerifiedUsername(req VerifyPermissionReq) *models.BcsUser {
+	tenantID := req.TenantID
+	if tenantID == "" {
+		tenantID = utils.DefaultTenantID
+	}
+	user := &models.BcsUser{
+		Name:     req.Username,
+		UserType: models.PlainUser,
+		TenantID: tenantID,
+	}
+	// 数据库比较可能忽略大小写, 这里再精确比较
+	admin := getBCSAdminUser(user.Name, user.TenantID)
+	if admin != nil && admin.UserType == models.AdminUser &&
+		admin.Name == user.Name && admin.TenantID == user.TenantID {
+		user.UserType = models.AdminUser
+	}
+	return user
+}
+
 // switch permission
 func switchPermission(ctx context.Context, request *restful.Request, response *restful.Response, start time.Time) {
 	blog.Log(ctx).Infof("VerifyPermissionV2 permission from %s, switch is true", request.Request.RemoteAddr)
@@ -676,10 +732,11 @@ func (cli *PermVerifyClient) verifyV2Permission(ctx context.Context, req VerifyP
 	switch req.ResourceType {
 	case Cluster:
 		resource := ClusterResource{
-			ClusterType: req.ClusterType,
-			ProjectID:   req.ProjectID,
-			ClusterID:   req.ClusterID,
-			URL:         req.RequestURL,
+			ClusterType:  req.ClusterType,
+			ProjectID:    req.ProjectID,
+			ClusterID:    req.ClusterID,
+			URL:          req.RequestURL,
+			usernameMode: req.Username != "",
 		}
 
 		// cluster permission

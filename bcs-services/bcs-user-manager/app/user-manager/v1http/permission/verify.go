@@ -163,8 +163,9 @@ func (cli *PermVerifyClient) verifyUserK8sClusterPermission(ctx context.Context,
 
 	switch verifyType {
 	case clusterScopedType:
-		// clusterScopedType nonResourceRequest will just skip
-		if !requestInfo.IsResourceRequest {
+		// 旧 token 保持非资源请求免鉴权；用户名模式仅放行发现、版本和健康检查等只读请求。
+		if !requestInfo.IsResourceRequest &&
+			(!resource.usernameMode || isPublicNonResourceRequest(action, requestInfo.Path)) {
 			blog.Log(ctx).Infof("verifyUserClusterScopedPermission skip nonResourceRequest[%s]", requestInfo.Path)
 			return true, nil
 		}
@@ -615,6 +616,23 @@ func skipSpecificResources(action string, resource ClusterResource) bool {
 	}
 	for _, skipRes := range config.GetGlobalConfig().SharedCluster.SkipResources {
 		if skipRes == resource.ResourceType {
+			return true
+		}
+	}
+	return false
+}
+
+// isPublicNonResourceRequest 是否为无需鉴权的非资源请求: 只包含 API 发现、版本和健康检查的 GET 请求
+func isPublicNonResourceRequest(action, path string) bool {
+	if action != http.MethodGet {
+		return false
+	}
+	switch path {
+	case "/", "/version", "/version/":
+		return true
+	}
+	for _, prefix := range []string{"/api", "/apis", "/openapi", "/healthz", "/livez", "/readyz"} {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true
 		}
 	}
