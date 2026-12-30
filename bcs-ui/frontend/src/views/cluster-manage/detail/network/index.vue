@@ -10,6 +10,7 @@ import bluekingNet from './blueking.vue';
 import gcpNet from './gcp.vue';
 import tkeNet from './tke.vue';
 import tkePublicNet from './tke-public.vue';
+import zenlayerNet from './zenlayer.vue';
 
 import { useCluster } from '@/composables/use-app';
 
@@ -35,6 +36,7 @@ export default defineComponent({
       azureCloud: azureNet,
       huaweiCloud: bluekingNet,
       awsCloud: awsNet,
+      zenlayer: zenlayerNet,
     };
     return {
       provider,

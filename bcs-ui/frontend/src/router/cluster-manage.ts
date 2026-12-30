@@ -18,6 +18,8 @@ const CreateAWSCloudCluster = () => import(/* webpackChunkName: 'cluster' */'@/v
 const CreateAzureCloudCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/create/azure-cloud/index.vue');
 // 创建谷歌云集群
 const CreateGoogleCloudCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/create/google-cloud/index.vue');
+// 创建Zenlayer ZKS集群
+const CreateZenlayerCloudCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/create/zenlayer-cloud/index.vue');
 // 创建联邦集群
 const createClusternetCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/create/clusternet.vue');
 
@@ -28,6 +30,7 @@ const importBkSopsCluster = () => import(/* webpackChunkName: 'cluster' */'@/vie
 const ImportAzureCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/import/azure-cloud.vue');
 const ImportHuaweiCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/import/huawei-cloud.vue');
 const ImportAwsCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/import/amazon-cloud.vue');
+const ImportZenlayerCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/import/zenlayer-cloud.vue');
 const ClusterNodeOverview = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/node-list/node-overview.vue');
 // const Node = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/node-list/node.vue');
 const NodeTemplate = () => import(/* webpackChunkName: 'cluster'  */'@/views/cluster-manage/node-template/node-template.vue');
@@ -195,6 +198,16 @@ export default [
       hideMenu: true,
     },
   },
+  // 创建Zenlayer ZKS集群
+  {
+    path: 'clusters/cloud/zenlayer',
+    name: 'CreateZenlayerCloudCluster',
+    component: CreateZenlayerCloudCluster,
+    meta: {
+      menuId: 'CLUSTER',
+      hideMenu: true,
+    },
+  },
   // 创建k8s原生集群
   {
     path: 'clusters/k8s',
@@ -300,6 +313,18 @@ export default [
     path: 'clusters/import/amazon-cloud',
     name: 'importAwsCluster',
     component: ImportAwsCluster,
+    props: true,
+    meta: {
+      menuId: 'CLUSTER',
+      title: window.i18n.t('cluster.create.title.import'),
+      hideMenu: true,
+    },
+  },
+  // 导入集群 - Zenlayer ZKS
+  {
+    path: 'clusters/import/zenlayer-cloud',
+    name: 'importZenlayerCluster',
+    component: ImportZenlayerCluster,
     props: true,
     meta: {
       menuId: 'CLUSTER',

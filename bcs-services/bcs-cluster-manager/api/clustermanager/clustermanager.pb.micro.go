@@ -751,6 +751,18 @@ func NewClusterManagerEndpoints() []*api.Endpoint {
 			Handler: "rpc",
 		},
 		{
+			Name:    "ClusterManager.ListCloudClusterSpecs",
+			Path:    []string{"/clustermanager/v1/clouds/{cloudID}/clusterspecs"},
+			Method:  []string{"GET"},
+			Handler: "rpc",
+		},
+		{
+			Name:    "ClusterManager.ListCloudKubernetesVersions",
+			Path:    []string{"/clustermanager/v1/clouds/{cloudID}/kubernetesversions"},
+			Method:  []string{"GET"},
+			Handler: "rpc",
+		},
+		{
 			Name:    "ClusterManager.ListCloudVpcs",
 			Path:    []string{"/clustermanager/v1/clouds/{cloudID}/vpcs"},
 			Method:  []string{"GET"},
@@ -1158,6 +1170,8 @@ type ClusterManagerService interface {
 	GetCloudRegions(ctx context.Context, in *GetCloudRegionsRequest, opts ...client.CallOption) (*GetCloudRegionsResponse, error)
 	GetCloudRegionZones(ctx context.Context, in *GetCloudRegionZonesRequest, opts ...client.CallOption) (*GetCloudRegionZonesResponse, error)
 	ListCloudRegionCluster(ctx context.Context, in *ListCloudRegionClusterRequest, opts ...client.CallOption) (*ListCloudRegionClusterResponse, error)
+	ListCloudClusterSpecs(ctx context.Context, in *ListCloudClusterSpecsRequest, opts ...client.CallOption) (*ListCloudClusterSpecsResponse, error)
+	ListCloudKubernetesVersions(ctx context.Context, in *ListCloudKubernetesVersionsRequest, opts ...client.CallOption) (*ListCloudKubernetesVersionsResponse, error)
 	ListCloudVpcs(ctx context.Context, in *ListCloudVpcsRequest, opts ...client.CallOption) (*ListCloudVpcsResponse, error)
 	CheckCidrConflictFromVpc(ctx context.Context, in *CheckCidrConflictFromVpcRequest, opts ...client.CallOption) (*CheckCidrConflictFromVpcResponse, error)
 	ListCloudSubnets(ctx context.Context, in *ListCloudSubnetsRequest, opts ...client.CallOption) (*ListCloudSubnetsResponse, error)
@@ -2426,6 +2440,26 @@ func (c *clusterManagerService) ListCloudRegionCluster(ctx context.Context, in *
 	return out, nil
 }
 
+func (c *clusterManagerService) ListCloudClusterSpecs(ctx context.Context, in *ListCloudClusterSpecsRequest, opts ...client.CallOption) (*ListCloudClusterSpecsResponse, error) {
+	req := c.c.NewRequest(c.name, "ClusterManager.ListCloudClusterSpecs", in)
+	out := new(ListCloudClusterSpecsResponse)
+	err := c.c.Call(ctx, req, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *clusterManagerService) ListCloudKubernetesVersions(ctx context.Context, in *ListCloudKubernetesVersionsRequest, opts ...client.CallOption) (*ListCloudKubernetesVersionsResponse, error) {
+	req := c.c.NewRequest(c.name, "ClusterManager.ListCloudKubernetesVersions", in)
+	out := new(ListCloudKubernetesVersionsResponse)
+	err := c.c.Call(ctx, req, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *clusterManagerService) ListCloudVpcs(ctx context.Context, in *ListCloudVpcsRequest, opts ...client.CallOption) (*ListCloudVpcsResponse, error) {
 	req := c.c.NewRequest(c.name, "ClusterManager.ListCloudVpcs", in)
 	out := new(ListCloudVpcsResponse)
@@ -3011,6 +3045,8 @@ type ClusterManagerHandler interface {
 	GetCloudRegions(context.Context, *GetCloudRegionsRequest, *GetCloudRegionsResponse) error
 	GetCloudRegionZones(context.Context, *GetCloudRegionZonesRequest, *GetCloudRegionZonesResponse) error
 	ListCloudRegionCluster(context.Context, *ListCloudRegionClusterRequest, *ListCloudRegionClusterResponse) error
+	ListCloudClusterSpecs(context.Context, *ListCloudClusterSpecsRequest, *ListCloudClusterSpecsResponse) error
+	ListCloudKubernetesVersions(context.Context, *ListCloudKubernetesVersionsRequest, *ListCloudKubernetesVersionsResponse) error
 	ListCloudVpcs(context.Context, *ListCloudVpcsRequest, *ListCloudVpcsResponse) error
 	CheckCidrConflictFromVpc(context.Context, *CheckCidrConflictFromVpcRequest, *CheckCidrConflictFromVpcResponse) error
 	ListCloudSubnets(context.Context, *ListCloudSubnetsRequest, *ListCloudSubnetsResponse) error
@@ -3198,6 +3234,8 @@ func RegisterClusterManagerHandler(s server.Server, hdlr ClusterManagerHandler, 
 		GetCloudRegions(ctx context.Context, in *GetCloudRegionsRequest, out *GetCloudRegionsResponse) error
 		GetCloudRegionZones(ctx context.Context, in *GetCloudRegionZonesRequest, out *GetCloudRegionZonesResponse) error
 		ListCloudRegionCluster(ctx context.Context, in *ListCloudRegionClusterRequest, out *ListCloudRegionClusterResponse) error
+		ListCloudClusterSpecs(ctx context.Context, in *ListCloudClusterSpecsRequest, out *ListCloudClusterSpecsResponse) error
+		ListCloudKubernetesVersions(ctx context.Context, in *ListCloudKubernetesVersionsRequest, out *ListCloudKubernetesVersionsResponse) error
 		ListCloudVpcs(ctx context.Context, in *ListCloudVpcsRequest, out *ListCloudVpcsResponse) error
 		CheckCidrConflictFromVpc(ctx context.Context, in *CheckCidrConflictFromVpcRequest, out *CheckCidrConflictFromVpcResponse) error
 		ListCloudSubnets(ctx context.Context, in *ListCloudSubnetsRequest, out *ListCloudSubnetsResponse) error
@@ -3963,6 +4001,18 @@ func RegisterClusterManagerHandler(s server.Server, hdlr ClusterManagerHandler, 
 		Handler: "rpc",
 	}))
 	opts = append(opts, api.WithEndpoint(&api.Endpoint{
+		Name:    "ClusterManager.ListCloudClusterSpecs",
+		Path:    []string{"/clustermanager/v1/clouds/{cloudID}/clusterspecs"},
+		Method:  []string{"GET"},
+		Handler: "rpc",
+	}))
+	opts = append(opts, api.WithEndpoint(&api.Endpoint{
+		Name:    "ClusterManager.ListCloudKubernetesVersions",
+		Path:    []string{"/clustermanager/v1/clouds/{cloudID}/kubernetesversions"},
+		Method:  []string{"GET"},
+		Handler: "rpc",
+	}))
+	opts = append(opts, api.WithEndpoint(&api.Endpoint{
 		Name:    "ClusterManager.ListCloudVpcs",
 		Path:    []string{"/clustermanager/v1/clouds/{cloudID}/vpcs"},
 		Method:  []string{"GET"},
@@ -4713,6 +4763,14 @@ func (h *clusterManagerHandler) GetCloudRegionZones(ctx context.Context, in *Get
 
 func (h *clusterManagerHandler) ListCloudRegionCluster(ctx context.Context, in *ListCloudRegionClusterRequest, out *ListCloudRegionClusterResponse) error {
 	return h.ClusterManagerHandler.ListCloudRegionCluster(ctx, in, out)
+}
+
+func (h *clusterManagerHandler) ListCloudClusterSpecs(ctx context.Context, in *ListCloudClusterSpecsRequest, out *ListCloudClusterSpecsResponse) error {
+	return h.ClusterManagerHandler.ListCloudClusterSpecs(ctx, in, out)
+}
+
+func (h *clusterManagerHandler) ListCloudKubernetesVersions(ctx context.Context, in *ListCloudKubernetesVersionsRequest, out *ListCloudKubernetesVersionsResponse) error {
+	return h.ClusterManagerHandler.ListCloudKubernetesVersions(ctx, in, out)
 }
 
 func (h *clusterManagerHandler) ListCloudVpcs(ctx context.Context, in *ListCloudVpcsRequest, out *ListCloudVpcsResponse) error {

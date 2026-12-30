@@ -3174,6 +3174,7 @@ plugin:
 projects:
   cloudToken:
     add: New voucher
+    validateSuccess: Cloud credentials verified
     search: 'Search name, secretid, cluster ID'
     cluster: Associated cluster
     nameRegex: 'Only support English, numbers and characters (-)'
@@ -3805,6 +3806,58 @@ googleCloud:
     onlySupportJsonFile: >-
       Only the json file generated when a service account is created is
       supported
+createZenlayerCloud:
+  desc: Create a new managed ZKS cluster using a Zenlayer cloud account
+  label:
+    zksDesc: Zenlayer deploys, operates, and manages the control plane components (API Server, etcd, etc.), removing Master node maintenance overhead.
+    clusterSpec: Control plane spec
+    specEmpty: No control plane specs available in the selected region
+    noPrice: Pricing unavailable
+    networkMode: Network mode
+    clusterSubnet: Cluster subnet
+    podSubnets: Pod subnets
+    securityGroup: Security group
+    serviceCidr: Service CIDR
+    proxyMode: Enable IPVS
+    platformDefault: Platform default
+    endpointPublicAccess: API Server endpoint access
+    endpointAccessDesc: Choose how the BCS platform and clients connect to the ZKS API Server
+    natGatewayEnabled: NAT gateway egress
+    availableIps: '{0} available IPs'
+  networkMode:
+    auto: Auto-create VPC and subnets
+    existing: Use existing VPC and subnets
+  placeholder:
+    clusterName: 1-63 chars; letters, digits, Chinese, or '-', cannot start with '-'
+    clusterSpec: Select a control plane spec
+    version: Select a Kubernetes version
+    vpc: Select a VPC
+    podSubnets: Select 1 to 5 Pod subnets
+    securityGroup: Optional; auto-created by ZKS if omitted
+    serviceCidr: Optional; platform default CIDR if omitted
+  tips:
+    clusterSubnetRule: Must have an IPv4 CIDR with mask <= /27 and at least 16 available IPs
+    podSubnetRule: Must have an IPv4 CIDR with mask <= /26 and at least 32 available IPs (select 1-5)
+    publicAccessSecurityGroup: When enabling public API Server access with an existing security group, ZKS does not modify its rules; ensure inbound TCP 6443 and outbound internet access are allowed.
+  validate:
+    clusterName: Must be 1-63 chars (letters, digits, Chinese, or '-') and cannot start with '-'
+    podSubnets: Select 1 to 5 Pod subnets when using an existing VPC
+importZenlayerCloud:
+  title: Import a public cloud cluster - Zenlayer ZKS
+  desc: Import an existing ZKS cluster using a Zenlayer cloud account
+  label:
+    nodemanArea: NodeMan area
+  button:
+    test: Test
+zenlayerDetail:
+  clusterSubnet: Cluster subnet ID
+  podSubnets: Pod subnets
+  proxyMode: kube-proxy mode
+  defaultMode: Default
+  natGateway: NAT gateway
+  managedDesc: Zenlayer ZKS manages the Kubernetes control plane
+  controlPlaneSpec: Control plane spec
+  apiServerAccess: API Server access
 importTencentCloud:
   title: Import a public cloud cluster - Tencent Cloud
 importGoogleCloud:
@@ -4361,6 +4414,7 @@ provider:
   weiruanyun: AzureCloud
   blueKingyun: BlueKingCloud
   tencentPublicCloud: TencentPublicCloud
+  zenlayer: Zenlayer ZKS
 container:
   label:
     restartCnt: Restart count

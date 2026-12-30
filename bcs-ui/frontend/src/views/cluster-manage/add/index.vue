@@ -76,6 +76,7 @@
 <script lang="ts">
 import { computed, defineComponent, ref } from 'vue';
 
+import '@/fonts/svg-icon/zenlayer';
 import BcsContent from '@/components/layout/Content.vue';
 import { useAppData } from '@/composables/use-app';
 import $i18n from '@/i18n/i18n-setup';
@@ -92,12 +93,14 @@ type AddClusterType = '_tke'
 | 'createAWSCloud'
 | 'createGoogleCloud'
 | 'createAzureCloud'
+| 'createZenlayerCloud'
 | 'createHuaweiCloud'
 | 'createK8S'
 | 'createVCluster'
 | 'createClusternet'
 | 'importPublicCloud'
 | 'importTencentCloud'
+| 'importZenlayerCloud'
 | 'importAmazonCloud'
 | 'importGoogleCloud'
 | 'importAzureCloud'
@@ -172,6 +175,13 @@ export default defineComponent({
             desc: $i18n.t('publicCloud.azure.desc'),
             type: 'createAzureCloud',
           },
+          // Zenlayer ZKS
+          {
+            icon: 'bcs-icon-color-zenlayer',
+            title: 'Zenlayer ZKS',
+            desc: $i18n.t('createZenlayerCloud.desc'),
+            type: 'createZenlayerCloud',
+          },
           // huawei
           {
             icon: huaweiLogo,
@@ -226,6 +236,13 @@ export default defineComponent({
             title: $i18n.t('publicCloud.tencent.title'),
             desc: $i18n.t('publicCloud.tencent.desc'),
             type: 'importTencentCloud',
+            disabled: _INTERNAL_.value,
+          },
+          {
+            icon: 'bcs-icon-color-zenlayer',
+            title: 'Zenlayer ZKS',
+            desc: $i18n.t('importZenlayerCloud.desc'),
+            type: 'importZenlayerCloud',
             disabled: _INTERNAL_.value,
           },
           {
@@ -304,6 +321,7 @@ export default defineComponent({
       createAWSCloud: 'CreateAWSCloudCluster',
       createAzureCloud: 'CreateAzureCloudCluster',
       createGoogleCloud: 'CreateGoogleCloudCluster',
+      createZenlayerCloud: 'CreateZenlayerCloudCluster',
       createK8S: 'createK8SCluster',
       createVCluster: 'createVCluster',
       createClusternet: 'createClusternetCluster',
@@ -313,6 +331,7 @@ export default defineComponent({
       importAzureCloud: 'importAzureCluster',
       importHuaweiCloud: 'importHuaweiCluster',
       importAmazonCloud: 'importAwsCluster',
+      importZenlayerCloud: 'importZenlayerCluster',
       importBKSops: 'importBkSopsCluster',
     };
     const toggleActiveItem = (item: ICard, group: IGroup) => {
