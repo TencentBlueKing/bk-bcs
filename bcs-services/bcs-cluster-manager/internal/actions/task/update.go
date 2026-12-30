@@ -265,7 +265,7 @@ func (ua *RetryAction) Handle(
 				TaskID:       ua.task.TaskID,
 				Message:      fmt.Sprintf("集群%s部分失败重试添加节点", ua.cluster.ClusterID),
 				OpUser:       auth.GetUserFromCtx(ua.ctx),
-				CreateTime:   time.Now().Format(time.RFC3339),
+				CreateTime:   time.Now().UTC().Format(time.RFC3339),
 				ClusterID:    ua.cluster.ClusterID,
 				ProjectID:    ua.cluster.ProjectID,
 				ResourceName: ua.cluster.ClusterName,
