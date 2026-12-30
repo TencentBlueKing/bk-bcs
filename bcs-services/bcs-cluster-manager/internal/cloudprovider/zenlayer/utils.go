@@ -31,21 +31,21 @@ const (
 var (
 	// create cluster task steps
 	createZKSClusterStep = cloudprovider.StepInfo{
-		StepMethod: fmt.Sprintf("%s-CreateZKSClusterTask", cloudName),
+		StepMethod: fmt.Sprintf("%s-CreateCloudClusterTask", cloudName),
 		StepName:   "创建集群",
 	}
 	checkZKSClusterStatusStep = cloudprovider.StepInfo{
-		StepMethod: fmt.Sprintf("%s-CheckZKSClusterStatusTask", cloudName),
+		StepMethod: fmt.Sprintf("%s-CheckCloudClusterStatusTask", cloudName),
 		StepName:   "检测集群状态",
 	}
 	registerZKSClusterKubeConfigStep = cloudprovider.StepInfo{
-		StepMethod: fmt.Sprintf("%s-RegisterZKSClusterKubeConfigTask", cloudName),
+		StepMethod: fmt.Sprintf("%s-RegisterManageClusterKubeConfigTask", cloudName),
 		StepName:   "注册集群连接信息",
 	}
 
 	// delete cluster task steps
 	deleteZKSClusterStep = cloudprovider.StepInfo{
-		StepMethod: fmt.Sprintf("%s-DeleteZKSClusterTask", cloudName),
+		StepMethod: fmt.Sprintf("%s-DeleteCloudClusterTask", cloudName),
 		StepName:   "删除集群",
 	}
 	cleanClusterDBInfoStep = cloudprovider.StepInfo{
