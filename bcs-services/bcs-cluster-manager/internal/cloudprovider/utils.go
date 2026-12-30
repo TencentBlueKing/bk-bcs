@@ -1207,7 +1207,7 @@ func UpdateNodeGroupCloudAndModuleInfo(ctx context.Context, nodeGroupID string, 
 }
 
 // ShieldHostAlarm shield host alarm for user
-func ShieldHostAlarm(ctx context.Context, clusterId, bizID string, ips []string) error {
+func ShieldHostAlarm(ctx context.Context, clusterId, bizID string, ips []string, isGPU bool) error {
 	taskID, stepName := GetTaskIDAndStepNameFromContext(ctx)
 	if len(ips) == 0 {
 		return fmt.Errorf("ShieldHostAlarm[%s] ips empty", taskID)
@@ -1246,6 +1246,7 @@ func ShieldHostAlarm(ctx context.Context, clusterId, bizID string, ips []string)
 			BizID:     bizID,
 			HostList:  hosts,
 			ClusterId: clusterId,
+			IsGPU:     isGPU,
 		})
 		if err != nil {
 			blog.Errorf("ShieldHostAlarm[%s][%s] ShieldHostAlarmConfig failed: %v", taskID, alarms[i].Name(), err)

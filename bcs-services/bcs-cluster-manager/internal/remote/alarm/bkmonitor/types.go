@@ -89,11 +89,16 @@ func buildBizHostAlarmConfig(hosts *alarm.ShieldHost) (*ShieldHostAlarmRequest, 
 		return nil, fmt.Errorf("buildBizHostAlarmConfig shieldType invalid")
 	}
 
+	shieldDuration := time.Minute * 30
+	if hosts.IsGPU {
+		shieldDuration = time.Hour
+	}
+
 	return &ShieldHostAlarmRequest{
 		Category:        hosts.ShieldType,
 		BkBizID:         bizID,
 		BeginTime:       time.Now().Format("2006-01-02 15:04:00"),
-		EndTime:         time.Now().Add(time.Minute * 30).Format("2006-01-02 15:04:00"),
+		EndTime:         time.Now().Add(shieldDuration).Format("2006-01-02 15:04:00"),
 		DimensionConfig: dimensionConfig,
 		Description:     shieldDesc,
 		ShieldNotice:    false,

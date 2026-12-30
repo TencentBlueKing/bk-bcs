@@ -256,6 +256,8 @@ var (
 	VpcKey ParamKey = "vpc"
 	// NodeAdvanceKey node advanced info
 	NodeAdvanceKey ParamKey = "nodeAdvance"
+	// IsGPUKey is gpu node
+	IsGPUKey ParamKey = "isGPU"
 
 	// TerminateChargeNodes terminate nodes
 	TerminateChargeNodes ParamKey = "terminateChargeNodes"

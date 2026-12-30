@@ -40,6 +40,7 @@ type ShieldHost struct {
 	ShieldType string
 	ClusterId  string
 	HostList   []HostInfo
+	IsGPU      bool
 }
 
 // HostInfo xxx

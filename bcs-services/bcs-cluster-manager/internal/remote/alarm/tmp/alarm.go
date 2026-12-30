@@ -109,11 +109,15 @@ func (c *Client) ShieldHostAlarmConfig(ctx context.Context, bkUserName string, c
 	for i := range config.HostList {
 		ipList = append(ipList, config.HostList[i].IP)
 	}
+	shieldDuration := time.Minute * 30
+	if config.IsGPU {
+		shieldDuration = time.Hour
+	}
 	req := &ShieldHostAlarmRequest{
 		AppID:       config.BizID,
 		IPList:      strings.Join(ipList, ","),
 		ShieldStart: time.Now().Format("2006-01-02 15:04"),
-		ShieldEnd:   time.Now().Add(time.Minute * 30).Format("2006-01-02 15:04"),
+		ShieldEnd:   time.Now().Add(shieldDuration).Format("2006-01-02 15:04"),
 		Operator:    bkUserName,
 	}
 	_, _, errs := gorequest.New().

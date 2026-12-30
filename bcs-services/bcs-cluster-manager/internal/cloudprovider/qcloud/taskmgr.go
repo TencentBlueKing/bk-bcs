@@ -716,7 +716,8 @@ func (t *Task) BuildAddNodesToClusterTask(cls *proto.Cluster, nodes []*proto.Nod
 	addNodesTask.BuildCheckInstanceStateStep(task)
 	addNodesTask.BuildCheckNodeIpsInCmdbStep(task)
 	// step2: addNodes shield nodes alarm
-	common.BuildShieldAlertTaskStep(task, cls.GetClusterID(), imageId)
+	isGPU := opt.Advance != nil && opt.Advance.GetIsGPUNode()
+	common.BuildShieldAlertTaskStep(task, cls.GetClusterID(), imageId, isGPU)
 
 	// step3:  postAction bk-sops task
 	if !opt.IsRetryTask && opt.Cloud != nil && opt.Cloud.ClusterManagement != nil &&

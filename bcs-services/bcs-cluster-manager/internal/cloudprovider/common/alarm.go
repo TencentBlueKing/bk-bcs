@@ -16,6 +16,7 @@ package common
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
@@ -33,10 +34,11 @@ var (
 )
 
 // BuildShieldAlertTaskStep 屏蔽节点告警 && 集群节点镜像处理
-func BuildShieldAlertTaskStep(task *proto.Task, clusterId string, imageId string) {
+func BuildShieldAlertTaskStep(task *proto.Task, clusterId string, imageId string, isGPU bool) {
 	shieldStep := cloudprovider.InitTaskStep(addNodesShieldAlarmStep, cloudprovider.WithStepSkipFailed(true))
 	shieldStep.Params[cloudprovider.ClusterIDKey.String()] = clusterId
 	shieldStep.Params[cloudprovider.ImageIdKey.String()] = imageId
+	shieldStep.Params[cloudprovider.IsGPUKey.String()] = strconv.FormatBool(isGPU)
 
 	task.Steps[addNodesShieldAlarmStep.StepMethod] = shieldStep
 	task.StepSequence = append(task.StepSequence, addNodesShieldAlarmStep.StepMethod)
@@ -62,6 +64,7 @@ func AddNodesShieldAlarmTask(taskID string, stepName string) error {
 	// extract valid info
 	clusterID := step.Params[cloudprovider.ClusterIDKey.String()]
 	imageId := step.Params[cloudprovider.ImageIdKey.String()]
+	isGPU, _ := strconv.ParseBool(step.Params[cloudprovider.IsGPUKey.String()])
 
 	ipList := cloudprovider.ParseNodeIpOrIdFromCommonMap(state.Task.GetCommonParams(),
 		cloudprovider.NodeIPsKey.String(), ",")
@@ -89,7 +92,7 @@ func AddNodesShieldAlarmTask(taskID string, stepName string) error {
 		return retErr
 	}
 
-	err = cloudprovider.ShieldHostAlarm(ctx, cluster.ClusterID, cluster.BusinessID, ipList)
+	err = cloudprovider.ShieldHostAlarm(ctx, cluster.ClusterID, cluster.BusinessID, ipList, isGPU)
 	if err != nil {
 		blog.Errorf("AddNodesShieldAlarmTask[%s] ShieldHostAlarmConfig failed: %v", taskID, err)
 	} else {
