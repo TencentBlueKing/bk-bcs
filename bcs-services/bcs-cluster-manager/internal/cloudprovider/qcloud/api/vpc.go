@@ -341,9 +341,9 @@ func (v *VpcClient) CheckAssistantCidr(vpcId string, news []string, olds []strin
 		blog.Errorf("CheckAssistantCidr resp is nil")
 		return nil, fmt.Errorf("CheckAssistantCidr resp is nil")
 	}
-	blog.Infof("CheckAssistantCidr success, requestID: %s", *resp.Response.RequestId)
+	blog.Infof("CheckAssistantCidr success, requestID: %s", utils.StringPtrToString(resp.Response.RequestId))
 
-	fmt.Printf("CheckAssistantCidr success, requestID: %s\n", *resp.Response.RequestId)
+	fmt.Printf("CheckAssistantCidr success, requestID: %s\n", utils.StringPtrToString(resp.Response.RequestId))
 	fmt.Printf("%+v\n", resp.Response.ConflictSourceSet)
 	return resp.Response.ConflictSourceSet, nil
 }

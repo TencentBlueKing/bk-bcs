@@ -237,15 +237,15 @@ func (nc *NodeClient) GetInstancesByID(ids []string) ([]*cvm.Instance, error) {
 	}
 	// check response data
 	blog.Infof("RequestId[%s] cvm client DescribeInstance len(%d) ip response num %d",
-		*response.RequestId, len(ids), *response.TotalCount)
+		utils.StringPtrToString(response.RequestId), len(ids), *response.TotalCount)
 
 	if *response.TotalCount == 0 || len(response.InstanceSet) == 0 {
 		// * no data response
 		return nil, nil
 	}
 	if len(response.InstanceSet) != len(ids) {
-		blog.Warnf("RequestId[%s] DescribeInstance, expect %d, but got %d", *response.RequestId,
-			len(ids), len(response.InstanceSet))
+		blog.Warnf("RequestId[%s] DescribeInstance, expect %d, but got %d",
+			utils.StringPtrToString(response.RequestId), len(ids), len(response.InstanceSet))
 	}
 
 	return response.InstanceSet, nil
@@ -283,7 +283,7 @@ func (nc *NodeClient) GetInstancesByIP(ips []string) ([]*cvm.Instance, error) {
 	}
 	// check response data
 	blog.Infof("RequestId[%s] cvm client DescribeInstance len(%d) ip response num %d",
-		*response.RequestId, len(ips), *response.TotalCount)
+		utils.StringPtrToString(response.RequestId), len(ips), *response.TotalCount)
 
 	if *response.TotalCount == 0 || len(response.InstanceSet) == 0 {
 		// * no data response
@@ -291,8 +291,8 @@ func (nc *NodeClient) GetInstancesByIP(ips []string) ([]*cvm.Instance, error) {
 	}
 
 	if len(response.InstanceSet) != len(ips) {
-		blog.Warnf("RequestId[%s] DescribeInstance, expect %d, but got %d", *response.RequestId,
-			len(ips), len(response.InstanceSet))
+		blog.Warnf("RequestId[%s] DescribeInstance, expect %d, but got %d",
+			utils.StringPtrToString(response.RequestId), len(ips), len(response.InstanceSet))
 	}
 
 	return response.InstanceSet, nil
