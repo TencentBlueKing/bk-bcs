@@ -30,7 +30,9 @@
         "createCluster": { },
         "deleteCluster": { },
         "addNodesToCluster": { },
-        "deleteNodesFromCluster": { }
+        "deleteNodesFromCluster": { },
+        "upgradeCluster": { },
+        "upgradeNodeAction": { }
       },
       "creator": "evanxinli",
       "updater": "evanxinli",

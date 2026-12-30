@@ -3375,6 +3375,64 @@ func (m *ClusterMgr) validate(all bool) error {
 
 	}
 
+	if all {
+		switch v := interface{}(m.GetUpgradeCluster()).(type) {
+		case interface{ ValidateAll() error }:
+			if err := v.ValidateAll(); err != nil {
+				errors = append(errors, ClusterMgrValidationError{
+					field:  "UpgradeCluster",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		case interface{ Validate() error }:
+			if err := v.Validate(); err != nil {
+				errors = append(errors, ClusterMgrValidationError{
+					field:  "UpgradeCluster",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		}
+	} else if v, ok := interface{}(m.GetUpgradeCluster()).(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			return ClusterMgrValidationError{
+				field:  "UpgradeCluster",
+				reason: "embedded message failed validation",
+				cause:  err,
+			}
+		}
+	}
+
+	if all {
+		switch v := interface{}(m.GetUpgradeNodeAction()).(type) {
+		case interface{ ValidateAll() error }:
+			if err := v.ValidateAll(); err != nil {
+				errors = append(errors, ClusterMgrValidationError{
+					field:  "UpgradeNodeAction",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		case interface{ Validate() error }:
+			if err := v.Validate(); err != nil {
+				errors = append(errors, ClusterMgrValidationError{
+					field:  "UpgradeNodeAction",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		}
+	} else if v, ok := interface{}(m.GetUpgradeNodeAction()).(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			return ClusterMgrValidationError{
+				field:  "UpgradeNodeAction",
+				reason: "embedded message failed validation",
+				cause:  err,
+			}
+		}
+	}
+
 	if len(errors) > 0 {
 		return ClusterMgrMultiError(errors)
 	}
@@ -22503,7 +22561,7 @@ func (m *UpdateClusterReq) validate(all bool) error {
 	if _, ok := _UpdateClusterReq_Status_InLookup[m.GetStatus()]; !ok {
 		err := UpdateClusterReqValidationError{
 			field:  "Status",
-			reason: "value must be in list [INITIALIZATION RUNNING CREATE-FAILURE CONNECT-FAILURE IMPORT-FAILURE DELETING DELETED DELETE-FAILURE ]",
+			reason: "value must be in list [INITIALIZATION RUNNING CREATE-FAILURE CONNECT-FAILURE IMPORT-FAILURE DELETING DELETED DELETE-FAILURE UPGRADE-FAILURE ]",
 		}
 		if !all {
 			return err
@@ -23011,6 +23069,7 @@ var _UpdateClusterReq_Status_InLookup = map[string]struct{}{
 	"DELETING":        {},
 	"DELETED":         {},
 	"DELETE-FAILURE":  {},
+	"UPGRADE-FAILURE": {},
 	"":                {},
 }
 
@@ -24792,7 +24851,7 @@ func (m *UpdateNodeRequest) validate(all bool) error {
 	if _, ok := _UpdateNodeRequest_Status_InLookup[m.GetStatus()]; !ok {
 		err := UpdateNodeRequestValidationError{
 			field:  "Status",
-			reason: "value must be in list [INITIALIZATION RUNNING DELETING ADD-FAILURE REMOVE-FAILURE]",
+			reason: "value must be in list [INITIALIZATION RUNNING DELETING ADD-FAILURE REMOVE-FAILURE UPGRADE-FAILURE]",
 		}
 		if !all {
 			return err
@@ -24896,11 +24955,12 @@ var _ interface {
 } = UpdateNodeRequestValidationError{}
 
 var _UpdateNodeRequest_Status_InLookup = map[string]struct{}{
-	"INITIALIZATION": {},
-	"RUNNING":        {},
-	"DELETING":       {},
-	"ADD-FAILURE":    {},
-	"REMOVE-FAILURE": {},
+	"INITIALIZATION":  {},
+	"RUNNING":         {},
+	"DELETING":        {},
+	"ADD-FAILURE":     {},
+	"REMOVE-FAILURE":  {},
+	"UPGRADE-FAILURE": {},
 }
 
 // Validate checks the field values on UpdateNodeResponse with the rules
@@ -27961,7 +28021,7 @@ func (m *ListClusterReq) validate(all bool) error {
 	if _, ok := _ListClusterReq_Status_InLookup[m.GetStatus()]; !ok {
 		err := ListClusterReqValidationError{
 			field:  "Status",
-			reason: "value must be in list [CREATING RUNNING DELETING FALURE INITIALIZATION DELETED ]",
+			reason: "value must be in list [CREATING RUNNING DELETING FAILURE INITIALIZATION DELETED UPGRADING UPGRADE-FAILURE ]",
 		}
 		if !all {
 			return err
@@ -28091,13 +28151,15 @@ var _ interface {
 } = ListClusterReqValidationError{}
 
 var _ListClusterReq_Status_InLookup = map[string]struct{}{
-	"CREATING":       {},
-	"RUNNING":        {},
-	"DELETING":       {},
-	"FALURE":         {},
-	"INITIALIZATION": {},
-	"DELETED":        {},
-	"":               {},
+	"CREATING":        {},
+	"RUNNING":         {},
+	"DELETING":        {},
+	"FAILURE":         {},
+	"INITIALIZATION":  {},
+	"DELETED":         {},
+	"UPGRADING":       {},
+	"UPGRADE-FAILURE": {},
+	"":                {},
 }
 
 // Validate checks the field values on ListClusterResp with the rules defined
@@ -28401,7 +28463,7 @@ func (m *ListClusterV2Req) validate(all bool) error {
 	if _, ok := _ListClusterV2Req_Status_InLookup[m.GetStatus()]; !ok {
 		err := ListClusterV2ReqValidationError{
 			field:  "Status",
-			reason: "value must be in list [CREATING RUNNING DELETING FALURE INITIALIZATION DELETED ]",
+			reason: "value must be in list [CREATING RUNNING DELETING FAILURE INITIALIZATION DELETED UPGRADING UPGRADE-FAILURE ]",
 		}
 		if !all {
 			return err
@@ -28551,13 +28613,15 @@ var _ interface {
 } = ListClusterV2ReqValidationError{}
 
 var _ListClusterV2Req_Status_InLookup = map[string]struct{}{
-	"CREATING":       {},
-	"RUNNING":        {},
-	"DELETING":       {},
-	"FALURE":         {},
-	"INITIALIZATION": {},
-	"DELETED":        {},
-	"":               {},
+	"CREATING":        {},
+	"RUNNING":         {},
+	"DELETING":        {},
+	"FAILURE":         {},
+	"INITIALIZATION":  {},
+	"DELETED":         {},
+	"UPGRADING":       {},
+	"UPGRADE-FAILURE": {},
+	"":                {},
 }
 
 var _ListClusterV2Req_Order_InLookup = map[string]struct{}{
@@ -29550,6 +29614,10 @@ func (m *ClusterNode) validate(all bool) error {
 	// no validation rules for NodeTemplateID
 
 	// no validation rules for NodeTemplateName
+
+	// no validation rules for NodeVersion
+
+	// no validation rules for ContainerRuntime
 
 	if len(errors) > 0 {
 		return ClusterNodeMultiError(errors)
@@ -73817,3 +73885,1917 @@ var _ interface {
 	Cause() error
 	ErrorName() string
 } = UpdateTemplateConfigResponseValidationError{}
+
+// Validate checks the field values on ClusterVersionInfo with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *ClusterVersionInfo) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on ClusterVersionInfo with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// ClusterVersionInfoMultiError, or nil if none found.
+func (m *ClusterVersionInfo) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *ClusterVersionInfo) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for Version
+
+	// no validation rules for CanUpgrade
+
+	// no validation rules for AvailableUpgradeMajorVersion
+
+	// no validation rules for AvailableUpgradePatchVersion
+
+	// no validation rules for UpgradeMajorBlockReason
+
+	// no validation rules for UpgradePatchBlockReason
+
+	if len(errors) > 0 {
+		return ClusterVersionInfoMultiError(errors)
+	}
+
+	return nil
+}
+
+// ClusterVersionInfoMultiError is an error wrapping multiple validation errors
+// returned by ClusterVersionInfo.ValidateAll() if the designated constraints
+// aren't met.
+type ClusterVersionInfoMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m ClusterVersionInfoMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m ClusterVersionInfoMultiError) AllErrors() []error { return m }
+
+// ClusterVersionInfoValidationError is the validation error returned by
+// ClusterVersionInfo.Validate if the designated constraints aren't met.
+type ClusterVersionInfoValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e ClusterVersionInfoValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e ClusterVersionInfoValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e ClusterVersionInfoValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e ClusterVersionInfoValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e ClusterVersionInfoValidationError) ErrorName() string {
+	return "ClusterVersionInfoValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e ClusterVersionInfoValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sClusterVersionInfo.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = ClusterVersionInfoValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = ClusterVersionInfoValidationError{}
+
+// Validate checks the field values on NodeVersionInfo with the rules defined
+// in the proto definition for this message. If any rules are violated, the
+// first error encountered is returned, or nil if there are no violations.
+func (m *NodeVersionInfo) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on NodeVersionInfo with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// NodeVersionInfoMultiError, or nil if none found.
+func (m *NodeVersionInfo) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *NodeVersionInfo) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for NodeIP
+
+	// no validation rules for NodeID
+
+	// no validation rules for Version
+
+	// no validation rules for CanUpgrade
+
+	// no validation rules for AvailableUpgradeVersion
+
+	// no validation rules for UpgradeBlockReason
+
+	if len(errors) > 0 {
+		return NodeVersionInfoMultiError(errors)
+	}
+
+	return nil
+}
+
+// NodeVersionInfoMultiError is an error wrapping multiple validation errors
+// returned by NodeVersionInfo.ValidateAll() if the designated constraints
+// aren't met.
+type NodeVersionInfoMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m NodeVersionInfoMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m NodeVersionInfoMultiError) AllErrors() []error { return m }
+
+// NodeVersionInfoValidationError is the validation error returned by
+// NodeVersionInfo.Validate if the designated constraints aren't met.
+type NodeVersionInfoValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e NodeVersionInfoValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e NodeVersionInfoValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e NodeVersionInfoValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e NodeVersionInfoValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e NodeVersionInfoValidationError) ErrorName() string { return "NodeVersionInfoValidationError" }
+
+// Error satisfies the builtin error interface
+func (e NodeVersionInfoValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sNodeVersionInfo.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = NodeVersionInfoValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = NodeVersionInfoValidationError{}
+
+// Validate checks the field values on ClusterVersionUpgradeInfo with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *ClusterVersionUpgradeInfo) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on ClusterVersionUpgradeInfo with the
+// rules defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// ClusterVersionUpgradeInfoMultiError, or nil if none found.
+func (m *ClusterVersionUpgradeInfo) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *ClusterVersionUpgradeInfo) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for ClusterID
+
+	if all {
+		switch v := interface{}(m.GetClusterVersionInfo()).(type) {
+		case interface{ ValidateAll() error }:
+			if err := v.ValidateAll(); err != nil {
+				errors = append(errors, ClusterVersionUpgradeInfoValidationError{
+					field:  "ClusterVersionInfo",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		case interface{ Validate() error }:
+			if err := v.Validate(); err != nil {
+				errors = append(errors, ClusterVersionUpgradeInfoValidationError{
+					field:  "ClusterVersionInfo",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		}
+	} else if v, ok := interface{}(m.GetClusterVersionInfo()).(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			return ClusterVersionUpgradeInfoValidationError{
+				field:  "ClusterVersionInfo",
+				reason: "embedded message failed validation",
+				cause:  err,
+			}
+		}
+	}
+
+	for idx, item := range m.GetNodeVersionInfo() {
+		_, _ = idx, item
+
+		if all {
+			switch v := interface{}(item).(type) {
+			case interface{ ValidateAll() error }:
+				if err := v.ValidateAll(); err != nil {
+					errors = append(errors, ClusterVersionUpgradeInfoValidationError{
+						field:  fmt.Sprintf("NodeVersionInfo[%v]", idx),
+						reason: "embedded message failed validation",
+						cause:  err,
+					})
+				}
+			case interface{ Validate() error }:
+				if err := v.Validate(); err != nil {
+					errors = append(errors, ClusterVersionUpgradeInfoValidationError{
+						field:  fmt.Sprintf("NodeVersionInfo[%v]", idx),
+						reason: "embedded message failed validation",
+						cause:  err,
+					})
+				}
+			}
+		} else if v, ok := interface{}(item).(interface{ Validate() error }); ok {
+			if err := v.Validate(); err != nil {
+				return ClusterVersionUpgradeInfoValidationError{
+					field:  fmt.Sprintf("NodeVersionInfo[%v]", idx),
+					reason: "embedded message failed validation",
+					cause:  err,
+				}
+			}
+		}
+
+	}
+
+	if len(errors) > 0 {
+		return ClusterVersionUpgradeInfoMultiError(errors)
+	}
+
+	return nil
+}
+
+// ClusterVersionUpgradeInfoMultiError is an error wrapping multiple validation
+// errors returned by ClusterVersionUpgradeInfo.ValidateAll() if the
+// designated constraints aren't met.
+type ClusterVersionUpgradeInfoMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m ClusterVersionUpgradeInfoMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m ClusterVersionUpgradeInfoMultiError) AllErrors() []error { return m }
+
+// ClusterVersionUpgradeInfoValidationError is the validation error returned by
+// ClusterVersionUpgradeInfo.Validate if the designated constraints aren't met.
+type ClusterVersionUpgradeInfoValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e ClusterVersionUpgradeInfoValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e ClusterVersionUpgradeInfoValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e ClusterVersionUpgradeInfoValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e ClusterVersionUpgradeInfoValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e ClusterVersionUpgradeInfoValidationError) ErrorName() string {
+	return "ClusterVersionUpgradeInfoValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e ClusterVersionUpgradeInfoValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sClusterVersionUpgradeInfo.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = ClusterVersionUpgradeInfoValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = ClusterVersionUpgradeInfoValidationError{}
+
+// Validate checks the field values on UpgradeNodeInfo with the rules defined
+// in the proto definition for this message. If any rules are violated, the
+// first error encountered is returned, or nil if there are no violations.
+func (m *UpgradeNodeInfo) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on UpgradeNodeInfo with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// UpgradeNodeInfoMultiError, or nil if none found.
+func (m *UpgradeNodeInfo) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *UpgradeNodeInfo) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	if all {
+		switch v := interface{}(m.GetTask()).(type) {
+		case interface{ ValidateAll() error }:
+			if err := v.ValidateAll(); err != nil {
+				errors = append(errors, UpgradeNodeInfoValidationError{
+					field:  "Task",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		case interface{ Validate() error }:
+			if err := v.Validate(); err != nil {
+				errors = append(errors, UpgradeNodeInfoValidationError{
+					field:  "Task",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		}
+	} else if v, ok := interface{}(m.GetTask()).(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			return UpgradeNodeInfoValidationError{
+				field:  "Task",
+				reason: "embedded message failed validation",
+				cause:  err,
+			}
+		}
+	}
+
+	if len(errors) > 0 {
+		return UpgradeNodeInfoMultiError(errors)
+	}
+
+	return nil
+}
+
+// UpgradeNodeInfoMultiError is an error wrapping multiple validation errors
+// returned by UpgradeNodeInfo.ValidateAll() if the designated constraints
+// aren't met.
+type UpgradeNodeInfoMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m UpgradeNodeInfoMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m UpgradeNodeInfoMultiError) AllErrors() []error { return m }
+
+// UpgradeNodeInfoValidationError is the validation error returned by
+// UpgradeNodeInfo.Validate if the designated constraints aren't met.
+type UpgradeNodeInfoValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e UpgradeNodeInfoValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e UpgradeNodeInfoValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e UpgradeNodeInfoValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e UpgradeNodeInfoValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e UpgradeNodeInfoValidationError) ErrorName() string { return "UpgradeNodeInfoValidationError" }
+
+// Error satisfies the builtin error interface
+func (e UpgradeNodeInfoValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sUpgradeNodeInfo.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = UpgradeNodeInfoValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = UpgradeNodeInfoValidationError{}
+
+// Validate checks the field values on GetClusterVersionRequest with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *GetClusterVersionRequest) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on GetClusterVersionRequest with the
+// rules defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// GetClusterVersionRequestMultiError, or nil if none found.
+func (m *GetClusterVersionRequest) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *GetClusterVersionRequest) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for ClusterID
+
+	if len(errors) > 0 {
+		return GetClusterVersionRequestMultiError(errors)
+	}
+
+	return nil
+}
+
+// GetClusterVersionRequestMultiError is an error wrapping multiple validation
+// errors returned by GetClusterVersionRequest.ValidateAll() if the designated
+// constraints aren't met.
+type GetClusterVersionRequestMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m GetClusterVersionRequestMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m GetClusterVersionRequestMultiError) AllErrors() []error { return m }
+
+// GetClusterVersionRequestValidationError is the validation error returned by
+// GetClusterVersionRequest.Validate if the designated constraints aren't met.
+type GetClusterVersionRequestValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e GetClusterVersionRequestValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e GetClusterVersionRequestValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e GetClusterVersionRequestValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e GetClusterVersionRequestValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e GetClusterVersionRequestValidationError) ErrorName() string {
+	return "GetClusterVersionRequestValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e GetClusterVersionRequestValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sGetClusterVersionRequest.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = GetClusterVersionRequestValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = GetClusterVersionRequestValidationError{}
+
+// Validate checks the field values on GetClusterVersionResponse with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *GetClusterVersionResponse) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on GetClusterVersionResponse with the
+// rules defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// GetClusterVersionResponseMultiError, or nil if none found.
+func (m *GetClusterVersionResponse) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *GetClusterVersionResponse) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for Code
+
+	// no validation rules for Message
+
+	// no validation rules for Result
+
+	if all {
+		switch v := interface{}(m.GetData()).(type) {
+		case interface{ ValidateAll() error }:
+			if err := v.ValidateAll(); err != nil {
+				errors = append(errors, GetClusterVersionResponseValidationError{
+					field:  "Data",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		case interface{ Validate() error }:
+			if err := v.Validate(); err != nil {
+				errors = append(errors, GetClusterVersionResponseValidationError{
+					field:  "Data",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		}
+	} else if v, ok := interface{}(m.GetData()).(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			return GetClusterVersionResponseValidationError{
+				field:  "Data",
+				reason: "embedded message failed validation",
+				cause:  err,
+			}
+		}
+	}
+
+	if len(errors) > 0 {
+		return GetClusterVersionResponseMultiError(errors)
+	}
+
+	return nil
+}
+
+// GetClusterVersionResponseMultiError is an error wrapping multiple validation
+// errors returned by GetClusterVersionResponse.ValidateAll() if the
+// designated constraints aren't met.
+type GetClusterVersionResponseMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m GetClusterVersionResponseMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m GetClusterVersionResponseMultiError) AllErrors() []error { return m }
+
+// GetClusterVersionResponseValidationError is the validation error returned by
+// GetClusterVersionResponse.Validate if the designated constraints aren't met.
+type GetClusterVersionResponseValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e GetClusterVersionResponseValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e GetClusterVersionResponseValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e GetClusterVersionResponseValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e GetClusterVersionResponseValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e GetClusterVersionResponseValidationError) ErrorName() string {
+	return "GetClusterVersionResponseValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e GetClusterVersionResponseValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sGetClusterVersionResponse.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = GetClusterVersionResponseValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = GetClusterVersionResponseValidationError{}
+
+// Validate checks the field values on UpgradeClusterRequest with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *UpgradeClusterRequest) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on UpgradeClusterRequest with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// UpgradeClusterRequestMultiError, or nil if none found.
+func (m *UpgradeClusterRequest) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *UpgradeClusterRequest) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for ClusterID
+
+	// no validation rules for CurrentVersion
+
+	// no validation rules for TargetVersion
+
+	// no validation rules for Operator
+
+	// no validation rules for ExtraArgs
+
+	if len(errors) > 0 {
+		return UpgradeClusterRequestMultiError(errors)
+	}
+
+	return nil
+}
+
+// UpgradeClusterRequestMultiError is an error wrapping multiple validation
+// errors returned by UpgradeClusterRequest.ValidateAll() if the designated
+// constraints aren't met.
+type UpgradeClusterRequestMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m UpgradeClusterRequestMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m UpgradeClusterRequestMultiError) AllErrors() []error { return m }
+
+// UpgradeClusterRequestValidationError is the validation error returned by
+// UpgradeClusterRequest.Validate if the designated constraints aren't met.
+type UpgradeClusterRequestValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e UpgradeClusterRequestValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e UpgradeClusterRequestValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e UpgradeClusterRequestValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e UpgradeClusterRequestValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e UpgradeClusterRequestValidationError) ErrorName() string {
+	return "UpgradeClusterRequestValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e UpgradeClusterRequestValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sUpgradeClusterRequest.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = UpgradeClusterRequestValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = UpgradeClusterRequestValidationError{}
+
+// Validate checks the field values on UpgradeClusterResponse with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *UpgradeClusterResponse) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on UpgradeClusterResponse with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// UpgradeClusterResponseMultiError, or nil if none found.
+func (m *UpgradeClusterResponse) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *UpgradeClusterResponse) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for Code
+
+	// no validation rules for Message
+
+	// no validation rules for Result
+
+	if all {
+		switch v := interface{}(m.GetData()).(type) {
+		case interface{ ValidateAll() error }:
+			if err := v.ValidateAll(); err != nil {
+				errors = append(errors, UpgradeClusterResponseValidationError{
+					field:  "Data",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		case interface{ Validate() error }:
+			if err := v.Validate(); err != nil {
+				errors = append(errors, UpgradeClusterResponseValidationError{
+					field:  "Data",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		}
+	} else if v, ok := interface{}(m.GetData()).(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			return UpgradeClusterResponseValidationError{
+				field:  "Data",
+				reason: "embedded message failed validation",
+				cause:  err,
+			}
+		}
+	}
+
+	if len(errors) > 0 {
+		return UpgradeClusterResponseMultiError(errors)
+	}
+
+	return nil
+}
+
+// UpgradeClusterResponseMultiError is an error wrapping multiple validation
+// errors returned by UpgradeClusterResponse.ValidateAll() if the designated
+// constraints aren't met.
+type UpgradeClusterResponseMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m UpgradeClusterResponseMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m UpgradeClusterResponseMultiError) AllErrors() []error { return m }
+
+// UpgradeClusterResponseValidationError is the validation error returned by
+// UpgradeClusterResponse.Validate if the designated constraints aren't met.
+type UpgradeClusterResponseValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e UpgradeClusterResponseValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e UpgradeClusterResponseValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e UpgradeClusterResponseValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e UpgradeClusterResponseValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e UpgradeClusterResponseValidationError) ErrorName() string {
+	return "UpgradeClusterResponseValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e UpgradeClusterResponseValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sUpgradeClusterResponse.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = UpgradeClusterResponseValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = UpgradeClusterResponseValidationError{}
+
+// Validate checks the field values on UpgradeClusterInfo with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *UpgradeClusterInfo) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on UpgradeClusterInfo with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// UpgradeClusterInfoMultiError, or nil if none found.
+func (m *UpgradeClusterInfo) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *UpgradeClusterInfo) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	if all {
+		switch v := interface{}(m.GetTask()).(type) {
+		case interface{ ValidateAll() error }:
+			if err := v.ValidateAll(); err != nil {
+				errors = append(errors, UpgradeClusterInfoValidationError{
+					field:  "Task",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		case interface{ Validate() error }:
+			if err := v.Validate(); err != nil {
+				errors = append(errors, UpgradeClusterInfoValidationError{
+					field:  "Task",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		}
+	} else if v, ok := interface{}(m.GetTask()).(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			return UpgradeClusterInfoValidationError{
+				field:  "Task",
+				reason: "embedded message failed validation",
+				cause:  err,
+			}
+		}
+	}
+
+	if len(errors) > 0 {
+		return UpgradeClusterInfoMultiError(errors)
+	}
+
+	return nil
+}
+
+// UpgradeClusterInfoMultiError is an error wrapping multiple validation errors
+// returned by UpgradeClusterInfo.ValidateAll() if the designated constraints
+// aren't met.
+type UpgradeClusterInfoMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m UpgradeClusterInfoMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m UpgradeClusterInfoMultiError) AllErrors() []error { return m }
+
+// UpgradeClusterInfoValidationError is the validation error returned by
+// UpgradeClusterInfo.Validate if the designated constraints aren't met.
+type UpgradeClusterInfoValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e UpgradeClusterInfoValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e UpgradeClusterInfoValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e UpgradeClusterInfoValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e UpgradeClusterInfoValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e UpgradeClusterInfoValidationError) ErrorName() string {
+	return "UpgradeClusterInfoValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e UpgradeClusterInfoValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sUpgradeClusterInfo.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = UpgradeClusterInfoValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = UpgradeClusterInfoValidationError{}
+
+// Validate checks the field values on UpgradeNodeItem with the rules defined
+// in the proto definition for this message. If any rules are violated, the
+// first error encountered is returned, or nil if there are no violations.
+func (m *UpgradeNodeItem) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on UpgradeNodeItem with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// UpgradeNodeItemMultiError, or nil if none found.
+func (m *UpgradeNodeItem) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *UpgradeNodeItem) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for NodeIP
+
+	// no validation rules for NodeVersion
+
+	if len(errors) > 0 {
+		return UpgradeNodeItemMultiError(errors)
+	}
+
+	return nil
+}
+
+// UpgradeNodeItemMultiError is an error wrapping multiple validation errors
+// returned by UpgradeNodeItem.ValidateAll() if the designated constraints
+// aren't met.
+type UpgradeNodeItemMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m UpgradeNodeItemMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m UpgradeNodeItemMultiError) AllErrors() []error { return m }
+
+// UpgradeNodeItemValidationError is the validation error returned by
+// UpgradeNodeItem.Validate if the designated constraints aren't met.
+type UpgradeNodeItemValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e UpgradeNodeItemValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e UpgradeNodeItemValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e UpgradeNodeItemValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e UpgradeNodeItemValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e UpgradeNodeItemValidationError) ErrorName() string { return "UpgradeNodeItemValidationError" }
+
+// Error satisfies the builtin error interface
+func (e UpgradeNodeItemValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sUpgradeNodeItem.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = UpgradeNodeItemValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = UpgradeNodeItemValidationError{}
+
+// Validate checks the field values on UpgradeNodeRequest with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *UpgradeNodeRequest) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on UpgradeNodeRequest with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// UpgradeNodeRequestMultiError, or nil if none found.
+func (m *UpgradeNodeRequest) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *UpgradeNodeRequest) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for ClusterID
+
+	for idx, item := range m.GetNodes() {
+		_, _ = idx, item
+
+		if all {
+			switch v := interface{}(item).(type) {
+			case interface{ ValidateAll() error }:
+				if err := v.ValidateAll(); err != nil {
+					errors = append(errors, UpgradeNodeRequestValidationError{
+						field:  fmt.Sprintf("Nodes[%v]", idx),
+						reason: "embedded message failed validation",
+						cause:  err,
+					})
+				}
+			case interface{ Validate() error }:
+				if err := v.Validate(); err != nil {
+					errors = append(errors, UpgradeNodeRequestValidationError{
+						field:  fmt.Sprintf("Nodes[%v]", idx),
+						reason: "embedded message failed validation",
+						cause:  err,
+					})
+				}
+			}
+		} else if v, ok := interface{}(item).(interface{ Validate() error }); ok {
+			if err := v.Validate(); err != nil {
+				return UpgradeNodeRequestValidationError{
+					field:  fmt.Sprintf("Nodes[%v]", idx),
+					reason: "embedded message failed validation",
+					cause:  err,
+				}
+			}
+		}
+
+	}
+
+	// no validation rules for TargetVersion
+
+	// no validation rules for Operator
+
+	// no validation rules for MaxNotReadyPercent
+
+	// no validation rules for UpgradeRunTime
+
+	if len(errors) > 0 {
+		return UpgradeNodeRequestMultiError(errors)
+	}
+
+	return nil
+}
+
+// UpgradeNodeRequestMultiError is an error wrapping multiple validation errors
+// returned by UpgradeNodeRequest.ValidateAll() if the designated constraints
+// aren't met.
+type UpgradeNodeRequestMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m UpgradeNodeRequestMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m UpgradeNodeRequestMultiError) AllErrors() []error { return m }
+
+// UpgradeNodeRequestValidationError is the validation error returned by
+// UpgradeNodeRequest.Validate if the designated constraints aren't met.
+type UpgradeNodeRequestValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e UpgradeNodeRequestValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e UpgradeNodeRequestValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e UpgradeNodeRequestValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e UpgradeNodeRequestValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e UpgradeNodeRequestValidationError) ErrorName() string {
+	return "UpgradeNodeRequestValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e UpgradeNodeRequestValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sUpgradeNodeRequest.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = UpgradeNodeRequestValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = UpgradeNodeRequestValidationError{}
+
+// Validate checks the field values on UpgradeNodeResponse with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *UpgradeNodeResponse) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on UpgradeNodeResponse with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// UpgradeNodeResponseMultiError, or nil if none found.
+func (m *UpgradeNodeResponse) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *UpgradeNodeResponse) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for Code
+
+	// no validation rules for Message
+
+	// no validation rules for Result
+
+	if all {
+		switch v := interface{}(m.GetData()).(type) {
+		case interface{ ValidateAll() error }:
+			if err := v.ValidateAll(); err != nil {
+				errors = append(errors, UpgradeNodeResponseValidationError{
+					field:  "Data",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		case interface{ Validate() error }:
+			if err := v.Validate(); err != nil {
+				errors = append(errors, UpgradeNodeResponseValidationError{
+					field:  "Data",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		}
+	} else if v, ok := interface{}(m.GetData()).(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			return UpgradeNodeResponseValidationError{
+				field:  "Data",
+				reason: "embedded message failed validation",
+				cause:  err,
+			}
+		}
+	}
+
+	if len(errors) > 0 {
+		return UpgradeNodeResponseMultiError(errors)
+	}
+
+	return nil
+}
+
+// UpgradeNodeResponseMultiError is an error wrapping multiple validation
+// errors returned by UpgradeNodeResponse.ValidateAll() if the designated
+// constraints aren't met.
+type UpgradeNodeResponseMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m UpgradeNodeResponseMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m UpgradeNodeResponseMultiError) AllErrors() []error { return m }
+
+// UpgradeNodeResponseValidationError is the validation error returned by
+// UpgradeNodeResponse.Validate if the designated constraints aren't met.
+type UpgradeNodeResponseValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e UpgradeNodeResponseValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e UpgradeNodeResponseValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e UpgradeNodeResponseValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e UpgradeNodeResponseValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e UpgradeNodeResponseValidationError) ErrorName() string {
+	return "UpgradeNodeResponseValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e UpgradeNodeResponseValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sUpgradeNodeResponse.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = UpgradeNodeResponseValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = UpgradeNodeResponseValidationError{}
+
+// Validate checks the field values on UpgradeClusterAllRequest with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *UpgradeClusterAllRequest) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on UpgradeClusterAllRequest with the
+// rules defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// UpgradeClusterAllRequestMultiError, or nil if none found.
+func (m *UpgradeClusterAllRequest) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *UpgradeClusterAllRequest) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for ClusterID
+
+	// no validation rules for CurrentVersion
+
+	// no validation rules for TargetVersion
+
+	// no validation rules for Operator
+
+	// no validation rules for ExtraArgs
+
+	// no validation rules for MaxNotReadyPercent
+
+	// no validation rules for UpgradeRunTime
+
+	if len(errors) > 0 {
+		return UpgradeClusterAllRequestMultiError(errors)
+	}
+
+	return nil
+}
+
+// UpgradeClusterAllRequestMultiError is an error wrapping multiple validation
+// errors returned by UpgradeClusterAllRequest.ValidateAll() if the designated
+// constraints aren't met.
+type UpgradeClusterAllRequestMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m UpgradeClusterAllRequestMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m UpgradeClusterAllRequestMultiError) AllErrors() []error { return m }
+
+// UpgradeClusterAllRequestValidationError is the validation error returned by
+// UpgradeClusterAllRequest.Validate if the designated constraints aren't met.
+type UpgradeClusterAllRequestValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e UpgradeClusterAllRequestValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e UpgradeClusterAllRequestValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e UpgradeClusterAllRequestValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e UpgradeClusterAllRequestValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e UpgradeClusterAllRequestValidationError) ErrorName() string {
+	return "UpgradeClusterAllRequestValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e UpgradeClusterAllRequestValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sUpgradeClusterAllRequest.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = UpgradeClusterAllRequestValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = UpgradeClusterAllRequestValidationError{}
+
+// Validate checks the field values on UpgradeClusterAllResponse with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *UpgradeClusterAllResponse) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on UpgradeClusterAllResponse with the
+// rules defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// UpgradeClusterAllResponseMultiError, or nil if none found.
+func (m *UpgradeClusterAllResponse) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *UpgradeClusterAllResponse) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for Code
+
+	// no validation rules for Message
+
+	// no validation rules for Result
+
+	if all {
+		switch v := interface{}(m.GetData()).(type) {
+		case interface{ ValidateAll() error }:
+			if err := v.ValidateAll(); err != nil {
+				errors = append(errors, UpgradeClusterAllResponseValidationError{
+					field:  "Data",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		case interface{ Validate() error }:
+			if err := v.Validate(); err != nil {
+				errors = append(errors, UpgradeClusterAllResponseValidationError{
+					field:  "Data",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		}
+	} else if v, ok := interface{}(m.GetData()).(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			return UpgradeClusterAllResponseValidationError{
+				field:  "Data",
+				reason: "embedded message failed validation",
+				cause:  err,
+			}
+		}
+	}
+
+	if len(errors) > 0 {
+		return UpgradeClusterAllResponseMultiError(errors)
+	}
+
+	return nil
+}
+
+// UpgradeClusterAllResponseMultiError is an error wrapping multiple validation
+// errors returned by UpgradeClusterAllResponse.ValidateAll() if the
+// designated constraints aren't met.
+type UpgradeClusterAllResponseMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m UpgradeClusterAllResponseMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m UpgradeClusterAllResponseMultiError) AllErrors() []error { return m }
+
+// UpgradeClusterAllResponseValidationError is the validation error returned by
+// UpgradeClusterAllResponse.Validate if the designated constraints aren't met.
+type UpgradeClusterAllResponseValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e UpgradeClusterAllResponseValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e UpgradeClusterAllResponseValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e UpgradeClusterAllResponseValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e UpgradeClusterAllResponseValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e UpgradeClusterAllResponseValidationError) ErrorName() string {
+	return "UpgradeClusterAllResponseValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e UpgradeClusterAllResponseValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sUpgradeClusterAllResponse.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = UpgradeClusterAllResponseValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = UpgradeClusterAllResponseValidationError{}
+
+// Validate checks the field values on UpgradeClusterAllInfo with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *UpgradeClusterAllInfo) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on UpgradeClusterAllInfo with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// UpgradeClusterAllInfoMultiError, or nil if none found.
+func (m *UpgradeClusterAllInfo) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *UpgradeClusterAllInfo) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	if all {
+		switch v := interface{}(m.GetTaskID()).(type) {
+		case interface{ ValidateAll() error }:
+			if err := v.ValidateAll(); err != nil {
+				errors = append(errors, UpgradeClusterAllInfoValidationError{
+					field:  "TaskID",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		case interface{ Validate() error }:
+			if err := v.Validate(); err != nil {
+				errors = append(errors, UpgradeClusterAllInfoValidationError{
+					field:  "TaskID",
+					reason: "embedded message failed validation",
+					cause:  err,
+				})
+			}
+		}
+	} else if v, ok := interface{}(m.GetTaskID()).(interface{ Validate() error }); ok {
+		if err := v.Validate(); err != nil {
+			return UpgradeClusterAllInfoValidationError{
+				field:  "TaskID",
+				reason: "embedded message failed validation",
+				cause:  err,
+			}
+		}
+	}
+
+	if len(errors) > 0 {
+		return UpgradeClusterAllInfoMultiError(errors)
+	}
+
+	return nil
+}
+
+// UpgradeClusterAllInfoMultiError is an error wrapping multiple validation
+// errors returned by UpgradeClusterAllInfo.ValidateAll() if the designated
+// constraints aren't met.
+type UpgradeClusterAllInfoMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m UpgradeClusterAllInfoMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m UpgradeClusterAllInfoMultiError) AllErrors() []error { return m }
+
+// UpgradeClusterAllInfoValidationError is the validation error returned by
+// UpgradeClusterAllInfo.Validate if the designated constraints aren't met.
+type UpgradeClusterAllInfoValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e UpgradeClusterAllInfoValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e UpgradeClusterAllInfoValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e UpgradeClusterAllInfoValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e UpgradeClusterAllInfoValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e UpgradeClusterAllInfoValidationError) ErrorName() string {
+	return "UpgradeClusterAllInfoValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e UpgradeClusterAllInfoValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sUpgradeClusterAllInfo.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = UpgradeClusterAllInfoValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = UpgradeClusterAllInfoValidationError{}

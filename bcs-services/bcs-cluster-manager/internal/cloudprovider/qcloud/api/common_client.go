@@ -22,7 +22,9 @@ import (
 )
 
 // APIVersion xxx
-const APIVersion = "2018-05-25"
+const (
+	APIVersion = "2018-05-25"
+)
 
 // Client tke common client
 type Client struct {

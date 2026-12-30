@@ -140,8 +140,8 @@ func (c *ClusterManager) AddSubnetsToCluster(ctx context.Context, subnet *proto.
 }
 
 // AppendCloudNodeInfo append cloud node detailed info
-func (c *ClusterManager) AppendCloudNodeInfo(ctx context.Context, nodes []*proto.ClusterNode,
-	opt *cloudprovider.CommonOption) error {
+func (c *ClusterManager) AppendCloudNodeInfo(ctx context.Context, cluster *proto.Cluster,
+	nodes []*proto.ClusterNode, opt *cloudprovider.CommonOption) error {
 	return cloudprovider.ErrCloudNotImplemented
 }
 
@@ -167,4 +167,21 @@ func (c *ClusterManager) CheckClusterNetworkStatus(cloudID string,
 func (c *ClusterManager) CheckHighAvailabilityMasterNodes(cls *proto.Cluster, nodes []*proto.Node,
 	opt *cloudprovider.CheckHaMasterNodesOption) error {
 	return cloudprovider.ErrCloudNotImplemented
+}
+
+// UpgradeNode upgrade specified cluster nodes to target version
+func (c *ClusterManager) UpgradeNode(cls *proto.Cluster, opt *cloudprovider.UpgradeNodeOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// GetClusterVersionInfo get cluster available upgrade version info (major and patch) according cloudprovider
+func (c *ClusterManager) GetClusterVersionInfo(ctx context.Context, opt *cloudprovider.CommonOption, clusterID string) (
+	clusterVersionInfo *cloudprovider.ClusterVersionInfo, err error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// GetNodesVersionUpgradeInfo get specified nodes available upgrade version info according cloudprovider
+func (c *ClusterManager) GetNodesVersionUpgradeInfo(ctx context.Context, opt *cloudprovider.CommonOption,
+	clusterID string, instanceIDs []string) (nodeVersionInfo *cloudprovider.NodeVersionUpgradeInfo, err error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
 }

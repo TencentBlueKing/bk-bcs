@@ -556,7 +556,8 @@ func transK8sNodesToClusterNodes(clusterID string, k8sNodes []*corev1.Node) []*p
 func transNodeStatus(cmNodeStatus string, k8sNode *corev1.Node) string {
 	if cmNodeStatus == common.StatusInitialization || cmNodeStatus == common.StatusAddNodesFailed ||
 		cmNodeStatus == common.StatusDeleting || cmNodeStatus == common.StatusRemoveNodesFailed ||
-		cmNodeStatus == common.StatusRemoveCANodesFailed {
+		cmNodeStatus == common.StatusRemoveCANodesFailed || cmNodeStatus == common.StatusUpgradeFailed ||
+		cmNodeStatus == common.StatusUpgrading {
 		return cmNodeStatus
 	}
 	for _, v := range k8sNode.Status.Conditions {
@@ -654,6 +655,8 @@ func mergeClusterNodes(cluster *proto.Cluster, cmNodes []*proto.ClusterNode, k8s
 				FailedReason:     n.FailedReason,
 				NodeTemplateID:   n.NodeTemplateID,
 				NodeTemplateName: n.NodeTemplateName,
+				NodeVersion:      node.Status.NodeInfo.KubeletVersion,
+				ContainerRuntime: node.Status.NodeInfo.ContainerRuntimeVersion,
 			})
 		} else {
 			nodes2 = append(nodes2, &proto.ClusterNode{
@@ -706,6 +709,8 @@ func mergeClusterNodes(cluster *proto.Cluster, cmNodes []*proto.ClusterNode, k8s
 					}
 					return ""
 				}(),
+				NodeVersion:      node.Status.NodeInfo.KubeletVersion,
+				ContainerRuntime: node.Status.NodeInfo.ContainerRuntimeVersion,
 			})
 		}
 	}

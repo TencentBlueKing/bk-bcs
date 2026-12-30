@@ -4262,6 +4262,162 @@
         ]
       }
     },
+    "/clustermanager/v1/clusters/{clusterID}/upgrade/all": {
+      "post": {
+        "summary": "一键升级集群节点",
+        "description": "一键升级集群节点",
+        "operationId": "ClusterManager_UpgradeClusterAll",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/clustermanagerUpgradeClusterAllResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response",
+            "schema": {
+              "$ref": "#/definitions/runtimeError"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "clusterID",
+            "description": "集群ID",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/clustermanagerUpgradeClusterAllRequest"
+            }
+          }
+        ],
+        "tags": [
+          "ClusterManager"
+        ]
+      }
+    },
+    "/clustermanager/v1/clusters/{clusterID}/upgrade/cluster": {
+      "post": {
+        "summary": "控制面升级",
+        "description": "控制面升级",
+        "operationId": "ClusterManager_UpgradeCluster",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/clustermanagerUpgradeClusterResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response",
+            "schema": {
+              "$ref": "#/definitions/runtimeError"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "clusterID",
+            "description": "集群ID",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/clustermanagerUpgradeClusterRequest"
+            }
+          }
+        ],
+        "tags": [
+          "ClusterManager"
+        ]
+      }
+    },
+    "/clustermanager/v1/clusters/{clusterID}/upgrade/nodes": {
+      "post": {
+        "summary": "集群节点升级",
+        "description": "集群节点升级",
+        "operationId": "ClusterManager_UpgradeNode",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/clustermanagerUpgradeNodeResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response",
+            "schema": {
+              "$ref": "#/definitions/runtimeError"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "clusterID",
+            "description": "集群ID（必填）",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/clustermanagerUpgradeNodeRequest"
+            }
+          }
+        ],
+        "tags": [
+          "ClusterManager"
+        ]
+      }
+    },
+    "/clustermanager/v1/clusters/{clusterID}/version": {
+      "get": {
+        "summary": "获取集群版本",
+        "description": "获取集群版本（当前版本 + 可升级版本）",
+        "operationId": "ClusterManager_GetClusterVersion",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/clustermanagerGetClusterVersionResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response",
+            "schema": {
+              "$ref": "#/definitions/runtimeError"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "clusterID",
+            "description": "集群ID",
+            "in": "path",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ClusterManager"
+        ]
+      }
+    },
     "/clustermanager/v1/dbdatas/{dataType}": {
       "delete": {
         "summary": "清理历史任务/操作记录日志记录",
@@ -7790,7 +7946,7 @@
           },
           {
             "name": "status",
-            "description": "status. 集群状态，可能状态CREATING，RUNNING，DELETING，FALURE，INITIALIZATION，DELETED",
+            "description": "status. 集群状态，可能状态CREATING，RUNNING，DELETING，FAILURE，INITIALIZATION，DELETED",
             "in": "query",
             "required": false,
             "type": "string"
@@ -9476,6 +9632,14 @@
           "format": "int64",
           "description": "创建集群时最大添加节点数",
           "title": "createClusterNodesLimit"
+        },
+        "whiteClusterUpgradeAllName": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "允许一键升级集群节点的名单",
+          "title": "whiteClusterUpgradeAllName"
         }
       },
       "description": "用于记录云公共配置信息",
@@ -10782,7 +10946,7 @@
         },
         "upgradePolicy": {
           "$ref": "#/definitions/clustermanagerUpgradePolicy",
-          "description": "集群升级策略",
+          "description": "控制面升级策略",
           "title": "upgradePolicy"
         }
       }
@@ -10944,6 +11108,16 @@
           },
           "description": "托管集群规格配置,目前适用于TKE",
           "title": "managedConfig"
+        },
+        "upgradeCluster": {
+          "$ref": "#/definitions/clustermanagerAction",
+          "description": "控制面升级时相关自动化流程定义",
+          "title": "upgradeCluster"
+        },
+        "upgradeNodeAction": {
+          "$ref": "#/definitions/clustermanagerAction",
+          "description": "集群节点升级时相关自动化流程定义",
+          "title": "upgradeNodeAction"
         }
       },
       "description": "用于记录集群层面固定、模板信息，帮助集群创建与维护.目前仅支持action(创建集群/删除集群/集群添加节点/集群删除节点)",
@@ -11148,10 +11322,83 @@
           "type": "string",
           "description": "节点模板名称",
           "title": "nodeTemplateName"
+        },
+        "nodeVersion": {
+          "type": "string",
+          "description": "节点版本",
+          "title": "RuntimeVersion"
+        },
+        "containerRuntime": {
+          "type": "string",
+          "description": "运行时",
+          "title": "containerRuntime"
         }
       },
       "description": "记录节点信息，用于节点列表展示",
       "title": "ClusterNode"
+    },
+    "clustermanagerClusterVersionInfo": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "当前版本号列表",
+          "title": "version"
+        },
+        "canUpgrade": {
+          "type": "boolean",
+          "format": "boolean",
+          "description": "集群是否可升级",
+          "title": "canUpgrade"
+        },
+        "availableUpgradeMajorVersion": {
+          "type": "string",
+          "description": "集群可升级到的Major目标版本",
+          "title": "availableUpgradeVersion"
+        },
+        "availableUpgradePatchVersion": {
+          "type": "string",
+          "description": "集群可升级到的Patch目标版本",
+          "title": "availableUpgradeVersion"
+        },
+        "upgradeMajorBlockReason": {
+          "type": "string",
+          "description": "Major目标版本不可升级原因",
+          "title": "upgradeMajorBlockReason"
+        },
+        "upgradePatchBlockReason": {
+          "type": "string",
+          "description": "Patch目标版本不可升级原因",
+          "title": "upgradePatchBlockReason"
+        }
+      },
+      "description": "集群（master）版本升级信息",
+      "title": "ClusterVersionInfo"
+    },
+    "clustermanagerClusterVersionUpgradeInfo": {
+      "type": "object",
+      "properties": {
+        "clusterID": {
+          "type": "string",
+          "description": "BCS内部使用集群ID，格式为BCS-K8S-XXXXX",
+          "title": "clusterID"
+        },
+        "ClusterVersionInfo": {
+          "$ref": "#/definitions/clustermanagerClusterVersionInfo",
+          "description": "集群（master）版本升级信息",
+          "title": "ClusterVersionInfo"
+        },
+        "NodeVersionInfo": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/clustermanagerNodeVersionInfo"
+          },
+          "description": "节点（worker）版本升级列表",
+          "title": "ClusterVersionInfo"
+        }
+      },
+      "description": "控制面升级信息",
+      "title": "ClusterVersionUpgradeInfo"
     },
     "clustermanagerCommonListResp": {
       "type": "object",
@@ -14454,6 +14701,40 @@
       "required": [
         "code",
         "message"
+      ]
+    },
+    "clustermanagerGetClusterVersionResponse": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int64",
+          "description": "返回错误码",
+          "title": "code"
+        },
+        "message": {
+          "type": "string",
+          "description": "返回错误信息",
+          "title": "message"
+        },
+        "result": {
+          "type": "boolean",
+          "format": "boolean",
+          "description": "返回结果",
+          "title": "result"
+        },
+        "data": {
+          "$ref": "#/definitions/clustermanagerClusterVersionUpgradeInfo",
+          "description": "集群版本信息",
+          "title": "data"
+        }
+      },
+      "description": "获取集群版本返回",
+      "title": "GetClusterVersionResponse",
+      "required": [
+        "code",
+        "message",
+        "data"
       ]
     },
     "clustermanagerGetClustersMetaDataRequest": {
@@ -19358,6 +19639,44 @@
       "description": "节点模版, 主要用于对kubernetes集群节点的通用特性设置",
       "title": "NodeTemplate"
     },
+    "clustermanagerNodeVersionInfo": {
+      "type": "object",
+      "properties": {
+        "nodeIP": {
+          "type": "string",
+          "description": "节点IP",
+          "title": "nodeIP"
+        },
+        "nodeID": {
+          "type": "string",
+          "description": "节点ID",
+          "title": "nodeID"
+        },
+        "version": {
+          "type": "string",
+          "description": "该组节点当前版本号",
+          "title": "version"
+        },
+        "canUpgrade": {
+          "type": "boolean",
+          "format": "boolean",
+          "description": "集群节点是否可升级",
+          "title": "canUpgrade"
+        },
+        "availableUpgradeVersion": {
+          "type": "string",
+          "description": "节点可升级到的目标版本",
+          "title": "availableUpgradeVersion"
+        },
+        "upgradeBlockReason": {
+          "type": "string",
+          "description": "目标版本不可升级原因",
+          "title": "upgradeBlockReason"
+        }
+      },
+      "description": "节点（worker）版本升级信息",
+      "title": "NodeVersionUInfo"
+    },
     "clustermanagerNotifyConfig": {
       "type": "object",
       "properties": {
@@ -23439,6 +23758,298 @@
       "required": [
         "code",
         "message"
+      ]
+    },
+    "clustermanagerUpgradeClusterAllInfo": {
+      "type": "object",
+      "properties": {
+        "TaskID": {
+          "$ref": "#/definitions/clustermanagerTask",
+          "description": "返回的一键升级集群节点任务ID",
+          "title": "TaskID"
+        }
+      },
+      "description": "一键升级集群节点(含全部节点)返回信息",
+      "title": "UpgradeClusterAllInfo"
+    },
+    "clustermanagerUpgradeClusterAllRequest": {
+      "type": "object",
+      "properties": {
+        "clusterID": {
+          "type": "string",
+          "description": "集群ID",
+          "title": "clusterID"
+        },
+        "currentVersion": {
+          "type": "string",
+          "description": "当前版本",
+          "title": "currentVersion"
+        },
+        "targetVersion": {
+          "type": "string",
+          "description": "需要升级的版本（必填）",
+          "title": "targetVersion"
+        },
+        "operator": {
+          "type": "string",
+          "description": "操作者",
+          "title": "operator"
+        },
+        "extraArgs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "maxNotReadyPercent": {
+          "type": "number",
+          "format": "float",
+          "description": "升级时最大可容忍的不可用 Pod 比例(0-100), 不设置交由 TKE 默认值",
+          "title": "maxNotReadyPercent"
+        },
+        "upgradeRunTime": {
+          "type": "boolean",
+          "format": "boolean",
+          "description": "是否升级节点运行时(如 containerd), 默认 false",
+          "title": "upgradeRunTime"
+        }
+      },
+      "description": "一键升级集群节点(含全部节点)请求, 默认升级全部节点, 不进行版本差异判断",
+      "title": "UpgradeClusterAllRequest",
+      "required": [
+        "clusterID",
+        "targetVersion"
+      ]
+    },
+    "clustermanagerUpgradeClusterAllResponse": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int64",
+          "description": "返回错误码",
+          "title": "code"
+        },
+        "message": {
+          "type": "string",
+          "description": "返回错误信息",
+          "title": "message"
+        },
+        "result": {
+          "type": "boolean",
+          "format": "boolean",
+          "description": "返回结果",
+          "title": "result"
+        },
+        "data": {
+          "$ref": "#/definitions/clustermanagerUpgradeClusterAllInfo",
+          "description": "一键升级集群节点返回信息",
+          "title": "data"
+        }
+      },
+      "description": "一键升级集群节点(含全部节点)返回",
+      "title": "UpgradeClusterAllResponse",
+      "required": [
+        "code",
+        "message",
+        "data"
+      ]
+    },
+    "clustermanagerUpgradeClusterInfo": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "$ref": "#/definitions/clustermanagerTask",
+          "description": "返回的任务",
+          "title": "task"
+        }
+      },
+      "description": "控制面升级返回信息",
+      "title": "UpgradeClusterInfo"
+    },
+    "clustermanagerUpgradeClusterRequest": {
+      "type": "object",
+      "properties": {
+        "clusterID": {
+          "type": "string",
+          "description": "集群ID",
+          "title": "clusterID"
+        },
+        "currentVersion": {
+          "type": "string",
+          "description": "当前版本",
+          "title": "currentVersion"
+        },
+        "targetVersion": {
+          "type": "string",
+          "description": "需要升级的版本（必填）",
+          "title": "targetVersion"
+        },
+        "operator": {
+          "type": "string",
+          "description": "操作者",
+          "title": "operator"
+        },
+        "extraArgs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "控制面升级请求",
+      "title": "UpgradeClusterRequest",
+      "required": [
+        "clusterID",
+        "targetVersion"
+      ]
+    },
+    "clustermanagerUpgradeClusterResponse": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int64",
+          "description": "返回错误码",
+          "title": "code"
+        },
+        "message": {
+          "type": "string",
+          "description": "返回错误信息",
+          "title": "message"
+        },
+        "result": {
+          "type": "boolean",
+          "format": "boolean",
+          "description": "返回结果",
+          "title": "result"
+        },
+        "data": {
+          "$ref": "#/definitions/clustermanagerUpgradeClusterInfo",
+          "description": "控制面升级返回信息",
+          "title": "data"
+        }
+      },
+      "description": "控制面升级返回",
+      "title": "UpgradeClusterResponse",
+      "required": [
+        "code",
+        "message",
+        "data"
+      ]
+    },
+    "clustermanagerUpgradeNodeInfo": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "$ref": "#/definitions/clustermanagerTask",
+          "description": "返回的任务",
+          "title": "task"
+        }
+      },
+      "description": "集群节点升级返回信息",
+      "title": "UpgradeNodeInfo"
+    },
+    "clustermanagerUpgradeNodeItem": {
+      "type": "object",
+      "properties": {
+        "nodeIP": {
+          "type": "string",
+          "description": "需要升级的节点IP（必填）",
+          "title": "nodeIP"
+        },
+        "nodeVersion": {
+          "type": "string",
+          "description": "节点当前版本（必填）",
+          "title": "nodeVersion"
+        }
+      },
+      "description": "集群节点升级节点信息",
+      "title": "UpgradeNodeItem",
+      "required": [
+        "nodeIP",
+        "nodeVersion"
+      ]
+    },
+    "clustermanagerUpgradeNodeRequest": {
+      "type": "object",
+      "properties": {
+        "clusterID": {
+          "type": "string",
+          "description": "集群ID（必填）",
+          "title": "clusterID"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/clustermanagerUpgradeNodeItem"
+          },
+          "description": "需要升级的节点列表（必填）",
+          "title": "nodes"
+        },
+        "targetVersion": {
+          "type": "string",
+          "description": "需要升级的版本（必填）",
+          "title": "targetVersion"
+        },
+        "operator": {
+          "type": "string",
+          "description": "操作者",
+          "title": "operator"
+        },
+        "maxNotReadyPercent": {
+          "type": "number",
+          "format": "float",
+          "description": "升级时最大可容忍的不可用 Pod 比例(0-100), 不设置交由 TKE 默认值",
+          "title": "maxNotReadyPercent"
+        },
+        "upgradeRunTime": {
+          "type": "boolean",
+          "format": "boolean",
+          "description": "是否升级节点运行时(如 containerd), 默认 false",
+          "title": "upgradeRunTime"
+        }
+      },
+      "description": "集群节点升级请求",
+      "title": "UpgradeNodeRequest",
+      "required": [
+        "clusterID",
+        "nodes",
+        "targetVersion"
+      ]
+    },
+    "clustermanagerUpgradeNodeResponse": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int64",
+          "description": "返回错误码",
+          "title": "code"
+        },
+        "message": {
+          "type": "string",
+          "description": "返回错误信息",
+          "title": "message"
+        },
+        "result": {
+          "type": "boolean",
+          "format": "boolean",
+          "description": "返回结果",
+          "title": "result"
+        },
+        "data": {
+          "$ref": "#/definitions/clustermanagerUpgradeNodeInfo",
+          "description": "集群节点升级返回信息",
+          "title": "data"
+        }
+      },
+      "description": "集群节点升级返回",
+      "title": "UpgradeNodeResponse",
+      "required": [
+        "code",
+        "message",
+        "data"
       ]
     },
     "clustermanagerUpgradePolicy": {

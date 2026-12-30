@@ -116,7 +116,7 @@ func (ua *ListOperationLogsAction) filterOperationLogs() ([]*cmproto.TaskOperati
 	}
 
 	// default taskID empty filter
-	if !ua.req.TaskIDNull {
+	if ua.req.TaskID == "" && !ua.req.TaskIDNull {
 		conds = append(conds, util.Condition(operator.Ne, "taskid", []string{""}))
 	}
 

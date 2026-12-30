@@ -186,16 +186,16 @@ func (ua *RetryAction) validate() error {
 }
 
 func (ua *RetryAction) distributeTask() error {
-	// status is part failure && whole task is done will create new task
+	// 部分失败重试 / 升级类任务重试: 重新生成一个全新的 task, 从头执行所有 step
 	if ua.isPartFailure {
-		newTask, err := retryPartFailureTask(ua.model, ua.cluster, ua.task)
+		newTask, err := retryNewTask(ua.model, ua.cluster, ua.task)
 		if err != nil {
 			return nil
 		}
 		ua.task = newTask
 		// create task
 		if err := ua.model.CreateTask(ua.ctx, ua.task); err != nil {
-			blog.Errorf("save addNodesToCluster cluster task for cluster %s failed, %s",
+			blog.Errorf("save retry new cluster task for cluster %s failed, %s",
 				ua.cluster.ClusterID, err.Error(),
 			)
 			return err
@@ -254,9 +254,7 @@ func (ua *RetryAction) Handle(
 		return
 	}
 	// handle cluster data status and not block task, finally task will update data status
-	if !ua.isPartFailure {
-		_ = updateTaskDataStatus(ua.model, ua.task)
-	} else {
+	if ua.isPartFailure {
 		switch {
 		case strings.Contains(ua.task.TaskType, cloudprovider.AddNodesToCluster.String()):
 			err := ua.model.CreateOperationLog(ua.ctx, &cmproto.OperationLog{
@@ -275,6 +273,10 @@ func (ua *RetryAction) Handle(
 			}
 		default:
 		}
+	}
+
+	if err := updateTaskDataStatus(ua.model, ua.task); err != nil {
+		blog.Errorf("RetryTaskAction[%s] updateTaskDataStatus failed: %v", ua.task.TaskID, err)
 	}
 
 	ua.setResp(common.BcsErrClusterManagerSuccess, common.BcsErrClusterManagerSuccessStr)

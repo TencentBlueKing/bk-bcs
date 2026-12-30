@@ -58,6 +58,18 @@ const (
 	NodeMixedInitCh = "混部集群节点初始化"
 	// SystemCleanNode system clean node
 	SystemCleanNode = "systemCleanNode"
+	// SystemClusterBackup bksops system cluster backup
+	SystemClusterBackup = "systemClusterBackup"
+	// SystemClusterBackupCh bksops system cluster backup
+	SystemClusterBackupCh = "集群数据备份"
+	// SystemClusterUpgradeCheckReport bksops system cluster upgrade check report
+	SystemClusterUpgradeCheckReport = "systemClusterUpgradeCheckReport"
+	// SystemClusterUpgradeCheckReportCH bksops system cluster upgrade check report
+	SystemClusterUpgradeCheckReportCH = "集群升级巡检报告"
+	// SystemNodeUpgradeCheckReport bksops node upgrade check report
+	SystemNodeUpgradeCheckReport = "systemNodeUpgradeCheckReport"
+	// SystemNodeUpgradeCheckReportCH bksops node upgrade check report
+	SystemNodeUpgradeCheckReportCH = "节点升级巡检报告"
 )
 
 // using task commonName inject dynamic parameters when processing
@@ -78,6 +90,7 @@ type ExtraInfo struct {
 	InstancePasswd     string
 	NodeIPList         string
 	MasterIPList       string
+	TargetVersion      string
 	NodeOperator       string
 	ModuleID           string
 	BusinessID         string
@@ -358,6 +371,8 @@ func getTemplateParameterByName(name string, cluster *proto.Cluster, extra Extra
 			return extra.NodeRegion, nil
 		}
 		return cluster.GetRegion(), nil
+	case clusterTargetVersion:
+		return extra.TargetVersion, nil
 	default:
 	}
 

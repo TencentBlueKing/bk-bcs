@@ -95,6 +95,15 @@ func updateTaskDataStatus(model store.ClusterManagerModel, task *proto.Task) err
 	case strings.Contains(task.TaskType, cloudprovider.CleanNodeGroupNodes.String()):
 		err = updateNodeStatus(model, cloudprovider.ParseNodeIpOrIdFromCommonMap(task.CommonParams,
 			cloudprovider.NodeIPsKey.String(), ","), common.StatusDeleting)
+	// 集群升级任务：更新集群状态为升级中
+	case strings.Contains(task.TaskType, cloudprovider.UpgradeCluster.String()),
+		strings.Contains(task.TaskType, cloudprovider.UpgradeClusterAll.String()):
+		err = updateClusterStatus(model, task.ClusterID, common.StatusUpgrading)
+	// 节点升级任务：更新节点状态为升级中
+	case strings.Contains(task.TaskType, cloudprovider.UpgradeNode.String()),
+		strings.Contains(task.TaskType, cloudprovider.UpgradeClusterAll.String()):
+		err = updateNodeStatus(model, cloudprovider.ParseNodeIpOrIdFromCommonMap(task.CommonParams,
+			cloudprovider.NodeIPsKey.String(), ","), common.StatusUpgrading)
 	// 未匹配到支持的任务类型时记录警告日志
 	default:
 		blog.Warnf("updateTaskDataStatus[%s] not support taskType[%s]", task.TaskID, task.TaskType)
@@ -106,8 +115,8 @@ func updateTaskDataStatus(model store.ClusterManagerModel, task *proto.Task) err
 	return nil
 }
 
-// retryPartFailureTask retry part failure task
-func retryPartFailureTask(model store.ClusterManagerModel, cluster *proto.Cluster,
+// retryNewTask retry part failure task
+func retryNewTask(model store.ClusterManagerModel, cluster *proto.Cluster,
 	task *proto.Task) (*proto.Task, error) {
 	switch {
 	case strings.Contains(task.TaskType, cloudprovider.AddNodesToCluster.String()):

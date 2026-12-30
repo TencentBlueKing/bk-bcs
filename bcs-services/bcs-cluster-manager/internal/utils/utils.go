@@ -724,3 +724,128 @@ func ConvertStringsToInterfaces(strings []string) []interface{} {
 
 	return interfaces
 }
+
+// SplitVersion 将版本号拆分为核心部分与后缀, 如 "1.30.0-tke.23" -> ("1.30.0", "tke.23")
+func SplitVersion(v string) (core, suffix string) {
+	if idx := strings.Index(v, "-"); idx >= 0 {
+		return v[:idx], v[idx+1:]
+	}
+	return v, ""
+}
+
+// AtoiSafe 将版本字段字符串转为整数, 非数字时返回 0
+func AtoiSafe(s string) int {
+	num := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			break
+		}
+		num = num*10 + int(c-'0')
+	}
+	return num
+}
+
+// CompareTKEMajorVersion 比较TKE版本号核心大版本段
+// 参数顺序: 最新版本(latestVersion)在前, 当前版本(curVersion)在后
+// 返回值: 1 表示最新版本大于当前版本; 0 表示相等; -1 表示最新版本小于当前版本
+// 支持带 "v" 前缀和 "-tke.xx" 后缀的版本号, 如 "v1.30.0-tke.23"
+func CompareTKEMajorVersion(latestVersion, curVersion string) int {
+	if latestVersion == "" || curVersion == "" {
+		return 0
+	}
+
+	// 去掉可能的 "v" 前缀
+	latestVersion = strings.TrimPrefix(latestVersion, "v")
+	curVersion = strings.TrimPrefix(curVersion, "v")
+
+	latestMajorPart, _ := SplitVersion(latestVersion)
+	curMajorPart, _ := SplitVersion(curVersion)
+
+	// 比较核心版本段: 以 latest 为基准, latest 大于 cur 则返回 1
+	return CompareVersion(latestMajorPart, curMajorPart)
+}
+
+// CompareTKEPatchVersion 比较TKE版本号后缀补丁段
+// 参数顺序: 最新版本(latestVersion)在前, 当前版本(curVersion)在后
+// 返回值: 1 表示最新版本大于当前版本; 0 表示相等; -1 表示最新版本小于当前版本
+// 核心版本不相等时, 以核心版本比较结果为准; 核心版本相等时, 比较后缀数字部分 (无后缀视为最小)
+func CompareTKEPatchVersion(latestVersion, curVersion string) int {
+	if latestVersion == "" || curVersion == "" {
+		return 0
+	}
+	if latestVersion == curVersion {
+		return 0
+	}
+
+	// 去掉可能的 "v" 前缀
+	latestVersion = strings.TrimPrefix(latestVersion, "v")
+	curVersion = strings.TrimPrefix(curVersion, "v")
+
+	latestMajorPart, latestPatchPart := SplitVersion(latestVersion)
+	curMajorPart, curPatchPart := SplitVersion(curVersion)
+
+	// 核心版本不一致时, 以核心版本比较结果为准
+	if cmp := CompareVersion(latestMajorPart, curMajorPart); cmp != 0 {
+		return cmp
+	}
+
+	// 核心版本相等时, 比较后缀中的数字部分 (无后缀视为最小)
+	diff := extractTKESuffixNumber(latestPatchPart) - extractTKESuffixNumber(curPatchPart)
+	switch {
+	case diff > 0:
+		return 1
+	case diff < 0:
+		return -1
+	default:
+		return 0
+	}
+}
+
+// CompareTKEVersion 比较TKE版本号
+// 参数顺序: 最新版本(latestVersion)在前, 当前版本(curVersion)在后
+// 返回值: 1 表示最新版本大于当前版本; 0 表示相等; -1 表示最新版本小于当前版本
+// 先比较核心大版本, 核心相等时再比较后缀补丁号
+func CompareTKEVersion(latestVersion, curVersion string) int {
+	if latestVersion == "" || curVersion == "" {
+		return 0
+	}
+	if latestVersion == curVersion {
+		return 0
+	}
+
+	// 先比较核心大版本
+	if majorCmp := CompareTKEMajorVersion(latestVersion, curVersion); majorCmp != 0 {
+		return majorCmp
+	}
+
+	// 核心版本相等时, 比较后缀补丁号
+	return CompareTKEPatchVersion(latestVersion, curVersion)
+}
+
+// extractTKESuffixNumber 从版本后缀中提取数字部分 (如 "tke.23" -> 23, "" -> 0)
+func extractTKESuffixNumber(suffix string) int {
+	if suffix == "" {
+		return 0
+	}
+	// 取最后一个 "." 之后的数字部分, 如 "tke.23" -> "23"
+	idx := strings.LastIndex(suffix, ".")
+	numStr := suffix
+	if idx >= 0 {
+		numStr = suffix[idx+1:]
+	}
+	return AtoiSafe(numStr)
+}
+
+// ParseFloat64 将字符串转换为 float64
+// 空字符串或解析失败时返回 0
+func ParseFloat64(s string) float64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0
+	}
+	return v
+}

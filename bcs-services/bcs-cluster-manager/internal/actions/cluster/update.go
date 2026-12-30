@@ -170,6 +170,33 @@ func (ua *UpdateAction) validateSharedClusterSetting() error {
 		return nil
 	}
 
+	validateProjectItem := func(projectIdOrCode string, seenProjects map[string]struct{}) error {
+		if len(projectIdOrCode) == 0 {
+			blog.Errorf("validateSharedClusterSetting[%s] rejected, shared ranges contains empty project",
+				ua.cluster.GetClusterID())
+			return fmt.Errorf("shared ranges contains empty project id or code")
+		}
+		if _, exist := seenProjects[projectIdOrCode]; exist {
+			blog.Errorf("validateSharedClusterSetting[%s] rejected, duplicated project %s",
+				ua.cluster.GetClusterID(), projectIdOrCode)
+			return fmt.Errorf("shared ranges contains duplicated project %s", projectIdOrCode)
+		}
+		seenProjects[projectIdOrCode] = struct{}{}
+		return nil
+	}
+
+	checkProject := func(projectIdOrCode string) error {
+		projectInfo, err := project.GetProjectManagerClient().GetProjectInfo(ua.ctx, projectIdOrCode, true)
+		if err != nil {
+			blog.Errorf("validateSharedClusterSetting[%s] rejected, project %s is invalid, err: %v",
+				ua.cluster.GetClusterID(), projectIdOrCode, err)
+			return fmt.Errorf("shared range project %s is invalid, %v", projectIdOrCode, err)
+		}
+		blog.V(4).Infof("validateSharedClusterSetting[%s] project %s checked, projectID: %s",
+			ua.cluster.GetClusterID(), projectIdOrCode, projectInfo.GetProjectID())
+		return nil
+	}
+
 	// 存量共享集群判定：已开启共享（is_shared=true）且当前可见范围为空（全平台共享）或包含业务共享（按业务共享）
 	// 注意：未开启共享的集群（is_shared=false）即使 sharedRanges 为空也允许首次设置范围，不能按存量拦截
 	currentRanges := ua.cluster.GetSharedRanges()
@@ -234,28 +261,14 @@ func (ua *UpdateAction) validateSharedClusterSetting() error {
 
 	// 校验可见范围项目存在性（不能为空项、不允许重复）
 	if rangesChanged && len(ua.req.SharedRanges.GetProjectIdOrCodes()) > 0 {
-		projectClient := project.GetProjectManagerClient()
 		seenProjects := make(map[string]struct{})
 		for _, projectIdOrCode := range ua.req.SharedRanges.GetProjectIdOrCodes() {
-			if len(projectIdOrCode) == 0 {
-				blog.Errorf("validateSharedClusterSetting[%s] rejected, shared ranges contains empty project",
-					ua.cluster.GetClusterID())
-				return fmt.Errorf("shared ranges contains empty project id or code")
+			if err := validateProjectItem(projectIdOrCode, seenProjects); err != nil {
+				return err
 			}
-			if _, exist := seenProjects[projectIdOrCode]; exist {
-				blog.Errorf("validateSharedClusterSetting[%s] rejected, duplicated project %s",
-					ua.cluster.GetClusterID(), projectIdOrCode)
-				return fmt.Errorf("shared ranges contains duplicated project %s", projectIdOrCode)
+			if err := checkProject(projectIdOrCode); err != nil {
+				return err
 			}
-			seenProjects[projectIdOrCode] = struct{}{}
-			projectInfo, err := projectClient.GetProjectInfo(ua.ctx, projectIdOrCode, true)
-			if err != nil {
-				blog.Errorf("validateSharedClusterSetting[%s] rejected, project %s is invalid, err: %v",
-					ua.cluster.GetClusterID(), projectIdOrCode, err)
-				return fmt.Errorf("shared range project %s is invalid, %v", projectIdOrCode, err)
-			}
-			blog.V(4).Infof("validateSharedClusterSetting[%s] project %s checked, projectID: %s",
-				ua.cluster.GetClusterID(), projectIdOrCode, projectInfo.GetProjectID())
 		}
 	}
 

@@ -54,7 +54,12 @@ frontend_conf:
     login_full_url: ""
   features:
     zh_cn: ""
-feature_flags: {}
+feature_flags:
+  CLUSTER_UPGRADE:
+    enabled: true
+    list:
+      - bcsshowcase
+      - business:businessID
 etcd:
   endpoints: ""
   ca: ""

@@ -353,7 +353,7 @@ type ClusterManager interface {
 	// AddSubnetsToCluster cluster add subnet
 	AddSubnetsToCluster(ctx context.Context, subnet *proto.SubnetSource, opt *AddSubnetsToClusterOption) error
 	// AppendCloudNodeInfo append cloud node detailed info
-	AppendCloudNodeInfo(ctx context.Context, nodes []*proto.ClusterNode, opt *CommonOption) error
+	AppendCloudNodeInfo(ctx context.Context, cluster *proto.Cluster, nodes []*proto.ClusterNode, opt *CommonOption) error
 	// CheckIfGetNodesFromCluster check cluster if can get nodes from k8s
 	CheckIfGetNodesFromCluster(ctx context.Context, cluster *proto.Cluster, nodes []*proto.ClusterNode) bool
 
@@ -364,6 +364,13 @@ type ClusterManager interface {
 	CheckClusterNetworkStatus(cloudID string, opt *CheckClusterNetworkStatusOption) (bool, error)
 	// CheckHighAvailabilityMasterNodes check master nodes high availability
 	CheckHighAvailabilityMasterNodes(cls *proto.Cluster, nodes []*proto.Node, opt *CheckHaMasterNodesOption) error
+
+	// GetClusterVersionInfo get cluster available upgrade version info (major and patch) according cloudprovider
+	GetClusterVersionInfo(ctx context.Context, opt *CommonOption, clusterID string) (clusterVersionInfo *ClusterVersionInfo, err error)
+	// GetNodesVersionUpgradeInfo get specified nodes available upgrade version info according cloudprovider
+	GetNodesVersionUpgradeInfo(ctx context.Context, opt *CommonOption, clusterID string, instanceIDs []string) (nodeVersionInfo *NodeVersionUpgradeInfo, err error)
+	// UpgradeNode upgrade specified cluster nodes to target version according cloudprovider
+	UpgradeNode(cls *proto.Cluster, opt *UpgradeNodeOption) (*proto.Task, error)
 }
 
 // NodeGroupManager cloud interface for nodegroup management
@@ -528,4 +535,11 @@ type TaskManager interface {
 	// BuildDeleteExternalNodeFromCluster remove external node from cluster
 	BuildDeleteExternalNodeFromCluster(
 		group *proto.NodeGroup, nodes []*proto.Node, opt *DeleteExternalNodesOption) (*proto.Task, error)
+
+	// BuildUpgradeClusterTask upgrade cluster control plane by different cloud provider
+	BuildUpgradeClusterTask(cls *proto.Cluster, opt *UpgradeClusterOption) (*proto.Task, error)
+	// BuildUpgradeNodeTask upgrade specified cluster nodes by different cloud provider
+	BuildUpgradeNodeTask(cls *proto.Cluster, nodes []*proto.Node, opt *UpgradeNodeOption) (*proto.Task, error)
+	// BuildUpgradeClusterAllTask one-click upgrade cluster nodes by different cloud provider
+	BuildUpgradeClusterAllTask(cls *proto.Cluster, nodes []*proto.Node, opt *UpgradeClusterAllOption) (*proto.Task, error)
 }

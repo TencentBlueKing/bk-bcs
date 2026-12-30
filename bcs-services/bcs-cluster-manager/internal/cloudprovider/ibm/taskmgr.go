@@ -142,6 +142,21 @@ func (t *TaskManager) BuildSwitchClusterNetworkTask(cls *proto.Cluster, subnet *
 	return nil, cloudprovider.ErrCloudNotImplemented
 }
 
+// BuildUpgradeClusterTask upgrade cluster control plane (not implemented)
+func (t *TaskManager) BuildUpgradeClusterTask(cls *proto.Cluster, opt *cloudprovider.UpgradeClusterOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// BuildUpgradeNodeTask upgrade specified cluster nodes (not implemented)
+func (t *TaskManager) BuildUpgradeNodeTask(cls *proto.Cluster, nodes []*proto.Node, opt *cloudprovider.UpgradeNodeOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// BuildUpgradeClusterAllTask one-click upgrade cluster nodes (not implemented)
+func (t *TaskManager) BuildUpgradeClusterAllTask(cls *proto.Cluster, nodes []*proto.Node, opt *cloudprovider.UpgradeClusterAllOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
 // BuildAddExternalNodeToCluster build add external node to cluster task
 func (t *TaskManager) BuildAddExternalNodeToCluster(group *proto.NodeGroup, nodes []*proto.Node,
 	opt *cloudprovider.AddExternalNodesOption) (*proto.Task, error) {

@@ -75,6 +75,7 @@ var (
 	clusterK8sVersion      = "CM.cluster.ClusterK8sVersion"
 	clusterProvider        = "CM.cluster.ClusterProvider"
 	clusterImageId         = "CM.cluster.ClusterImageId"
+	clusterTargetVersion   = "CM.cluster.TargetVersion"
 
 	// node render info
 	// NOCC:gas/crypto(误报)

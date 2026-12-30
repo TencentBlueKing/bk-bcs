@@ -24,6 +24,7 @@ import (
 
 	"github.com/Tencent/bk-bcs/bcs-common/common/blog"
 	cvm "github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/cvm/v20170312"
+	tke "github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/tke/v20180525"
 
 	proto "github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/api/clustermanager"
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider"
@@ -875,4 +876,213 @@ func listCMDBInstIDByIps(ctx context.Context, ips []string) (map[string]string, 
 	}
 
 	return ipToInstID, nil
+}
+
+// GenerateNodeUpgradeType 根据当前版本和目标版本生成节点升级类型
+func GenerateNodeUpgradeType(ctx context.Context, nodeVersion, targetVersion string) string {
+	taskID := cloudprovider.GetTaskIDFromContext(ctx)
+
+	nodeMaj, nodeMin, nodeErr := parseK8sVersion(nodeVersion)
+	tarMaj, tarMin, tarErr := parseK8sVersion(targetVersion)
+	if nodeErr != nil || tarErr != nil {
+		blog.Errorf("GenerateNodeUpgradeType[%s] parse version failed, nodeVersion[%s] targetVersion[%s]",
+			taskID, nodeVersion, targetVersion)
+		return ""
+	}
+
+	// 目标版本必须不早于当前版本
+	if tarMaj < nodeMaj || (tarMaj == nodeMaj && tarMin < nodeMin) {
+		blog.Errorf("GenerateNodeUpgradeType[%s] targetVersion[%s] is lower than nodeVersion[%s]",
+			taskID, targetVersion, nodeVersion)
+		return ""
+	}
+
+	// 仅补丁版本(patch)差异, 使用小版本热升级; 否则使用大版本原地升级
+	if tarMaj == nodeMaj && tarMin == nodeMin {
+		return "hot"
+	}
+	return "major"
+}
+
+// parseK8sVersion 解析 k8s 版本号(形如 v1.20.3 或 1.20.3), 返回 major/minor 和错误
+func parseK8sVersion(version string) (int, int, error) {
+	v := strings.TrimPrefix(version, "v")
+	parts := strings.Split(v, ".")
+	if len(parts) < 2 {
+		return 0, 0, fmt.Errorf("invalid version format: %s", version)
+	}
+	maj, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return 0, 0, err
+	}
+	min, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return 0, 0, err
+	}
+	return maj, min, nil
+}
+
+// UpgradeClusterInstances 升级指定集群的节点实例
+func UpgradeClusterInstances(ctx context.Context, info *cloudprovider.CloudDependBasicInfo,
+	nodeIDs []string, nodeUpgradeType string,
+	operation string, maxNotReadyPercent float64, upgradeRunTime bool) error {
+	taskID := cloudprovider.GetTaskIDFromContext(ctx)
+
+	if info == nil || info.CmOption == nil {
+		return fmt.Errorf("UpgradeClusterInstances failed: cloud depend basic info is empty")
+	}
+	if len(nodeIDs) == 0 {
+		return fmt.Errorf("UpgradeClusterInstances failed: nodeIDs is empty")
+	}
+	if len(nodeUpgradeType) == 0 {
+		return fmt.Errorf("UpgradeClusterInstances failed: nodeUpgradeType is empty")
+	}
+
+	tkeCli, err := api.NewTkeClient(info.CmOption)
+	if err != nil {
+		blog.Errorf("UpgradeClusterInstances[%s] NewTkeClient failed: %v", taskID, err)
+		return err
+	}
+
+	input := &api.UpgradeClusterInstancesInput{
+		ClusterID:          info.Cluster.SystemID,
+		InstanceIDs:        nodeIDs,
+		Operation:          operation,
+		UpgradeType:        nodeUpgradeType,
+		SkipPreCheck:       false,
+		MaxNotReadyPercent: maxNotReadyPercent,
+		UpgradeRunTime:     upgradeRunTime,
+	}
+
+	// reset 大版本重装升级需要 ResetParam, 复用节点当前已有的配置信息
+	if nodeUpgradeType == upgradeTypeReset {
+		resetParam, resetErr := generateUpgradeNodeResetParam(ctx, info, nodeIDs)
+		if resetErr != nil {
+			blog.Errorf("UpgradeClusterInstances[%s] generateUpgradeNodeResetParam failed, %s", taskID, resetErr.Error())
+			return resetErr
+		}
+		if resetParam != nil {
+			input.ResetParam = resetParam
+		}
+	}
+
+	resp, err := tkeCli.UpgradeClusterInstances(input)
+	if err != nil {
+		blog.Errorf("UpgradeClusterInstances[%s] UpgradeClusterInstances failed, %s", taskID, err.Error())
+		if strings.Contains(err.Error(), "TASK_ALREADY_RUNNING") {
+			return fmt.Errorf("upgrade cluster instances failed, clusterID[%s], err: TASK_ALREADY_RUNNING",
+				info.Cluster.ClusterID)
+		}
+		return fmt.Errorf("upgrade cluster instances failed, clusterID[%s]",
+			info.Cluster.ClusterID)
+	}
+	// check response
+	if resp == nil || resp.Response == nil {
+		blog.Errorf("UpgradeClusterInstances[%s] but lost response information", info.Cluster.ClusterID)
+		return cloudprovider.ErrCloudLostResponse
+	}
+
+	blog.Infof("RequestId[%s] tke client UpgradeClusterInstances[%s] instanceIDs[%v] success",
+		resp.Response.RequestId, info.Cluster.ClusterID, nodeIDs)
+
+	blog.Infof("UpgradeClusterInstances[%s] cluster[%s] instanceIDs[%v] upgradeType[%s] operation[%s] success",
+		taskID, info.Cluster.ClusterID, nodeIDs, nodeUpgradeType, operation)
+
+	return nil
+}
+
+// upgradeTypeReset reset 大版本重装升级类型
+const upgradeTypeReset = "reset"
+
+// generateUpgradeNodeResetParam 复用节点当前已有的配置信息构建 ResetParam
+// 这里查询节点当前的 InstanceAdvancedSettings / SecurityGroupIds / LoginSettings 并复用
+func generateUpgradeNodeResetParam(ctx context.Context, info *cloudprovider.CloudDependBasicInfo,
+	nodeIDs []string) (*tke.UpgradeNodeResetParam, error) {
+	taskID := cloudprovider.GetTaskIDFromContext(ctx)
+	if info.Cluster == nil {
+		return nil, fmt.Errorf("generateUpgradeNodeResetParam failed: cluster is empty")
+	}
+
+	resetParam := &tke.UpgradeNodeResetParam{}
+
+	// 1. 查询 TKE 集群实例, 复用节点当前 InstanceAdvancedSettings(节点标签/污点/数据盘等)
+	tkeCli, err := api.NewTkeClient(info.CmOption)
+	if err != nil {
+		blog.Errorf("generateUpgradeNodeResetParam[%s] NewTkeClient failed: %v", taskID, err)
+		return nil, err
+	}
+	tkeInstances, err := tkeCli.QueryTkeClusterInstances(&api.DescribeClusterInstances{
+		ClusterID:   info.Cluster.SystemID,
+		InstanceIDs: nodeIDs,
+		Limit:       int64(len(nodeIDs)),
+	})
+	if err != nil {
+		blog.Errorf("generateUpgradeNodeResetParam[%s] QueryTkeClusterInstances failed: %v", taskID, err)
+		return nil, err
+	}
+	for _, ins := range tkeInstances {
+		if ins.InstanceAdvancedSettings != nil {
+			resetParam.InstanceAdvancedSettings = ins.InstanceAdvancedSettings
+			break
+		}
+	}
+
+	// 2. 查询 CVM 实例, 复用节点当前 SecurityGroupIds / LoginSettings
+	cvmCli, err := api.GetCVMClient(info.CmOption)
+	if err != nil {
+		blog.Errorf("generateUpgradeNodeResetParam[%s] GetCVMClient failed: %v", taskID, err)
+		return nil, err
+	}
+	cvmInstances, err := cvmCli.GetInstancesByID(nodeIDs)
+	if err != nil {
+		blog.Errorf("generateUpgradeNodeResetParam[%s] GetInstancesByID failed: %v", taskID, err)
+		return nil, err
+	}
+	for _, ins := range cvmInstances {
+		if len(ins.SecurityGroupIds) > 0 {
+			resetParam.SecurityGroupIds = ins.SecurityGroupIds
+		}
+		if ins.LoginSettings != nil {
+			// cvm.LoginSettings 与 tke.LoginSettings 类型不同, 需逐字段转换复用
+			resetParam.LoginSettings = &tke.LoginSettings{
+				Password:       ins.LoginSettings.Password,
+				KeyIds:         ins.LoginSettings.KeyIds,
+				KeepImageLogin: ins.LoginSettings.KeepImageLogin,
+			}
+		}
+		break
+	}
+
+	blog.Infof("generateUpgradeNodeResetParam[%s] cluster[%s] instanceIDs[%v] build resetParam success",
+		taskID, info.Cluster.ClusterID, nodeIDs)
+
+	return resetParam, nil
+}
+
+// CheckUpgradeInstanceProgress 查询集群节点升级进度
+func CheckUpgradeInstanceProgress(ctx context.Context, info *cloudprovider.CloudDependBasicInfo,
+	nodeIDs []string) (*tke.GetUpgradeInstanceProgressResponse, error) {
+	taskID := cloudprovider.GetTaskIDFromContext(ctx)
+
+	if info == nil || info.CmOption == nil {
+		return nil, fmt.Errorf("CheckUpgradeInstanceProgress failed: cloud depend basic info is empty")
+	}
+
+	tkeCli, err := api.NewTkeClient(info.CmOption)
+	if err != nil {
+		blog.Errorf("CheckUpgradeInstanceProgress[%s] NewTkeClient failed: %v", taskID, err)
+		return nil, err
+	}
+
+	input := &api.GetUpgradeInstanceProgressInput{
+		ClusterID: info.Cluster.SystemID,
+		Limit:     int64(len(nodeIDs)),
+	}
+	progress, err := tkeCli.GetUpgradeInstanceProgress(input)
+	if err != nil {
+		blog.Errorf("CheckUpgradeInstanceProgress[%s] GetUpgradeInstanceProgress failed, %s", taskID, err.Error())
+		return nil, err
+	}
+
+	return progress, nil
 }

@@ -1701,6 +1701,49 @@ service ClusterManager {
       summary    : "修改模板配置"
     };
   }
+
+  rpc GetClusterVersion(GetClusterVersionRequest) returns (GetClusterVersionResponse) {
+    option (google.api.http) = {
+      get : "/clustermanager/v1/clusters/{clusterID}/version"
+    };
+    option (grpc.gateway.protoc_gen_swagger.options.openapiv2_operation) = {
+      description : "获取集群版本（当前版本 + 可升级版本）"
+      summary    : "获取集群版本"
+    };
+  }
+
+  rpc UpgradeCluster(UpgradeClusterRequest) returns (UpgradeClusterResponse) {
+    option (google.api.http) = {
+      post : "/clustermanager/v1/clusters/{clusterID}/upgrade/cluster"
+      body : "*"
+    };
+    option (grpc.gateway.protoc_gen_swagger.options.openapiv2_operation) = {
+      description : "控制面升级"
+      summary    : "控制面升级"
+    };
+  }
+
+  rpc UpgradeNode(UpgradeNodeRequest) returns (UpgradeNodeResponse) {
+    option (google.api.http) = {
+      post : "/clustermanager/v1/clusters/{clusterID}/upgrade/nodes"
+      body : "*"
+    };
+    option (grpc.gateway.protoc_gen_swagger.options.openapiv2_operation) = {
+      description : "集群节点升级"
+      summary    : "集群节点升级"
+    };
+  }
+
+  rpc UpgradeClusterAll(UpgradeClusterAllRequest) returns (UpgradeClusterAllResponse) {
+    option (google.api.http) = {
+      post : "/clustermanager/v1/clusters/{clusterID}/upgrade/all"
+      body : "*"
+    };
+    option (grpc.gateway.protoc_gen_swagger.options.openapiv2_operation) = {
+      description : "一键升级集群节点"
+      summary    : "一键升级集群节点"
+    };
+  }
 }
 message Cluster {
   option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
@@ -2145,7 +2188,7 @@ message ClusterBasicSetting {
   }];
   UpgradePolicy upgradePolicy = 10[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
     title: "upgradePolicy",
-    description: "集群升级策略"
+description: "控制面升级策略"
   }];
 }
 
@@ -2458,6 +2501,14 @@ message ClusterMgr {
   repeated ManagedConfig managedConfig = 9[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
     title: "managedConfig",
     description: "托管集群规格配置,目前适用于TKE"
+  }];
+  Action upgradeCluster = 10[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "upgradeCluster",
+description: "控制面升级时相关自动化流程定义"
+  }];
+  Action upgradeNodeAction = 11[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "upgradeNodeAction",
+    description: "集群节点升级时相关自动化流程定义"
   }];
 }
 
@@ -3786,6 +3837,11 @@ message CloudConfigInfo {
     (grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
       title: "createClusterNodesLimit",
       description: "创建集群时最大添加节点数"
+    }];
+  repeated string whiteClusterUpgradeAllName = 13[
+    (grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+      title: "whiteClusterUpgradeAllName",
+      description: "允许一键升级集群节点的名单"
     }];
 }
 
@@ -6839,7 +6895,7 @@ message UpdateClusterReq {
    string status = 15[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
     title: "status",
     description: "集群状态，可能状态CREATING，RUNNING，DELETING，FALURE，INITIALIZATION，DELETED"
-  }, (validate.rules).string = {in: ["INITIALIZATION", "RUNNING", "CREATE-FAILURE", "CONNECT-FAILURE", "IMPORT-FAILURE", "DELETING","DELETED","DELETE-FAILURE", ""]}];
+  }, (validate.rules).string = {in: ["INITIALIZATION", "RUNNING", "CREATE-FAILURE", "CONNECT-FAILURE", "IMPORT-FAILURE", "DELETING","DELETED","DELETE-FAILURE", "UPGRADE-FAILURE", ""]}];
   map<string, BKOpsPlugin> bcsAddons = 17[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
     title: "bcsAddons",
     description: "创建集群时进行BCS内置插件安装，该信息会索引云上默认配置信息进行对比与补充，如果填写错误直接报错"
@@ -7275,7 +7331,7 @@ message UpdateNodeRequest {
       title : "status",
       description : "更新节点状态(INITIALIZATION/RUNNING/DELETING/ADD-FAILURE/REMOVE-FAILURE)"
     },
-    (validate.rules).string = {in: ["INITIALIZATION", "RUNNING", "DELETING", "ADD-FAILURE", "REMOVE-FAILURE"]}
+    (validate.rules).string = {in: ["INITIALIZATION", "RUNNING", "DELETING", "ADD-FAILURE", "REMOVE-FAILURE", "UPGRADE-FAILURE"]}
   ];
   string nodeGroupID = 3 [
     (grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
@@ -7973,7 +8029,7 @@ message ListClusterReq {
   string status = 13[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
     title: "status", 
     description: "集群状态，可能状态CREATING，RUNNING，DELETING，FALURE，INITIALIZATION，DELETED"
-  }, (validate.rules).string = {in: ["CREATING", "RUNNING", "DELETING", "FALURE", "INITIALIZATION", "DELETED", ""]}
+  }, (validate.rules).string = {in: ["CREATING", "RUNNING", "DELETING", "FAILURE", "INITIALIZATION", "DELETED", "UPGRADING", "UPGRADE-FAILURE", ""]}
   ];
   uint32 offset = 14 [
     (grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
@@ -8103,8 +8159,8 @@ message ListClusterV2Req {
   string status = 9[
     (grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
       title: "status",
-      description: "集群状态，可能状态CREATING，RUNNING，DELETING，FALURE，INITIALIZATION，DELETED"
-    }, (validate.rules).string = {in: ["CREATING", "RUNNING", "DELETING", "FALURE", "INITIALIZATION", "DELETED", ""]}];
+      description: "集群状态，可能状态CREATING，RUNNING，DELETING，FAILURE，INITIALIZATION，DELETED"
+    }, (validate.rules).string = {in: ["CREATING", "RUNNING", "DELETING", "FAILURE", "INITIALIZATION", "DELETED", "UPGRADING", "UPGRADE-FAILURE", ""]}];
   string systemID = 10 [
     (grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
       title : "systemID",
@@ -8443,6 +8499,14 @@ message ClusterNode {
   string nodeTemplateName = 32[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
     title: "nodeTemplateName",
     description: "节点模板名称"
+  }];
+  string nodeVersion = 33[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "RuntimeVersion",
+    description: "节点版本"
+  }];
+  string containerRuntime = 34[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "containerRuntime",
+    description: "运行时"
   }];
 }
 
@@ -16603,5 +16667,369 @@ message UpdateTemplateConfigResponse {
   bool result = 3 [(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
     title : "result",
     description : "返回操作结果"
+  }];
+}
+
+message ClusterVersionInfo {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "ClusterVersionInfo"
+      description : "集群（master）版本升级信息"
+    }
+  };
+  string version = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "version",
+    description: "当前版本号列表"
+  }];
+  bool canUpgrade = 2[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "canUpgrade",
+    description: "集群是否可升级"
+  }];
+  string availableUpgradeMajorVersion = 3[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "availableUpgradeVersion",
+    description: "集群可升级到的Major目标版本"
+  }];
+  string availableUpgradePatchVersion = 4[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "availableUpgradeVersion",
+    description: "集群可升级到的Patch目标版本"
+  }];
+  string upgradeMajorBlockReason = 5[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "upgradeMajorBlockReason",
+    description: "Major目标版本不可升级原因"
+  }];
+  string upgradePatchBlockReason = 6[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "upgradePatchBlockReason",
+    description: "Patch目标版本不可升级原因"
+  }];
+}
+
+message NodeVersionInfo {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "NodeVersionUInfo"
+      description : "节点（worker）版本升级信息"
+    }
+  };
+  string nodeIP = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "nodeIP",
+    description: "节点IP"
+  }];
+  string nodeID = 2[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "nodeID",
+    description: "节点ID"
+  }];
+  string version = 3[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "version",
+    description: "该组节点当前版本号"
+  }];
+  bool canUpgrade = 4[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "canUpgrade",
+    description: "集群节点是否可升级"
+  }];
+  string availableUpgradeVersion = 5[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "availableUpgradeVersion",
+    description: "节点可升级到的目标版本"
+  }];
+  string upgradeBlockReason = 6[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "upgradeBlockReason",
+    description: "目标版本不可升级原因"
+  }];
+}
+
+message ClusterVersionUpgradeInfo {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "ClusterVersionUpgradeInfo"
+      description : "控制面升级信息"
+    }
+  };
+  string clusterID = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "clusterID",
+    description: "BCS内部使用集群ID，格式为BCS-K8S-XXXXX"
+  }]; // BCS内部使用集群ID，格式为BCS-K8S-XXXXX
+  ClusterVersionInfo ClusterVersionInfo = 2[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "ClusterVersionInfo",
+    description: "集群（master）版本升级信息"
+  }]; // 集群（master）版本信息
+  repeated NodeVersionInfo NodeVersionInfo = 3[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "ClusterVersionInfo",
+    description: "节点（worker）版本升级列表"
+  }]; // 节点（worker）版本信息
+}
+
+message UpgradeNodeInfo {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "UpgradeNodeInfo"
+      description : "集群节点升级返回信息"
+    }
+  };
+  Task task = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "task",
+    description: "返回的任务"
+  }];
+}
+
+message GetClusterVersionRequest {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "GetClusterVersionRequest"
+      description : "获取集群版本请求"
+      required : [ "clusterID" ]
+    }
+  };
+  string clusterID = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "clusterID",
+    description: "集群ID"
+  }]; // 集群ID
+}
+
+message GetClusterVersionResponse {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "GetClusterVersionResponse"
+      description : "获取集群版本返回"
+      required : [ "code", "message", "data" ]
+    }
+  };
+  uint32 code = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "code",
+    description: "返回错误码"
+  }]; // 返回错误码
+  string message = 2[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "message",
+    description: "返回错误信息"
+  }]; // 返回错误信息
+  bool result = 3[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "result",
+    description: "返回结果"
+  }]; // 返回结果
+  ClusterVersionUpgradeInfo data = 4[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "data",
+    description: "集群版本信息"
+  }]; // 集群版本信息
+}
+
+message UpgradeClusterRequest {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "UpgradeClusterRequest"
+description : "控制面升级请求"
+      required : [ "clusterID", "targetVersion" ]
+    }
+  };
+  string clusterID = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "clusterID",
+    description: "集群ID"
+  }]; // 集群ID
+  string currentVersion = 2[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "currentVersion",
+    description: "当前版本"
+  }]; // 当前版本
+  string targetVersion = 3[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "targetVersion",
+    description: "需要升级的版本（必填）"
+  }]; // 需要升级的版本（必填）
+  string operator = 4[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "operator",
+    description: "操作者"
+  }]; // 操作者
+  map<string, string> extraArgs = 5[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "extraArgs",
+    description: "额外自定义参数"
+  }]; // 额外自定义参数
+}
+
+message UpgradeClusterResponse {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "UpgradeClusterResponse"
+description : "控制面升级返回"
+      required : [ "code", "message", "data" ]
+    }
+  };
+  uint32 code = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "code",
+    description: "返回错误码"
+  }]; // 返回错误码
+  string message = 2[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "message",
+    description: "返回错误信息"
+  }]; // 返回错误信息
+  bool result = 3[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "result",
+    description: "返回结果"
+  }]; // 返回结果
+  UpgradeClusterInfo data = 4[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "data",
+    description: "控制面升级返回信息"
+  }]; // 控制面升级返回信息
+}
+
+message UpgradeClusterInfo {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "UpgradeClusterInfo"
+      description : "控制面升级返回信息"
+    }
+  };
+  Task task = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "task",
+    description: "返回的任务"
+  }]; // 返回的任务
+}
+
+message UpgradeNodeItem {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "UpgradeNodeItem"
+      description : "集群节点升级节点信息"
+      required : [ "nodeIP", "nodeVersion" ]
+    }
+  };
+  string nodeIP = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "nodeIP",
+    description: "需要升级的节点IP（必填）"
+  }];
+  string nodeVersion = 2[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "nodeVersion",
+    description: "节点当前版本（必填）"
+  }];
+}
+
+message UpgradeNodeRequest {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "UpgradeNodeRequest"
+      description : "集群节点升级请求"
+      required : [ "clusterID", "nodes", "targetVersion" ]
+    }
+  };
+  string clusterID = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "clusterID",
+    description: "集群ID（必填）"
+  }];
+  repeated UpgradeNodeItem nodes = 2[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "nodes",
+    description: "需要升级的节点列表（必填）"
+  }];
+  string targetVersion = 4[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "targetVersion",
+    description: "需要升级的版本（必填）"
+  }];
+  string operator = 5[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "operator",
+    description: "操作者"
+  }];
+  float maxNotReadyPercent = 6[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "maxNotReadyPercent",
+    description: "升级时最大可容忍的不可用 Pod 比例(0-100), 不设置交由 TKE 默认值"
+  }];
+  bool upgradeRunTime = 7[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "upgradeRunTime",
+    description: "是否升级节点运行时(如 containerd), 默认 false"
+  }];
+}
+
+message UpgradeNodeResponse {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "UpgradeNodeResponse"
+      description : "集群节点升级返回"
+      required : [ "code", "message", "data" ]
+    }
+  };
+  uint32 code = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "code",
+    description: "返回错误码"
+  }];
+  string message = 2[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "message",
+    description: "返回错误信息"
+  }];
+  bool result = 3[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "result",
+    description: "返回结果"
+  }];
+  UpgradeNodeInfo data = 4[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "data",
+    description: "集群节点升级返回信息"
+  }];
+}
+
+message UpgradeClusterAllRequest {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "UpgradeClusterAllRequest"
+      description : "一键升级集群节点(含全部节点)请求, 默认升级全部节点, 不进行版本差异判断"
+      required : [ "clusterID", "targetVersion" ]
+    }
+  };
+  string clusterID = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "clusterID",
+    description: "集群ID"
+  }]; // 集群ID
+  string currentVersion = 2[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "currentVersion",
+    description: "当前版本"
+  }]; // 当前版本
+  string targetVersion = 3[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "targetVersion",
+    description: "需要升级的版本（必填）"
+  }]; // 需要升级的版本（必填）
+  string operator = 4[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "operator",
+    description: "操作者"
+  }]; // 操作者
+  map<string, string> extraArgs = 5[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "extraArgs",
+    description: "额外自定义参数"
+  }]; // 额外自定义参数
+  float maxNotReadyPercent = 6[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "maxNotReadyPercent",
+    description: "升级时最大可容忍的不可用 Pod 比例(0-100), 不设置交由 TKE 默认值"
+  }];
+  bool upgradeRunTime = 7[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "upgradeRunTime",
+    description: "是否升级节点运行时(如 containerd), 默认 false"
+  }];
+}
+
+message UpgradeClusterAllResponse {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "UpgradeClusterAllResponse"
+      description : "一键升级集群节点(含全部节点)返回"
+      required : [ "code", "message", "data" ]
+    }
+  };
+  uint32 code = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "code",
+    description: "返回错误码"
+  }]; // 返回错误码
+  string message = 2[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "message",
+    description: "返回错误信息"
+  }]; // 返回错误信息
+  bool result = 3[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "result",
+    description: "返回结果"
+  }]; // 返回结果
+  UpgradeClusterAllInfo data = 4[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "data",
+    description: "一键升级集群节点返回信息"
+  }]; // 一键升级集群节点返回信息
+}
+
+message UpgradeClusterAllInfo {
+  option (grpc.gateway.protoc_gen_swagger.options.openapiv2_schema) = {
+    json_schema : {
+      title : "UpgradeClusterAllInfo"
+      description : "一键升级集群节点(含全部节点)返回信息"
+    }
+  };
+  Task TaskID = 1[(grpc.gateway.protoc_gen_swagger.options.openapiv2_field) = {
+    title: "TaskID",
+    description: "返回的一键升级集群节点任务ID"
   }];
 }

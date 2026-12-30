@@ -711,7 +711,7 @@ func (c *Cluster) ListProjects(opt *cloudprovider.CommonOption) ([]*proto.CloudP
 
 // AppendCloudNodeInfo append cloud node detailed info
 func (c *Cluster) AppendCloudNodeInfo(ctx context.Context,
-	nodes []*proto.ClusterNode, opt *cloudprovider.CommonOption) error {
+	cluster *proto.Cluster, nodes []*proto.ClusterNode, opt *cloudprovider.CommonOption) error {
 
 	zoneIdMap, zoneMap, err := business.GetZoneInfoByRegion(opt)
 	if err != nil {
@@ -1025,6 +1025,23 @@ func (c *Cluster) UpdateCloudKubeConfig(kubeConfig string,
 func (c *Cluster) CheckHighAvailabilityMasterNodes(cls *proto.Cluster, nodes []*proto.Node,
 	opt *cloudprovider.CheckHaMasterNodesOption) error {
 	return nil
+}
+
+// UpgradeNode upgrade specified cluster nodes to target version
+func (c *Cluster) UpgradeNode(cls *proto.Cluster, opt *cloudprovider.UpgradeNodeOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// GetClusterVersionInfo get cluster available upgrade version info (major and patch) according cloudprovider
+func (c *Cluster) GetClusterVersionInfo(ctx context.Context, opt *cloudprovider.CommonOption, clusterID string) (
+	clusterVersionInfo *cloudprovider.ClusterVersionInfo, err error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// GetNodesVersionUpgradeInfo get specified nodes available upgrade version info according cloudprovider
+func (c *Cluster) GetNodesVersionUpgradeInfo(ctx context.Context, opt *cloudprovider.CommonOption,
+	clusterID string, instanceIDs []string) (nodeVersionInfo *cloudprovider.NodeVersionUpgradeInfo, err error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
 }
 
 func getTkeClusterNetworkType(cluster *tke.Cluster) string {

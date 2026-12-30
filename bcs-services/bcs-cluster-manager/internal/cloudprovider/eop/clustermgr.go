@@ -188,7 +188,7 @@ func (c *Cluster) AddSubnetsToCluster(ctx context.Context, subnet *cmproto.Subne
 
 // AppendCloudNodeInfo append cloud node detailed info
 func (c *Cluster) AppendCloudNodeInfo(ctx context.Context,
-	nodes []*cmproto.ClusterNode, opt *cloudprovider.CommonOption) error {
+	cluster *cmproto.Cluster, nodes []*cmproto.ClusterNode, opt *cloudprovider.CommonOption) error {
 	return nil
 }
 
@@ -220,4 +220,21 @@ func (c *Cluster) UpdateCloudKubeConfig(kubeConfig string,
 func (c *Cluster) CheckHighAvailabilityMasterNodes(cls *cmproto.Cluster, nodes []*cmproto.Node,
 	opt *cloudprovider.CheckHaMasterNodesOption) error {
 	return nil
+}
+
+// UpgradeNode upgrade specified cluster nodes to target version
+func (c *Cluster) UpgradeNode(cls *cmproto.Cluster, opt *cloudprovider.UpgradeNodeOption) (*cmproto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// GetClusterVersionInfo get cluster available upgrade version info (major and patch) according cloudprovider
+func (c *Cluster) GetClusterVersionInfo(ctx context.Context, opt *cloudprovider.CommonOption, clusterID string) (
+	clusterVersionInfo *cloudprovider.ClusterVersionInfo, err error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// GetNodesVersionUpgradeInfo get specified nodes available upgrade version info according cloudprovider
+func (c *Cluster) GetNodesVersionUpgradeInfo(ctx context.Context, opt *cloudprovider.CommonOption,
+	clusterID string, instanceIDs []string) (nodeVersionInfo *cloudprovider.NodeVersionUpgradeInfo, err error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
 }

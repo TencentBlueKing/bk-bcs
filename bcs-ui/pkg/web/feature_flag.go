@@ -29,6 +29,7 @@ type FeatureFlags map[string]bool
 func (s *WebServer) FeatureFlagsHandler(w http.ResponseWriter, r *http.Request) {
 	projectCode := r.URL.Query().Get("projectCode")
 	clusterID := r.URL.Query().Get("clusterID")
+	businessID := r.URL.Query().Get("businessID")
 	conf := config.G.FeatureFlags
 	featureFlags := FeatureFlags{}
 	for k, v := range conf {
@@ -36,7 +37,7 @@ func (s *WebServer) FeatureFlagsHandler(w http.ResponseWriter, r *http.Request) 
 			// if enabled, default is true, list as black list
 			featureFlags[k] = true
 			for _, pattern := range v.List {
-				if matchResource(pattern, projectCode, clusterID) {
+				if matchResourceWithBusiness(pattern, projectCode, clusterID, businessID) {
 					featureFlags[k] = false
 				}
 
@@ -45,7 +46,7 @@ func (s *WebServer) FeatureFlagsHandler(w http.ResponseWriter, r *http.Request) 
 			// if disabled, default is false, list as white list
 			featureFlags[k] = false
 			for _, pattern := range v.List {
-				if matchResource(pattern, projectCode, clusterID) {
+				if matchResourceWithBusiness(pattern, projectCode, clusterID, businessID) {
 					featureFlags[k] = true
 				}
 			}
@@ -85,4 +86,35 @@ func matchCluster(pattern string, clusterID string) bool {
 		return true
 	}
 	return false
+}
+
+func matchResourceWithBusiness(pattern string, projectCode string, clusterID string, businessID string) bool {
+	if strings.HasPrefix(pattern, "business:") {
+		return matchBusinessResource(pattern, clusterID, businessID)
+	}
+
+	return matchResource(pattern, projectCode, clusterID)
+}
+
+func matchBusinessResource(pattern string, clusterID string, businessID string) bool {
+	if businessID == "" {
+		return false
+	}
+
+	patterns := strings.Split(pattern, ":")
+	if len(patterns) == 0 {
+		return false
+	}
+
+	businessPattern := strings.TrimPrefix(patterns[0], "business:")
+	if businessPattern != "*" && businessPattern != businessID {
+		return false
+	}
+
+	if len(patterns) == 1 {
+		return true
+	}
+
+	clusterPattern := patterns[2]
+	return matchCluster(clusterPattern, clusterID)
 }

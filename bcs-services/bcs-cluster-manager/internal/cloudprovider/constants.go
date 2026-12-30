@@ -82,6 +82,13 @@ var (
 
 	// NodeDrainPodTask task
 	NodeDrainPodTask TaskType = "NodeDrainPodTask"
+
+	// UpgradeCluster task
+	UpgradeCluster TaskType = "UpgradeCluster"
+	// UpgradeNode task
+	UpgradeNode TaskType = "UpgradeNode"
+	// UpgradeClusterAll task
+	UpgradeClusterAll TaskType = "UpgradeClusterAll"
 )
 
 // GetTaskType by cloud
@@ -151,6 +158,13 @@ var (
 
 	// NodeDrainPodTaskName task
 	NodeDrainPodTaskName TaskName = "节点驱逐 pod 任务"
+
+	// UpgradeClusterTaskName task
+	UpgradeClusterTaskName TaskName = "升级集群"
+	// UpgradeNodeTaskName task
+	UpgradeNodeTaskName TaskName = "升级集群节点"
+	// UpgradeClusterAllTaskName task
+	UpgradeClusterAllTaskName TaskName = "一键升级集群节点"
 )
 
 // ParamKey xxx
@@ -297,6 +311,8 @@ var (
 	SuccessNodeIDsKey ParamKey = "successNodeIDs"
 	// FailedNodeIDsKey xxx
 	FailedNodeIDsKey ParamKey = "failedNodeIDs"
+	// PendingNodeIDsKey xxx
+	PendingNodeIDsKey ParamKey = "pendingNodeIDs"
 	// FailureNodeIDsKey xxx
 	FailureNodeIDsKey ParamKey = "failureNodeIDs"
 	// TimeoutNodeIDsKey xxx
@@ -395,6 +411,19 @@ var (
 
 	// TenantIdKey tenantId
 	TenantIdKey ParamKey = "tenantId"
+
+	// NodeVersionKey node upgrade current version
+	NodeVersionKey ParamKey = "nodeVersion"
+	// TargetVersionKey node upgrade target version
+	TargetVersionKey ParamKey = "targetVersion"
+	// NodeUpgradeTypeKey node upgrade type
+	NodeUpgradeTypeKey ParamKey = "nodeUpgradeType"
+	// ExtraArgsKey node upgrade extra args
+	ExtraArgsKey ParamKey = "extraArgs"
+	// MaxNotReadyPercentKey 升级时最大可容忍的不可用 Pod 比例
+	MaxNotReadyPercentKey ParamKey = "maxNotReadyPercent"
+	// UpgradeRunTimeKey 是否升级节点运行时
+	UpgradeRunTimeKey ParamKey = "upgradeRunTime"
 )
 
 const (

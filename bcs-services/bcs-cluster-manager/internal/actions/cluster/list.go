@@ -346,7 +346,8 @@ type ListProjectClusterAction struct {
 }
 
 // NewListProjectClusterAction create list action for project cluster
-func NewListProjectClusterAction(model store.ClusterManagerModel, iam iam.PermClient) *ListProjectClusterAction {
+func NewListProjectClusterAction(model store.ClusterManagerModel,
+	_ iam.PermClient) *ListProjectClusterAction {
 	return &ListProjectClusterAction{
 		model: model,
 	}
@@ -799,7 +800,7 @@ func (la *ListNodesInClusterAction) appendCloudNodeInfo() {
 	}
 	cmOption.Region = la.cluster.Region
 
-	err = clsMgr.AppendCloudNodeInfo(la.ctx, la.nodes, cmOption)
+	err = clsMgr.AppendCloudNodeInfo(la.ctx, la.cluster, la.nodes, cmOption)
 	if err != nil {
 		blog.Errorf("ListNodesInClusterAction[%s] AppendCloudNodeInfo failed: %v", la.cluster.ClusterID, err)
 		return

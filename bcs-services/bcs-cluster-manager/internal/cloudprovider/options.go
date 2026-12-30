@@ -295,6 +295,13 @@ type GetClusterOption struct {
 	Cluster *proto.Cluster
 }
 
+// GetClusterVersionOption get cluster available upgrade version option
+type GetClusterVersionOption struct {
+	CommonOption
+	// ClusterID cluster system id in cloud
+	ClusterID string
+}
+
 // ListClusterOption list cluster option
 type ListClusterOption struct {
 	CommonOption
@@ -641,4 +648,67 @@ type EnableClusterAuditOption struct {
 	TopicId           string
 	TopicRegion       string
 	WithoutCollection bool
+}
+
+// UpgradeNodeOption upgrade specified cluster nodes option
+type UpgradeNodeOption struct {
+	CommonOption
+	Cluster       *proto.Cluster
+	Cloud         *proto.Cloud
+	TargetVersion string
+	NodeVersion   string
+	Operator      string
+	Manual        bool
+	IsRetryTask   bool
+	// MaxNotReadyPercent 升级时最大可容忍的不可用 Pod 比例(0-100), 不设置交由 TKE 默认值
+	MaxNotReadyPercent float32
+	// UpgradeRunTime 是否升级节点运行时(如 containerd)
+	UpgradeRunTime bool
+}
+
+// UpgradeClusterOption upgrade cluster control plane option
+type UpgradeClusterOption struct {
+	CommonOption
+	Cluster       *proto.Cluster
+	Cloud         *proto.Cloud
+	TargetVersion string
+	Operator      string
+	// ExtraArgs 集群控制面自定义参数
+	ExtraArgs map[string]string
+	// WorkerNodeIPs 集群 worker 节点 IP 列表（由最上层传入，taskmgr 内部不再查询）
+	WorkerNodeIPs []string
+}
+
+// UpgradeClusterAllOption one-click upgrade cluster nodes option
+type UpgradeClusterAllOption struct {
+	CommonOption
+	Cluster                 *proto.Cluster
+	Cloud                   *proto.Cloud
+	TargetVersion           string
+	NodeVersion             string
+	Operator                string
+	ExtraArgs               map[string]string
+	WorkerNodeIPs           []string
+	IsRetryTask             bool
+	SkipControlPlaneUpgrade bool
+	// MaxNotReadyPercent 升级时最大可容忍的不可用 Pod 比例(0-100), 不设置交由 TKE 默认值
+	MaxNotReadyPercent float32
+	// UpgradeRunTime 是否升级节点运行时(如 containerd)
+	UpgradeRunTime bool
+}
+
+// ClusterVersionInfo cluster available upgrade version info
+type ClusterVersionInfo struct {
+	CurrentVersion     string
+	LatestMajorVersion string
+	LatestPatchVersion string
+}
+
+// NodeVersionUpgradeInfo nodes available upgrade version info
+type NodeVersionUpgradeInfo struct {
+	UnableMajorUpgradeNodes     []string
+	UnablePatchUpgradeNodes     []string
+	NodeCurrentVersion          map[string]string
+	NodeLatestPatchVersion      map[string]string
+	NodeUpgradePatchBlockReason map[string]string
 }

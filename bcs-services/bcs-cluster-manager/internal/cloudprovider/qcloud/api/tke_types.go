@@ -1721,3 +1721,44 @@ type CustomDriver struct {
 	// 自定义GPU驱动地址链接
 	Address string `json:"Address,omitempty" name:"Address"`
 }
+
+// StringSliceToPtrSlice 将 []string 转换为 []*string
+func StringSliceToPtrSlice(in []string) []*string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]*string, 0, len(in))
+	for i := range in {
+		v := in[i]
+		out = append(out, &v)
+	}
+	return out
+}
+
+// CheckInstancesUpgradeAbleFilter 节点过滤条件, Name 可选值: ip、instanceId、hostname、label
+type CheckInstancesUpgradeAbleFilter struct {
+	Name   string
+	Values []string
+}
+
+// CheckInstancesUpgradeAbleInput 检查给定节点列表是否可升级输入参数
+type CheckInstancesUpgradeAbleInput struct {
+	ClusterID   string
+	InstanceIDs []string
+	UpgradeType string
+	Offset      *int64
+	Limit       *int64
+	Filters     []*CheckInstancesUpgradeAbleFilter
+}
+
+// UpdateClusterVersionInput 升级集群输入参数
+type UpdateClusterVersionInput struct {
+	ClusterID             string
+	DstVersion            string
+	KubeAPIServer         []*string
+	KubeControllerManager []*string
+	KubeScheduler         []*string
+	Etcd                  []*string
+	MaxNotReadyPercent    *float64
+	SkipPreCheck          *bool
+}

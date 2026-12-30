@@ -316,6 +316,8 @@ const (
 	ResourceManagerServiceDomain = "resourcemanager.bkbcs.tencent.com"
 	// CreateClusterNodesLimit create cluster nodes limit
 	CreateClusterNodesLimit = 50
+	// ClusterUpgradeNodesLimit cluster upgrade nodes limit
+	ClusterUpgradeNodesLimit = 15
 
 	// ClusterOverlayNetwork overlay
 	ClusterOverlayNetwork = "overlay"
@@ -443,6 +445,10 @@ const (
 	StatusNodeUnknown = "UNKNOWN"
 	// StatusNodeNotReady node not ready
 	StatusNodeNotReady = "NOTREADY"
+	// StatusUpgrading status node upgrading
+	StatusUpgrading = "UPGRADING"
+	// StatusUpgradeFailed status cluster upgrade failed
+	StatusUpgradeFailed = "UPGRADE-FAILURE"
 
 	// NodeChildStatus node child status
 	NodeChildStatus = "child_status"
@@ -696,4 +702,11 @@ const (
 const (
 	// SyncImportClusterLabel 导入集群开启CMDB同步标识，存于cluster.Labels
 	SyncImportClusterLabel = "syncImportCluster"
+)
+
+const (
+	KubeletParams        = "kubelet-params"
+	KubeApiServerParams  = "apiserver-params"
+	KubeControllerParams = "kube-controller-params"
+	KubeSchedulerParams  = "kube-scheduler-params"
 )

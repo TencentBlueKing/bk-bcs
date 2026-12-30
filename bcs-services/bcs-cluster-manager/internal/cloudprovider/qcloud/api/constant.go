@@ -86,3 +86,21 @@ const (
 	// TERMINATING 表示销毁中
 	TERMINATING = "TERMINATING"
 )
+
+// 升级节点实例 LifeState (TKE GetUpgradeInstanceProgress 返回)
+const (
+	// UpgradeInstanceLifeStatePending 还未开始
+	UpgradeInstanceLifeStatePending = "pending"
+	// UpgradeInstanceLifeStateProcess 运行中
+	UpgradeInstanceLifeStateProcess = "process"
+	// UpgradeInstanceLifeStatePaused 已停止
+	UpgradeInstanceLifeStatePaused = "paused"
+	// UpgradeInstanceLifeStatePausing 正在停止
+	UpgradeInstanceLifeStatePausing = "pauing"
+	// UpgradeInstanceLifeStateDone 已完成(成功)
+	UpgradeInstanceLifeStateDone = "done"
+	// UpgradeInstanceLifeStateTimeout 已超时
+	UpgradeInstanceLifeStateTimeout = "timeout"
+	// UpgradeInstanceLifeStateAborted 已取消
+	UpgradeInstanceLifeStateAborted = "aborted"
+)

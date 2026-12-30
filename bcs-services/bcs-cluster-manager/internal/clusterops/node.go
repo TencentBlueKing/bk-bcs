@@ -434,8 +434,55 @@ func (ko *K8SOperator) UpdateNodeTaints(ctx context.Context, clusterID, nodeName
 		_, err = nodeCli.Update(ctx, node, updateOptions)
 	}
 	if err != nil {
-		blog.Errorf("UpdateNodeTaints CreateTwoWayMergePatch[%s] failed: %v", nodeName, err)
+		blog.Infof("UpdateNodeTaints CreateTwoWayMergePatch[%s] failed: %v", nodeName, err)
 	}
 
 	return err
+}
+
+// NodeVersionAndRuntime 节点版本与运行时信息, 数据来源于 kube-apiserver Node.status.nodeInfo
+type NodeVersionAndRuntime struct {
+	// KubeletVersion 节点当前 kubelet 版本, 对应 kubectl jsonpath {.status.nodeInfo.kubeletVersion}
+	KubeletVersion string
+	// ContainerRuntimeVersion 节点运行时版本, 对应 kubectl jsonpath {.status.nodeInfo.containerRuntimeVersion}
+	ContainerRuntimeVersion string
+}
+
+// GetClusterNodesVersionAndRuntime 批量获取集群下多个节点的 kubelet 版本与运行时版本, 以节点名为 key 返回
+func (ko *K8SOperator) GetClusterNodesVersionAndRuntime(ctx context.Context, clusterID string,
+	nodeNames []string) (map[string]*NodeVersionAndRuntime, error) {
+	if ko == nil {
+		return nil, ErrServerNotInit
+	}
+	nameSet := make(map[string]struct{}, len(nodeNames))
+	for _, name := range nodeNames {
+		if len(name) == 0 {
+			continue
+		}
+		nameSet[name] = struct{}{}
+	}
+
+	if len(nameSet) == 0 {
+		return map[string]*NodeVersionAndRuntime{}, nil
+	}
+
+	nodes, err := ko.ListClusterNodes(ctx, clusterID)
+	if err != nil {
+		blog.Errorf("GetClusterNodesVersionAndRuntime ListClusterNodes[%s] failed: %v", clusterID, err)
+		return nil, err
+	}
+
+	result := make(map[string]*NodeVersionAndRuntime, len(nameSet))
+	for i := range nodes {
+		name := nodes[i].Name
+		if _, ok := nameSet[name]; !ok {
+			continue
+		}
+		result[name] = &NodeVersionAndRuntime{
+			KubeletVersion:          nodes[i].Status.NodeInfo.KubeletVersion,
+			ContainerRuntimeVersion: nodes[i].Status.NodeInfo.ContainerRuntimeVersion,
+		}
+	}
+
+	return result, nil
 }

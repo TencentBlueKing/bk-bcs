@@ -332,4 +332,9 @@ var ActionPermissions = map[string]string{
 	"ClusterManager.DeleteTemplateConfig": "", // 内部接口，无须权限校验
 	"ClusterManager.ListTemplateConfig":   "", // 内部接口，无须权限校验
 	"ClusterManager.UpdateTemplateConfig": "", // 内部接口，无须权限校验
+
+	"ClusterManager.GetClusterVersion": cluster.CanViewClusterOperation,
+	"ClusterManager.UpgradeCluster":    cluster.CanManageClusterOperation,
+	"ClusterManager.UpgradeNode":       cluster.CanManageClusterOperation,
+	"ClusterManager.UpgradeClusterAll": "",
 }

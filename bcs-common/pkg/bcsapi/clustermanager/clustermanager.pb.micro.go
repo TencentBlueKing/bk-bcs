@@ -1020,6 +1020,30 @@ func NewClusterManagerEndpoints() []*api.Endpoint {
 			Method:  []string{"PUT"},
 			Handler: "rpc",
 		},
+		{
+			Name:    "ClusterManager.GetClusterVersion",
+			Path:    []string{"/clustermanager/v1/clusters/{clusterID}/version"},
+			Method:  []string{"GET"},
+			Handler: "rpc",
+		},
+		{
+			Name:    "ClusterManager.UpgradeCluster",
+			Path:    []string{"/clustermanager/v1/clusters/{clusterID}/upgrade/cluster"},
+			Method:  []string{"POST"},
+			Handler: "rpc",
+		},
+		{
+			Name:    "ClusterManager.UpgradeNode",
+			Path:    []string{"/clustermanager/v1/clusters/{clusterID}/upgrade/nodes"},
+			Method:  []string{"POST"},
+			Handler: "rpc",
+		},
+		{
+			Name:    "ClusterManager.UpgradeClusterAll",
+			Path:    []string{"/clustermanager/v1/clusters/{clusterID}/upgrade/all"},
+			Method:  []string{"POST"},
+			Handler: "rpc",
+		},
 	}
 }
 
@@ -1222,6 +1246,10 @@ type ClusterManagerService interface {
 	DeleteTemplateConfig(ctx context.Context, in *DeleteTemplateConfigRequest, opts ...client.CallOption) (*DeleteTemplateConfigResponse, error)
 	ListTemplateConfig(ctx context.Context, in *ListTemplateConfigRequest, opts ...client.CallOption) (*ListTemplateConfigResponse, error)
 	UpdateTemplateConfig(ctx context.Context, in *UpdateTemplateConfigRequest, opts ...client.CallOption) (*UpdateTemplateConfigResponse, error)
+	GetClusterVersion(ctx context.Context, in *GetClusterVersionRequest, opts ...client.CallOption) (*GetClusterVersionResponse, error)
+	UpgradeCluster(ctx context.Context, in *UpgradeClusterRequest, opts ...client.CallOption) (*UpgradeClusterResponse, error)
+	UpgradeNode(ctx context.Context, in *UpgradeNodeRequest, opts ...client.CallOption) (*UpgradeNodeResponse, error)
+	UpgradeClusterAll(ctx context.Context, in *UpgradeClusterAllRequest, opts ...client.CallOption) (*UpgradeClusterAllResponse, error)
 }
 
 type clusterManagerService struct {
@@ -2876,6 +2904,46 @@ func (c *clusterManagerService) UpdateTemplateConfig(ctx context.Context, in *Up
 	return out, nil
 }
 
+func (c *clusterManagerService) GetClusterVersion(ctx context.Context, in *GetClusterVersionRequest, opts ...client.CallOption) (*GetClusterVersionResponse, error) {
+	req := c.c.NewRequest(c.name, "ClusterManager.GetClusterVersion", in)
+	out := new(GetClusterVersionResponse)
+	err := c.c.Call(ctx, req, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *clusterManagerService) UpgradeCluster(ctx context.Context, in *UpgradeClusterRequest, opts ...client.CallOption) (*UpgradeClusterResponse, error) {
+	req := c.c.NewRequest(c.name, "ClusterManager.UpgradeCluster", in)
+	out := new(UpgradeClusterResponse)
+	err := c.c.Call(ctx, req, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *clusterManagerService) UpgradeNode(ctx context.Context, in *UpgradeNodeRequest, opts ...client.CallOption) (*UpgradeNodeResponse, error) {
+	req := c.c.NewRequest(c.name, "ClusterManager.UpgradeNode", in)
+	out := new(UpgradeNodeResponse)
+	err := c.c.Call(ctx, req, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *clusterManagerService) UpgradeClusterAll(ctx context.Context, in *UpgradeClusterAllRequest, opts ...client.CallOption) (*UpgradeClusterAllResponse, error) {
+	req := c.c.NewRequest(c.name, "ClusterManager.UpgradeClusterAll", in)
+	out := new(UpgradeClusterAllResponse)
+	err := c.c.Call(ctx, req, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // Server API for ClusterManager service
 
 type ClusterManagerHandler interface {
@@ -3075,6 +3143,10 @@ type ClusterManagerHandler interface {
 	DeleteTemplateConfig(context.Context, *DeleteTemplateConfigRequest, *DeleteTemplateConfigResponse) error
 	ListTemplateConfig(context.Context, *ListTemplateConfigRequest, *ListTemplateConfigResponse) error
 	UpdateTemplateConfig(context.Context, *UpdateTemplateConfigRequest, *UpdateTemplateConfigResponse) error
+	GetClusterVersion(context.Context, *GetClusterVersionRequest, *GetClusterVersionResponse) error
+	UpgradeCluster(context.Context, *UpgradeClusterRequest, *UpgradeClusterResponse) error
+	UpgradeNode(context.Context, *UpgradeNodeRequest, *UpgradeNodeResponse) error
+	UpgradeClusterAll(context.Context, *UpgradeClusterAllRequest, *UpgradeClusterAllResponse) error
 }
 
 func RegisterClusterManagerHandler(s server.Server, hdlr ClusterManagerHandler, opts ...server.HandlerOption) error {
@@ -3243,6 +3315,10 @@ func RegisterClusterManagerHandler(s server.Server, hdlr ClusterManagerHandler, 
 		DeleteTemplateConfig(ctx context.Context, in *DeleteTemplateConfigRequest, out *DeleteTemplateConfigResponse) error
 		ListTemplateConfig(ctx context.Context, in *ListTemplateConfigRequest, out *ListTemplateConfigResponse) error
 		UpdateTemplateConfig(ctx context.Context, in *UpdateTemplateConfigRequest, out *UpdateTemplateConfigResponse) error
+		GetClusterVersion(ctx context.Context, in *GetClusterVersionRequest, out *GetClusterVersionResponse) error
+		UpgradeCluster(ctx context.Context, in *UpgradeClusterRequest, out *UpgradeClusterResponse) error
+		UpgradeNode(ctx context.Context, in *UpgradeNodeRequest, out *UpgradeNodeResponse) error
+		UpgradeClusterAll(ctx context.Context, in *UpgradeClusterAllRequest, out *UpgradeClusterAllResponse) error
 	}
 	type ClusterManager struct {
 		clusterManager
@@ -4232,6 +4308,30 @@ func RegisterClusterManagerHandler(s server.Server, hdlr ClusterManagerHandler, 
 		Method:  []string{"PUT"},
 		Handler: "rpc",
 	}))
+	opts = append(opts, api.WithEndpoint(&api.Endpoint{
+		Name:    "ClusterManager.GetClusterVersion",
+		Path:    []string{"/clustermanager/v1/clusters/{clusterID}/version"},
+		Method:  []string{"GET"},
+		Handler: "rpc",
+	}))
+	opts = append(opts, api.WithEndpoint(&api.Endpoint{
+		Name:    "ClusterManager.UpgradeCluster",
+		Path:    []string{"/clustermanager/v1/clusters/{clusterID}/upgrade/cluster"},
+		Method:  []string{"POST"},
+		Handler: "rpc",
+	}))
+	opts = append(opts, api.WithEndpoint(&api.Endpoint{
+		Name:    "ClusterManager.UpgradeNode",
+		Path:    []string{"/clustermanager/v1/clusters/{clusterID}/upgrade/nodes"},
+		Method:  []string{"POST"},
+		Handler: "rpc",
+	}))
+	opts = append(opts, api.WithEndpoint(&api.Endpoint{
+		Name:    "ClusterManager.UpgradeClusterAll",
+		Path:    []string{"/clustermanager/v1/clusters/{clusterID}/upgrade/all"},
+		Method:  []string{"POST"},
+		Handler: "rpc",
+	}))
 	return s.Handle(s.NewHandler(&ClusterManager{h}, opts...))
 }
 
@@ -4893,4 +4993,20 @@ func (h *clusterManagerHandler) ListTemplateConfig(ctx context.Context, in *List
 
 func (h *clusterManagerHandler) UpdateTemplateConfig(ctx context.Context, in *UpdateTemplateConfigRequest, out *UpdateTemplateConfigResponse) error {
 	return h.ClusterManagerHandler.UpdateTemplateConfig(ctx, in, out)
+}
+
+func (h *clusterManagerHandler) GetClusterVersion(ctx context.Context, in *GetClusterVersionRequest, out *GetClusterVersionResponse) error {
+	return h.ClusterManagerHandler.GetClusterVersion(ctx, in, out)
+}
+
+func (h *clusterManagerHandler) UpgradeCluster(ctx context.Context, in *UpgradeClusterRequest, out *UpgradeClusterResponse) error {
+	return h.ClusterManagerHandler.UpgradeCluster(ctx, in, out)
+}
+
+func (h *clusterManagerHandler) UpgradeNode(ctx context.Context, in *UpgradeNodeRequest, out *UpgradeNodeResponse) error {
+	return h.ClusterManagerHandler.UpgradeNode(ctx, in, out)
+}
+
+func (h *clusterManagerHandler) UpgradeClusterAll(ctx context.Context, in *UpgradeClusterAllRequest, out *UpgradeClusterAllResponse) error {
+	return h.ClusterManagerHandler.UpgradeClusterAll(ctx, in, out)
 }

@@ -273,6 +273,54 @@ func (c *Cluster) GetCluster(cloudID string, opt *cloudprovider.GetClusterOption
 	return updateClusterInfo(cloudID, opt)
 }
 
+// GetClusterVersionInfo get cluster available upgrade version info (major and patch) according cloudprovider
+func (c *Cluster) GetClusterVersionInfo(ctx context.Context, opt *cloudprovider.CommonOption, clusterID string) (
+	clusterVersionInfo *cloudprovider.ClusterVersionInfo, err error) {
+	if opt == nil {
+		return nil, fmt.Errorf("%s GetClusterVersionInfo opt empty", cloudName)
+	}
+	if opt.Account == nil || len(opt.Account.SecretID) == 0 ||
+		len(opt.Account.SecretKey) == 0 || len(opt.Region) == 0 {
+		return nil, fmt.Errorf("%s GetClusterVersionInfo lost credential info", cloudName)
+	}
+	if clusterID == "" {
+		return nil, fmt.Errorf("%s GetClusterVersionInfo clusterID empty", cloudName)
+	}
+
+	info, err := business.GetClusterVersionInfo(ctx, opt, clusterID)
+	if err != nil {
+		return nil, err
+	}
+
+	return &cloudprovider.ClusterVersionInfo{
+		CurrentVersion:     info.CurrentVersion,
+		LatestMajorVersion: info.LatestMajorVersion,
+		LatestPatchVersion: info.LatestPatchVersion,
+	}, nil
+}
+
+// GetNodesVersionUpgradeInfo get specified nodes available upgrade version info according cloudprovider
+func (c *Cluster) GetNodesVersionUpgradeInfo(ctx context.Context, opt *cloudprovider.CommonOption,
+	clusterID string, instanceIDs []string) (nodeVersionInfo *cloudprovider.NodeVersionUpgradeInfo, err error) {
+	if opt == nil {
+		return nil, fmt.Errorf("%s GetNodesVersionUpgradeInfo opt empty", cloudName)
+	}
+	if opt.Account == nil || len(opt.Account.SecretID) == 0 ||
+		len(opt.Account.SecretKey) == 0 || len(opt.Region) == 0 {
+		return nil, fmt.Errorf("%s GetNodesVersionUpgradeInfo lost credential info", cloudName)
+	}
+	if clusterID == "" {
+		return nil, fmt.Errorf("%s GetNodesVersionUpgradeInfo clusterID empty", cloudName)
+	}
+
+	nodesVersionInfo, err := business.GetNodesVersionUpgradeInfo(ctx, opt, clusterID, instanceIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	return nodesVersionInfo, nil
+}
+
 // getCloudCluster get tke cloud cluster
 func getCloudCluster(cloudID string, opt *cloudprovider.CommonOption) (*tke.Cluster, error) {
 	cli, err := api.NewTkeClient(opt)
@@ -821,7 +869,7 @@ func (c *Cluster) ListProjects(opt *cloudprovider.CommonOption) ([]*proto.CloudP
 
 // AppendCloudNodeInfo append cloud node detailed info
 func (c *Cluster) AppendCloudNodeInfo(ctx context.Context,
-	nodes []*proto.ClusterNode, opt *cloudprovider.CommonOption) error {
+	cluster *proto.Cluster, nodes []*proto.ClusterNode, opt *cloudprovider.CommonOption) error {
 
 	zoneIDMap, zoneMap, err := business.GetZoneInfoByRegion(opt)
 	if err != nil {
@@ -1217,6 +1265,11 @@ func (c *Cluster) CheckHighAvailabilityMasterNodes(cls *proto.Cluster, nodes []*
 	}
 
 	return nil
+}
+
+// UpgradeNode upgrade specified cluster nodes to target version
+func (c *Cluster) UpgradeNode(cls *proto.Cluster, opt *cloudprovider.UpgradeNodeOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
 }
 
 // getClusterCidrAvailableIPNum get global router ip num

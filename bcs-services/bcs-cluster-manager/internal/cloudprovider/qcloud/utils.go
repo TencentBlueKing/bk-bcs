@@ -76,6 +76,8 @@ const (
 	switchAutoScalingOptionStatusTemplate = "tke-switch auto scaling option status: %s"
 	// switchClusterNetworkTemplate bk-sops add task template
 	switchClusterNetworkTemplate = "tke-update cluster network: %s"
+	// tkeUpgradeNodeTaskTemplate bk-sops upgrade task template
+	tkeUpgradeNodeTaskTemplate = "tke-upgrade node: %s"
 )
 
 // step task name&method
@@ -287,6 +289,36 @@ var (
 	closeClusterVpcCniStep = cloudprovider.StepInfo{
 		StepMethod: fmt.Sprintf("%s-CloseClusterVpcCniTask", cloudName),
 		StepName:   "关闭集群VPC-CNI网络模式",
+	}
+
+	// check upgrade node and check status
+	upgradeNodeAndCheckStatusStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-UpgradeNodeAndCheckStatusTask", cloudName),
+		StepName:   "升级节点并检查节点升级状态",
+	}
+
+	// upgrade cluster (control plane / master)
+	upgradeClusterStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-UpgradeClusterTask", cloudName),
+		StepName:   "升级集群控制面",
+	}
+
+	// check upgrade cluster status
+	checkUpgradeClusterStatusStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-CheckUpgradeClusterStatusTask", cloudName),
+		StepName:   "检查集群控制面升级状态",
+	}
+
+	// update upgrade nodes status (deferred node/cluster status update, after bk-sops)
+	updateUpgradeNodesStatusStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-UpdateUpgradeNodesStatusTask", cloudName),
+		StepName:   "更新节点升级状态",
+	}
+
+	// update upgrade cluster status (deferred cluster status update, after bk-sops)
+	updateUpgradeClusterStatusStep = cloudprovider.StepInfo{
+		StepMethod: fmt.Sprintf("%s-UpdateUpgradeClusterStatusTask", cloudName),
+		StepName:   "更新集群升级状态",
 	}
 )
 
@@ -1132,4 +1164,83 @@ func (sn *SwitchClusterNetworkTaskOption) BuildClusterCloseVpcCniStep(task *prot
 
 	task.Steps[closeClusterVpcCniStep.StepMethod] = closeVpcCniStep
 	task.StepSequence = append(task.StepSequence, closeClusterVpcCniStep.StepMethod)
+}
+
+// UpgradeClusterTaskOption 升级集群/节点构建step子任务
+type UpgradeClusterTaskOption struct {
+	Cluster            *proto.Cluster
+	Cloud              *proto.Cloud
+	NodeIDs            []string
+	NodeIPs            []string
+	TargetVersion      string
+	NodeVersion        string
+	ExtraArgs          string
+	Operator           string
+	MaxNotReadyPercent float32
+	UpgradeRunTime     bool
+}
+
+// BuildUpgradeNodeAndCheckStatusStep 升级节点并检查节点升级状态
+func (uc *UpgradeClusterTaskOption) BuildUpgradeNodeAndCheckStatusStep(task *proto.Task) {
+	checkStep := cloudprovider.InitTaskStep(upgradeNodeAndCheckStatusStep)
+
+	checkStep.Params[cloudprovider.ClusterIDKey.String()] = uc.Cluster.ClusterID
+	checkStep.Params[cloudprovider.CloudIDKey.String()] = uc.Cloud.CloudID
+	checkStep.Params[cloudprovider.NodeIDsKey.String()] = strings.Join(uc.NodeIDs, ",")
+	checkStep.Params[cloudprovider.NodeIPsKey.String()] = strings.Join(uc.NodeIPs, ",")
+	checkStep.Params[cloudprovider.NodeVersionKey.String()] = uc.NodeVersion
+	checkStep.Params[cloudprovider.TargetVersionKey.String()] = uc.TargetVersion
+	checkStep.Params[cloudprovider.MaxNotReadyPercentKey.String()] =
+		strconv.FormatFloat(float64(uc.MaxNotReadyPercent), 'f', -1, 32)
+	checkStep.Params[cloudprovider.UpgradeRunTimeKey.String()] = strconv.FormatBool(uc.UpgradeRunTime)
+
+	task.Steps[upgradeNodeAndCheckStatusStep.StepMethod] = checkStep
+	task.StepSequence = append(task.StepSequence, upgradeNodeAndCheckStatusStep.StepMethod)
+}
+
+// BuildUpgradeClusterStep 升级集群控制面
+func (uc *UpgradeClusterTaskOption) BuildUpgradeClusterStep(task *proto.Task) {
+	upgradeStep := cloudprovider.InitTaskStep(upgradeClusterStep)
+
+	upgradeStep.Params[cloudprovider.ClusterIDKey.String()] = uc.Cluster.ClusterID
+	upgradeStep.Params[cloudprovider.CloudIDKey.String()] = uc.Cloud.CloudID
+	upgradeStep.Params[cloudprovider.TargetVersionKey.String()] = uc.TargetVersion
+	upgradeStep.Params[cloudprovider.ExtraArgsKey.String()] = uc.ExtraArgs
+
+	task.Steps[upgradeClusterStep.StepMethod] = upgradeStep
+	task.StepSequence = append(task.StepSequence, upgradeClusterStep.StepMethod)
+}
+
+// BuildCheckUpgradeClusterStatusStep 检查集群控制面升级状态
+func (uc *UpgradeClusterTaskOption) BuildCheckUpgradeClusterStatusStep(task *proto.Task) {
+	checkStep := cloudprovider.InitTaskStep(checkUpgradeClusterStatusStep)
+
+	checkStep.Params[cloudprovider.ClusterIDKey.String()] = uc.Cluster.ClusterID
+	checkStep.Params[cloudprovider.CloudIDKey.String()] = uc.Cloud.CloudID
+	checkStep.Params[cloudprovider.TargetVersionKey.String()] = uc.TargetVersion
+
+	task.Steps[checkUpgradeClusterStatusStep.StepMethod] = checkStep
+	task.StepSequence = append(task.StepSequence, checkUpgradeClusterStatusStep.StepMethod)
+}
+
+// BuildUpdateUpgradeNodesStatusStep 更新节点升级状态（置于标准运维之后执行）
+func (uc *UpgradeClusterTaskOption) BuildUpdateUpgradeNodesStatusStep(task *proto.Task) {
+	updateStep := cloudprovider.InitTaskStep(updateUpgradeNodesStatusStep)
+
+	updateStep.Params[cloudprovider.ClusterIDKey.String()] = uc.Cluster.ClusterID
+	updateStep.Params[cloudprovider.CloudIDKey.String()] = uc.Cloud.CloudID
+
+	task.Steps[updateUpgradeNodesStatusStep.StepMethod] = updateStep
+	task.StepSequence = append(task.StepSequence, updateUpgradeNodesStatusStep.StepMethod)
+}
+
+// BuildUpdateUpgradeClusterStatusStep 更新集群升级状态（置于标准运维之后执行）
+func (uc *UpgradeClusterTaskOption) BuildUpdateUpgradeClusterStatusStep(task *proto.Task) {
+	updateStep := cloudprovider.InitTaskStep(updateUpgradeClusterStatusStep)
+
+	updateStep.Params[cloudprovider.ClusterIDKey.String()] = uc.Cluster.ClusterID
+	updateStep.Params[cloudprovider.CloudIDKey.String()] = uc.Cloud.CloudID
+
+	task.Steps[updateUpgradeClusterStatusStep.StepMethod] = updateStep
+	task.StepSequence = append(task.StepSequence, updateUpgradeClusterStatusStep.StepMethod)
 }

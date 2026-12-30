@@ -252,6 +252,8 @@ func (la *ListPermDataAction) listCloudAccount() error {
 
 		cloudAccounts[i].Account.SecretKey = ""
 		cloudAccounts[i].Account.SecretID = ""
+		cloudAccounts[i].Account.ServiceAccountSecret = ""
+		cloudAccounts[i].Account.ClientSecret = ""
 		la.cloudAccountList = append(la.cloudAccountList, cloudAccounts[i])
 	}
 	return nil

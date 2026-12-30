@@ -76,6 +76,13 @@ var (
 	UpdateAutoScalingOptionJob JobType = "update-autoscalingoption"
 	// SwitchAutoScalingOptionStatusJob for switchAutoScalingOptionStatus job
 	SwitchAutoScalingOptionStatusJob JobType = "switch-autoscalingoption-status"
+
+	// UpgradeClusterJob for upgradeCluster job
+	UpgradeClusterJob JobType = "upgrade-cluster"
+	// UpgradeNodeJob for upgradeNode job
+	UpgradeNodeJob JobType = "upgrade-node"
+	// UpgradeClusterAllJob for one-click upgrade cluster (control plane and all nodes) job
+	UpgradeClusterAllJob JobType = "upgrade-cluster-all"
 )
 
 // String xxx
@@ -163,6 +170,18 @@ func (sjr *SyncJobResult) UpdateJobResultStatus(isSuccess bool) error {
 	case AddNodeJob, AddExternalNodeJob:
 		sjr.Status = generateStatusResult(common.StatusRunning, common.StatusAddNodesFailed)
 		return sjr.updateNodesResultStatus(isSuccess)
+	// 升级集群节点
+	case UpgradeNodeJob:
+		sjr.Status = generateStatusResult(common.StatusRunning, common.StatusUpgradeFailed)
+		return sjr.updateNodesResultStatus(isSuccess)
+	// 升级集群控制面
+	case UpgradeClusterJob:
+		sjr.Status = generateStatusResult(common.StatusRunning, common.StatusUpgradeFailed)
+		return sjr.updateClusterResultStatus(isSuccess)
+	// 一键升级集群节点
+	case UpgradeClusterAllJob:
+		sjr.Status = generateStatusResult(common.StatusRunning, common.StatusUpgradeFailed)
+		return sjr.updateClusterResultStatus(isSuccess)
 	// 下架节点
 	case DeleteNodeJob, DeleteExternalNodeJob:
 		sjr.Status = generateStatusResult("", common.StatusRemoveNodesFailed)

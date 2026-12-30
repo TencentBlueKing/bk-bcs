@@ -13,8 +13,10 @@
 package qcloud
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/cloudprovider/qcloud/business"
 	"strconv"
 	"strings"
 	"sync"
@@ -118,6 +120,19 @@ func newtask() *Task {
 	task.works[allocateClusterSubnetStep.StepMethod] = tasks.AllocateClusterSubnetTask
 	task.works[openClusterVpcCniStep.StepMethod] = tasks.OpenClusterVpcCniTask
 	task.works[closeClusterVpcCniStep.StepMethod] = tasks.CloseClusterVpcCniTask
+
+	// upgrade cluster node task
+	task.works[upgradeNodeAndCheckStatusStep.StepMethod] = tasks.UpgradeNodeAndCheckStatusTask
+
+	// upgrade cluster (control plane) task
+	task.works[upgradeClusterStep.StepMethod] = tasks.UpgradeClusterTask
+	task.works[checkUpgradeClusterStatusStep.StepMethod] = tasks.CheckUpgradeClusterStatusTask
+
+	// update upgrade nodes status task (deferred node/cluster status update, after bk-sops)
+	task.works[updateUpgradeNodesStatusStep.StepMethod] = tasks.UpdateUpgradeNodesStatusTask
+
+	// update upgrade cluster status task (deferred cluster status update, after bk-sops)
+	task.works[updateUpgradeClusterStatusStep.StepMethod] = tasks.UpdateUpgradeClusterStatusTask
 
 	return task
 }
@@ -1950,6 +1965,371 @@ func (t *Task) BuildSwitchClusterNetworkTask(
 	task.CurrentStep = task.StepSequence[0]
 	task.CommonParams[cloudprovider.OperatorKey.String()] = opt.Operator
 	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.SwitchClusterNetworkJob.String()
+
+	return task, nil
+}
+
+// BuildUpgradeClusterTask build upgrade cluster task
+func (t *Task) BuildUpgradeClusterTask(cls *proto.Cluster, opt *cloudprovider.UpgradeClusterOption) (*proto.Task, error) {
+	// validate request params
+	if cls == nil {
+		return nil, fmt.Errorf("BuildUpgradeClusterTask cluster info empty")
+	}
+	if opt == nil || opt.Cloud == nil || opt.Operator == "" {
+		return nil, fmt.Errorf("BuildUpgradeClusterTask TaskOptions is lost")
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	task := &proto.Task{
+		TaskID:         uuid.New().String(),
+		TaskType:       cloudprovider.GetTaskType(cloudName, cloudprovider.UpgradeCluster),
+		TaskName:       cloudprovider.UpgradeClusterTaskName.String(),
+		Status:         cloudprovider.TaskStatusInit,
+		Message:        "task initializing",
+		Start:          nowStr,
+		Steps:          make(map[string]*proto.Step),
+		StepSequence:   make([]string, 0),
+		ClusterID:      cls.ClusterID,
+		ProjectID:      cls.ProjectID,
+		Creator:        opt.Operator,
+		Updater:        opt.Operator,
+		LastUpdate:     nowStr,
+		CommonParams:   make(map[string]string),
+		ForceTerminate: false,
+	}
+	taskName := fmt.Sprintf("%s-UpgradeCluster", cls.ClusterID)
+	task.CommonParams[cloudprovider.TaskNameKey.String()] = taskName
+
+	// format master IPs (real master IP list, not dynamic token)
+	masterIPs := cloudprovider.GetClusterMasterIPList(cls)
+
+	// worker node IPs passed in from the upper layer (not queried inside taskmgr)
+	workerIPs := opt.WorkerNodeIPs
+
+	// setting all steps details
+	upgradeTask := &UpgradeClusterTaskOption{
+		Cluster:       cls,
+		Cloud:         opt.Cloud,
+		TargetVersion: opt.TargetVersion,
+		Operator:      opt.Operator,
+	}
+	if len(opt.ExtraArgs) > 0 {
+		if extraArgsBytes, mErr := json.Marshal(opt.ExtraArgs); mErr == nil {
+			upgradeTask.ExtraArgs = string(extraArgsBytes)
+		}
+	}
+
+	// step0: upgrade cluster preAction bk-sops task
+	if opt.Cloud != nil && opt.Cloud.ClusterManagement != nil && opt.Cloud.ClusterManagement.UpgradeCluster != nil {
+		err := template.BuildSopsFactory{
+			StepName: template.SystemClusterBackupCh,
+			Cluster:  cls,
+			Extra: template.ExtraInfo{
+				NodeIPList:      strings.Join(workerIPs, ","),
+				MasterIPList:    strings.Join(masterIPs, ","),
+				TargetVersion:   opt.TargetVersion,
+				TranslateMethod: template.SystemClusterBackup,
+				NodeOperator:    opt.Operator,
+			}}.BuildSopsStep(task, opt.Cloud.ClusterManagement.UpgradeCluster, true)
+		if err != nil {
+			return nil, fmt.Errorf("BuildUpgradeClusterTask BuildBkSopsStepAction failed: %v", err)
+		}
+	}
+
+	// step1. upgrade cluster control plane (master components)
+	upgradeTask.BuildUpgradeClusterStep(task)
+	// step2. check upgrade cluster status
+	upgradeTask.BuildCheckUpgradeClusterStatusStep(task)
+
+	// step3: upgrade cluster postAction bk-sops task
+	if opt.Cloud != nil && opt.Cloud.ClusterManagement != nil && opt.Cloud.ClusterManagement.UpgradeCluster != nil {
+		err := template.BuildSopsFactory{
+			StepName: template.SystemClusterUpgradeCheckReportCH,
+			Cluster:  cls,
+			Extra: template.ExtraInfo{
+				NodeIPList:      strings.Join(workerIPs, ","),
+				MasterIPList:    strings.Join(masterIPs, ","),
+				TargetVersion:   opt.TargetVersion,
+				TranslateMethod: template.SystemClusterUpgradeCheckReport,
+				NodeOperator:    opt.Operator,
+			}}.BuildSopsStep(task, opt.Cloud.ClusterManagement.UpgradeCluster, false)
+		if err != nil {
+			return nil, fmt.Errorf("BuildUpgradeClusterTask BuildBkSopsStepAction failed: %v", err)
+		}
+	}
+
+	// step4: 更新集群升级状态（置于标准运维之后，确保其他所有步骤成功后统一更新集群状态）
+	upgradeTask.BuildUpdateUpgradeClusterStatusStep(task)
+
+	// set common params
+	if len(task.StepSequence) == 0 {
+		return nil, fmt.Errorf("BuildUpgradeClusterTask task StepSequence empty")
+	}
+	task.CurrentStep = task.StepSequence[0]
+	task.CommonParams[cloudprovider.ClusterIDKey.String()] = cls.ClusterID
+	task.CommonParams[cloudprovider.CloudIDKey.String()] = opt.Cloud.CloudID
+	task.CommonParams[cloudprovider.TargetVersionKey.String()] = opt.TargetVersion
+	task.CommonParams[cloudprovider.OperatorKey.String()] = opt.Operator
+	task.CommonParams[cloudprovider.ExtraArgsKey.String()] = upgradeTask.ExtraArgs
+	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.UpgradeClusterJob.String()
+
+	return task, nil
+}
+
+// BuildUpgradeNodeTask build upgrade cluster nodes task
+func (t *Task) BuildUpgradeNodeTask(cls *proto.Cluster, nodes []*proto.Node, // nolint
+	opt *cloudprovider.UpgradeNodeOption) (*proto.Task, error) {
+	// validate request params
+	if cls == nil {
+		return nil, fmt.Errorf("BuildUpgradeNodeTask cluster info empty")
+	}
+	if opt == nil || opt.Cloud == nil || opt.Operator == "" {
+		return nil, fmt.Errorf("BuildUpgradeNodeTask TaskOptions is lost")
+	}
+	if len(nodes) == 0 {
+		return nil, fmt.Errorf("BuildUpgradeNodeTask lost nodes info")
+	}
+
+	// format node IDs / IPs (仅靠 nodes 解析, 由 nodes 的 InnerIP 推导 IP 列表, 失败节点已并入 nodes)
+	nodeIDs := make([]string, 0)
+	nodeIPs := make([]string, 0)
+	for _, node := range nodes {
+		nodeIDs = append(nodeIDs, node.NodeID)
+		if node.InnerIP != "" {
+			nodeIPs = append(nodeIPs, node.InnerIP)
+		}
+	}
+
+	masterIPs := cloudprovider.GetClusterMasterIPList(cls)
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	task := &proto.Task{
+		TaskID:         uuid.New().String(),
+		TaskType:       cloudprovider.GetTaskType(cloudName, cloudprovider.UpgradeNode),
+		TaskName:       cloudprovider.UpgradeNodeTaskName.String(),
+		Status:         cloudprovider.TaskStatusInit,
+		Message:        "task initializing",
+		Start:          nowStr,
+		Steps:          make(map[string]*proto.Step),
+		StepSequence:   make([]string, 0),
+		ClusterID:      cls.ClusterID,
+		ProjectID:      cls.ProjectID,
+		Creator:        opt.Operator,
+		Updater:        opt.Operator,
+		LastUpdate:     nowStr,
+		CommonParams:   make(map[string]string),
+		ForceTerminate: false,
+		NodeIPList:     nodeIPs,
+	}
+	taskName := fmt.Sprintf("%s-UpgradeNode", cls.ClusterID)
+	task.CommonParams[cloudprovider.TaskNameKey.String()] = taskName
+
+	// setting all steps details
+	upgradeTask := &UpgradeClusterTaskOption{
+		Cluster:            cls,
+		Cloud:              opt.Cloud,
+		NodeIDs:            nodeIDs,
+		NodeIPs:            nodeIPs,
+		TargetVersion:      opt.TargetVersion,
+		NodeVersion:        opt.NodeVersion,
+		Operator:           opt.Operator,
+		MaxNotReadyPercent: opt.MaxNotReadyPercent,
+		UpgradeRunTime:     opt.UpgradeRunTime,
+	}
+
+	// step2: upgrade cluster nodes preAction bk-sops task
+	if opt.Cloud != nil && opt.Cloud.ClusterManagement != nil &&
+		opt.Cloud.ClusterManagement.UpgradeNodeAction != nil {
+		err := template.BuildSopsFactory{
+			StepName: template.SystemClusterBackupCh,
+			Cluster:  cls,
+			Extra: template.ExtraInfo{
+				NodeIPList:      strings.Join(nodeIPs, ","),
+				MasterIPList:    strings.Join(masterIPs, ","),
+				TargetVersion:   opt.TargetVersion,
+				TranslateMethod: template.SystemClusterBackup,
+				NodeOperator:    opt.Operator,
+			}}.BuildSopsStep(task, opt.Cloud.ClusterManagement.UpgradeNodeAction, true)
+		if err != nil {
+			return nil, fmt.Errorf("BuildUpgradeNodeTask BuildBkSopsStepAction failed: %v", err)
+		}
+	}
+
+	// step3. check upgrade nodes status
+	upgradeTask.BuildUpgradeNodeAndCheckStatusStep(task)
+
+	// step4: upgrade cluster nodes postAction bk-sops task
+	if opt.Cloud != nil && opt.Cloud.ClusterManagement != nil && opt.Cloud.ClusterManagement.UpgradeNodeAction != nil {
+		err := template.BuildSopsFactory{
+			StepName: template.SystemNodeUpgradeCheckReportCH,
+			Cluster:  cls,
+			Extra: template.ExtraInfo{
+				NodeIPList:      strings.Join(nodeIPs, ","),
+				MasterIPList:    strings.Join(masterIPs, ","),
+				TargetVersion:   opt.TargetVersion,
+				TranslateMethod: template.SystemNodeUpgradeCheckReport,
+				NodeOperator:    opt.Operator,
+			}}.BuildSopsStep(task, opt.Cloud.ClusterManagement.UpgradeNodeAction, false)
+		if err != nil {
+			return nil, fmt.Errorf("BuildUpgradeNodeTask BuildBkSopsStepAction failed: %v", err)
+		}
+	}
+
+	// step6: 更新节点升级状态（置于标准运维之后，确保其他所有步骤成功后统一更新集群/节点状态）
+	upgradeTask.BuildUpdateUpgradeNodesStatusStep(task)
+
+	// set common params
+	if len(task.StepSequence) == 0 {
+		return nil, fmt.Errorf("BuildUpgradeNodeTask task StepSequence empty")
+	}
+	task.CurrentStep = task.StepSequence[0]
+	task.CommonParams[cloudprovider.ClusterIDKey.String()] = cls.ClusterID
+	task.CommonParams[cloudprovider.CloudIDKey.String()] = opt.Cloud.CloudID
+	task.CommonParams[cloudprovider.NodeIDsKey.String()] = strings.Join(nodeIDs, ",")
+	task.CommonParams[cloudprovider.NodeIPsKey.String()] = strings.Join(nodeIPs, ",")
+	task.CommonParams[cloudprovider.NodeVersionKey.String()] = opt.NodeVersion
+	task.CommonParams[cloudprovider.TargetVersionKey.String()] = opt.TargetVersion
+	task.CommonParams[cloudprovider.NodeUpgradeTypeKey.String()] =
+		business.GenerateNodeUpgradeType(context.Background(), opt.NodeVersion, opt.TargetVersion)
+	task.CommonParams[cloudprovider.OperatorKey.String()] = opt.Operator
+	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.UpgradeNodeJob.String()
+
+	return task, nil
+}
+
+// BuildUpgradeClusterAllTask build one-click upgrade cluster nodes task
+func (t *Task) BuildUpgradeClusterAllTask(cls *proto.Cluster, // nolint
+	nodes []*proto.Node,
+	opt *cloudprovider.UpgradeClusterAllOption) (*proto.Task, error) {
+	// validate request params
+	if cls == nil {
+		return nil, fmt.Errorf("BuildUpgradeClusterAllTask cluster info empty")
+	}
+	if opt == nil || opt.Cloud == nil || opt.Operator == "" {
+		return nil, fmt.Errorf("BuildUpgradeClusterAllTask TaskOptions is lost")
+	}
+	if len(opt.WorkerNodeIPs) == 0 && len(nodes) == 0 {
+		return nil, fmt.Errorf("BuildUpgradeClusterAllTask lost worker node ips")
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	task := &proto.Task{
+		TaskID:         uuid.New().String(),
+		TaskType:       cloudprovider.GetTaskType(cloudName, cloudprovider.UpgradeClusterAll),
+		TaskName:       cloudprovider.UpgradeClusterAllTaskName.String(),
+		Status:         cloudprovider.TaskStatusInit,
+		Message:        "task initializing",
+		Start:          nowStr,
+		Steps:          make(map[string]*proto.Step),
+		StepSequence:   make([]string, 0),
+		ClusterID:      cls.ClusterID,
+		ProjectID:      cls.ProjectID,
+		Creator:        opt.Operator,
+		Updater:        opt.Operator,
+		LastUpdate:     nowStr,
+		CommonParams:   make(map[string]string),
+		ForceTerminate: false,
+		NodeIPList:     opt.WorkerNodeIPs,
+	}
+	taskName := fmt.Sprintf("%s-UpgradeClusterAll", cls.ClusterID)
+	task.CommonParams[cloudprovider.TaskNameKey.String()] = taskName
+
+	// format node IDs / IPs from complete node structure (passed by caller, not via opt)
+	nodeIDs := make([]string, 0)
+	nodeIPs := make([]string, 0)
+	for _, node := range nodes {
+		if node.NodeID != "" {
+			nodeIDs = append(nodeIDs, node.NodeID)
+		}
+		if node.InnerIP != "" {
+			nodeIPs = append(nodeIPs, node.InnerIP)
+		}
+	}
+	// 兜底: 若 nodes 为空(历史兼容), 则使用 opt.WorkerNodeIPs 填充 IP 列表
+	if len(nodeIPs) == 0 {
+		nodeIPs = append(nodeIPs, opt.WorkerNodeIPs...)
+	}
+
+	// setting all steps details
+	upgradeTask := &UpgradeClusterTaskOption{
+		Cluster:            cls,
+		Cloud:              opt.Cloud,
+		NodeIDs:            nodeIDs,
+		NodeIPs:            nodeIPs,
+		TargetVersion:      opt.TargetVersion,
+		NodeVersion:        opt.NodeVersion,
+		Operator:           opt.Operator,
+		MaxNotReadyPercent: opt.MaxNotReadyPercent,
+		UpgradeRunTime:     opt.UpgradeRunTime,
+	}
+	if len(opt.ExtraArgs) > 0 {
+		if extraArgsBytes, mErr := json.Marshal(opt.ExtraArgs); mErr == nil {
+			upgradeTask.ExtraArgs = string(extraArgsBytes)
+		}
+	}
+
+	masterIPs := cloudprovider.GetClusterMasterIPList(cls)
+
+	// step2: upgrade cluster nodes preAction bk-sops task
+	if opt.Cloud != nil && opt.Cloud.ClusterManagement != nil &&
+		opt.Cloud.ClusterManagement.UpgradeNodeAction != nil {
+		err := template.BuildSopsFactory{
+			StepName: template.SystemClusterBackupCh,
+			Cluster:  cls,
+			Extra: template.ExtraInfo{
+				NodeIPList:      strings.Join(nodeIPs, ","),
+				MasterIPList:    strings.Join(masterIPs, ","),
+				TargetVersion:   opt.TargetVersion,
+				TranslateMethod: template.SystemClusterBackup,
+				NodeOperator:    opt.Operator,
+			}}.BuildSopsStep(task, opt.Cloud.ClusterManagement.UpgradeNodeAction, true)
+		if err != nil {
+			return nil, fmt.Errorf("BuildUpgradeClusterAllTask BuildBkSopsStepAction failed: %v", err)
+		}
+	}
+
+	// 节点 IP 列表统一由 nodes 解析结果生成。
+	task.NodeIPList = nodeIPs
+
+	// step3. check upgrade nodes status (包含发起升级请求)
+	upgradeTask.BuildUpgradeNodeAndCheckStatusStep(task)
+
+	// step4: upgrade cluster nodes postAction bk-sops task
+	if opt.Cloud != nil && opt.Cloud.ClusterManagement != nil && opt.Cloud.ClusterManagement.UpgradeNodeAction != nil {
+		err := template.BuildSopsFactory{
+			StepName: template.SystemNodeUpgradeCheckReportCH,
+			Cluster:  cls,
+			Extra: template.ExtraInfo{
+				NodeIPList:      strings.Join(nodeIPs, ","),
+				MasterIPList:    strings.Join(masterIPs, ","),
+				TargetVersion:   opt.TargetVersion,
+				TranslateMethod: template.SystemNodeUpgradeCheckReport,
+				NodeOperator:    opt.Operator,
+			}}.BuildSopsStep(task, opt.Cloud.ClusterManagement.UpgradeNodeAction, false)
+		if err != nil {
+			return nil, fmt.Errorf("BuildUpgradeClusterAllTask BuildBkSopsStepAction failed: %v", err)
+		}
+	}
+
+	// step6: 更新节点升级状态（置于标准运维之后，确保其他所有步骤成功后统一更新集群/节点状态）
+	upgradeTask.BuildUpdateUpgradeNodesStatusStep(task)
+
+	// set common params
+	if len(task.StepSequence) == 0 {
+		return nil, fmt.Errorf("BuildUpgradeClusterAllTask task StepSequence empty")
+	}
+	task.CurrentStep = task.StepSequence[0]
+	task.CommonParams[cloudprovider.ClusterIDKey.String()] = cls.ClusterID
+	task.CommonParams[cloudprovider.CloudIDKey.String()] = opt.Cloud.CloudID
+	task.CommonParams[cloudprovider.NodeIDsKey.String()] = strings.Join(nodeIDs, ",")
+	task.CommonParams[cloudprovider.NodeIPsKey.String()] = strings.Join(nodeIPs, ",")
+	task.CommonParams[cloudprovider.NodeVersionKey.String()] = opt.NodeVersion
+	task.CommonParams[cloudprovider.TargetVersionKey.String()] = opt.TargetVersion
+	task.CommonParams[cloudprovider.NodeUpgradeTypeKey.String()] =
+		business.GenerateNodeUpgradeType(context.Background(), opt.NodeVersion, opt.TargetVersion)
+	task.CommonParams[cloudprovider.OperatorKey.String()] = opt.Operator
+	task.CommonParams[cloudprovider.ExtraArgsKey.String()] = upgradeTask.ExtraArgs
+	task.CommonParams[cloudprovider.JobTypeKey.String()] = cloudprovider.UpgradeClusterAllJob.String()
 
 	return task, nil
 }

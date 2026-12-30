@@ -36,6 +36,16 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/utils"
 )
 
+// 集群升级类型(对应 TKE CheckInstancesUpgradeAble 接口 UpgradeType 取值)
+const (
+	// UpgradeTypeHot 小版本(补丁)热升级, 用于获取节点/集群当前版本与可升级小版本
+	UpgradeTypeHot = "hot"
+	// UpgradeTypeReset 大版本(原地)升级
+	UpgradeTypeReset = "reset"
+	// UpgradeTypeMajor 大版本(原地)升级类型
+	UpgradeTypeMajor = "major"
+)
+
 // 集群相关接口
 
 // GetTkeCluster returns cluster by clusterID
@@ -1516,5 +1526,200 @@ func EnableClusterAudit(ctx context.Context, cls *proto.Cluster, opt *cloudprovi
 
 	blog.Infof("EnableClusterAudit[%s] cluster[%s] success", taskID, cls.SystemID)
 
+	return nil
+}
+
+// GetClusterVersionInfo 获取集群可以升级的所有版本, 并按是否变更 minor 版本分类为大版本/小版本升级
+func GetClusterVersionInfo(ctx context.Context, opt *cloudprovider.CommonOption, clusterID string) (
+	clusterVersionInfo *cloudprovider.ClusterVersionInfo, err error) {
+	taskID := cloudprovider.GetTaskIDFromContext(ctx)
+
+	tkeCli, err := api.NewTkeClient(opt)
+	if err != nil {
+		return clusterVersionInfo, err
+	}
+
+	var (
+		currentVersion     string
+		latestMajorVersion string
+		latestPatchVersion string
+	)
+
+	// 可升级版本从 DescribeAvailableClusterVersion 获取, 单集群场景取第一个可升级版本
+	availableVersions, err := tkeCli.DescribeAvailableClusterVersion(clusterID)
+	if err != nil {
+		blog.Errorf("GetAvailableClusterVersion[%s] DescribeAvailableClusterVersion failed, %s", clusterID, err.Error())
+		return clusterVersionInfo, err
+	}
+	for _, v := range availableVersions {
+		if v != "" {
+			latestMajorVersion = v
+			break
+		}
+	}
+
+	// 小版本升级(UpgradeTypeHot)通过一次调用获取当前版本/可升级小版本, 以及小版本不可升级原因
+	checkResp, checkErr := tkeCli.CheckInstancesUpgradeAble(&api.CheckInstancesUpgradeAbleInput{
+		ClusterID:   clusterID,
+		UpgradeType: UpgradeTypeHot,
+	})
+	if checkErr != nil {
+		blog.Errorf("GetAvailableClusterVersion[%s] CheckInstancesUpgradeAble(patch) failed, %s", clusterID, checkErr.Error())
+		return clusterVersionInfo, checkErr
+	}
+
+	if checkResp.ClusterVersion != nil {
+		currentVersion = *checkResp.ClusterVersion
+	}
+	if checkResp.LatestVersion != nil {
+		latestPatchVersion = *checkResp.LatestVersion
+	}
+
+	clusterVersionInfo = &cloudprovider.ClusterVersionInfo{
+		CurrentVersion:     currentVersion,
+		LatestMajorVersion: latestMajorVersion,
+		LatestPatchVersion: latestPatchVersion,
+	}
+
+	blog.Infof("GetAvailableClusterVersion[%s] taskID[%s] currentVersion[%s] latestMajorVersion[%s] latestPatchVersion[%s]",
+		clusterID, taskID, currentVersion, latestMajorVersion, latestPatchVersion)
+
+	return clusterVersionInfo, nil
+}
+
+// CheckInstancesUpgradeAble 检查给定节点列表是否可升级, 供升级节点 step task 使用
+func CheckInstancesUpgradeAble(ctx context.Context, dependInfo *cloudprovider.CloudDependBasicInfo,
+	nodeIDs []string, nodeUpgradeType string) (*tke.CheckInstancesUpgradeAbleResponseParams, error) {
+	taskID := cloudprovider.GetTaskIDFromContext(ctx)
+	if dependInfo == nil || dependInfo.Cluster == nil {
+		return nil, fmt.Errorf("CheckInstancesUpgradeAble[%s] dependInfo or cluster is empty", taskID)
+	}
+	if len(nodeIDs) == 0 {
+		return nil, fmt.Errorf("CheckInstancesUpgradeAble[%s] nodeIDs is empty", taskID)
+	}
+
+	tkeCli, err := api.NewTkeClient(dependInfo.CmOption)
+	if err != nil {
+		blog.Errorf("CheckInstancesUpgradeAble[%s] NewTkeClient failed, %s", taskID, err.Error())
+		return nil, err
+	}
+
+	// major(大版本原地升级) 在 TKE API 中对应 UpgradeTypeReset; hot(小版本热升级) 对应 UpgradeTypeHot
+	var upgradeType string
+	switch nodeUpgradeType {
+	case "major":
+		upgradeType = UpgradeTypeMajor
+	case "hot":
+		upgradeType = UpgradeTypeHot
+	case "reset":
+		upgradeType = UpgradeTypeReset
+	default:
+	}
+
+	resp, err := tkeCli.CheckInstancesUpgradeAble(&api.CheckInstancesUpgradeAbleInput{
+		ClusterID:   dependInfo.Cluster.SystemID,
+		InstanceIDs: nodeIDs,
+		UpgradeType: upgradeType,
+	})
+	if err != nil {
+		blog.Errorf("CheckInstancesUpgradeAble[%s] api CheckInstancesUpgradeAble failed, %s", taskID, err.Error())
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+// GetNodesVersionUpgradeInfo 获取集群下指定节点可升级版本信息, 返回结构与 GetClusterVersionInfo 对应(按节点维度)
+func GetNodesVersionUpgradeInfo(ctx context.Context, opt *cloudprovider.CommonOption, clusterID string, instanceIDs []string) (
+	nodeVersionUpgradeInfo *cloudprovider.NodeVersionUpgradeInfo, err error) {
+	taskID := cloudprovider.GetTaskIDFromContext(ctx)
+
+	tkeCli, err := api.NewTkeClient(opt)
+	if err != nil {
+		return nodeVersionUpgradeInfo, err
+	}
+
+	nodeVersionUpgradeInfo = &cloudprovider.NodeVersionUpgradeInfo{
+		UnableMajorUpgradeNodes:     make([]string, 0),
+		UnablePatchUpgradeNodes:     make([]string, 0),
+		NodeCurrentVersion:          make(map[string]string),
+		NodeLatestPatchVersion:      make(map[string]string),
+		NodeUpgradePatchBlockReason: make(map[string]string),
+	}
+	nodePatchCheckResp, pErr := tkeCli.CheckInstancesUpgradeAble(&api.CheckInstancesUpgradeAbleInput{
+		ClusterID:   clusterID,
+		InstanceIDs: instanceIDs,
+		UpgradeType: UpgradeTypeHot,
+	})
+	if pErr != nil {
+		blog.Errorf("GetNodesVersionUpgradeInfo[%s] CheckInstancesUpgradeAble(patch) failed, %s", clusterID, pErr.Error())
+		return nodeVersionUpgradeInfo, pErr
+	}
+
+	// 小版本(patch)不可升级实例: 记录节点和失败原因
+	for _, failedNodePatch := range nodePatchCheckResp.UnavailableVersionReason {
+		instanceID := utils.StringPtrToString(failedNodePatch.InstanceId)
+		if instanceID == "" {
+			continue
+		}
+		nodeVersionUpgradeInfo.UnablePatchUpgradeNodes = append(nodeVersionUpgradeInfo.UnablePatchUpgradeNodes, instanceID)
+		nodeVersionUpgradeInfo.NodeUpgradePatchBlockReason[instanceID] = utils.StringPtrToString(failedNodePatch.Reason)
+	}
+	// 小版本(patch)可升级实例: 记录可升级小版本
+	for _, nodePatchCheck := range nodePatchCheckResp.UpgradeAbleInstances {
+		instanceID := utils.StringPtrToString(nodePatchCheck.InstanceId)
+		if instanceID == "" {
+			continue
+		}
+		nodeVersionUpgradeInfo.NodeCurrentVersion[instanceID] = utils.StringPtrToString(nodePatchCheck.Version)
+		nodeVersionUpgradeInfo.NodeLatestPatchVersion[instanceID] = utils.StringPtrToString(nodePatchCheck.LatestVersion)
+	}
+
+	blog.Infof("GetNodesVersionUpgradeInfo[%s] taskID[%s] instanceIDs[%v] "+
+		"UnableMajorUpgradeNodes[%v] UnablePatchUpgradeNodes[%v] "+
+		"NodeCurrentVersion[%+v] NodeLatestPatchVersion[%+v] "+
+		"NodeUpgradePatchBlockReason[%+v]",
+		clusterID, taskID, instanceIDs,
+		nodeVersionUpgradeInfo.UnableMajorUpgradeNodes, nodeVersionUpgradeInfo.UnablePatchUpgradeNodes,
+		nodeVersionUpgradeInfo.NodeCurrentVersion, nodeVersionUpgradeInfo.NodeLatestPatchVersion,
+		nodeVersionUpgradeInfo.NodeUpgradePatchBlockReason)
+
+	return nodeVersionUpgradeInfo, nil
+}
+
+// UpgradeClusterVersion 升级集群 Master 组件到指定版本
+func UpgradeClusterVersion(opt *cloudprovider.CommonOption, clusterID, dstVersion string,
+	extraArgs *api.ClusterExtraArgs, skipPreCheck bool) error {
+	if len(clusterID) == 0 {
+		return fmt.Errorf("UpgradeClusterVersion failed: clusterID is empty")
+	}
+	if len(dstVersion) == 0 {
+		return fmt.Errorf("UpgradeClusterVersion failed: dstVersion is empty")
+	}
+
+	tkeCli, err := api.NewTkeClient(opt)
+	if err != nil {
+		blog.Errorf("UpgradeClusterVersion[%s] NewTkeClient failed: %v", clusterID, err)
+		return err
+	}
+
+	input := &api.UpdateClusterVersionInput{
+		ClusterID:    clusterID,
+		DstVersion:   dstVersion,
+		SkipPreCheck: &skipPreCheck,
+	}
+	if extraArgs != nil {
+		input.KubeAPIServer = extraArgs.KubeAPIServer
+		input.KubeControllerManager = extraArgs.KubeControllerManager
+		input.KubeScheduler = extraArgs.KubeScheduler
+	}
+
+	if err := tkeCli.UpdateClusterVersion(input); err != nil {
+		blog.Errorf("UpgradeClusterVersion[%s] UpdateClusterVersion failed, dstVersion[%s], %s",
+			clusterID, dstVersion, err.Error())
+		return err
+	}
+
+	blog.Infof("UpgradeClusterVersion[%s] dstVersion[%s] success", clusterID, dstVersion)
 	return nil
 }

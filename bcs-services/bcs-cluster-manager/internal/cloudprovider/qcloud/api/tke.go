@@ -1080,8 +1080,8 @@ func (cli *TkeClient) RemoveNodeFromNodePool(clusterID string, nodePoolID string
 			if err != nil {
 				blog.Errorf("remove node from node pool failed, clusterID[%s] nodePoolID[%s]: %s",
 					clusterID, nodePoolID, convertTkeErr(err))
-			return fmt.Errorf("remove node from node pool failed, clusterID[%s] nodePoolID[%s], err: %s",
-				clusterID, nodePoolID, convertTkeErr(err))
+				return fmt.Errorf("remove node from node pool failed, clusterID[%s] nodePoolID[%s], err: %s",
+					clusterID, nodePoolID, convertTkeErr(err))
 			}
 			if resp == nil || resp.Response == nil {
 				blog.Errorf("RemoveNodeFromNodePool resp is nil")
@@ -1144,8 +1144,8 @@ func (cli *TkeClient) GetNodeGroupInstances(clusterID, nodeGroupID string) ([]*t
 		if err != nil {
 			blog.Errorf("get node group instances failed, clusterID[%s] nodeGroupID[%s]: %s",
 				clusterID, nodeGroupID, convertTkeErr(err))
-		return nil, fmt.Errorf("get node group instances failed, clusterID[%s] nodeGroupID[%s], err: %s",
-			clusterID, nodeGroupID, convertTkeErr(err))
+			return nil, fmt.Errorf("get node group instances failed, clusterID[%s] nodeGroupID[%s], err: %s",
+				clusterID, nodeGroupID, convertTkeErr(err))
 		}
 		if resp == nil || resp.Response == nil {
 			blog.Errorf("DescribeClusterInstances resp is nil")
@@ -1777,7 +1777,272 @@ func convertTkeErr(err error) string {
 		return ""
 	}
 	if sdkErr, ok := err.(*tcerr.TencentCloudSDKError); ok {
-		return fmt.Sprintf("message[%s] requestID[%s]", sdkErr.Message, sdkErr.RequestId)
+		return fmt.Sprintf("code[%s] message[%s] requestID[%s]", sdkErr.Code, sdkErr.Message, sdkErr.RequestId)
 	}
 	return err.Error()
+}
+
+// DescribeAvailableClusterVersion 获取集群可升级的所有版本
+// 返回值: availableVersions 可升级版本(来自响应顶层 Versions)
+func (cli *TkeClient) DescribeAvailableClusterVersion(clusterID string) (
+	availableVersions []string, err error) {
+	if cli == nil {
+		return nil, cloudprovider.ErrServerIsNil
+	}
+	if len(clusterID) == 0 {
+		return nil, fmt.Errorf("DescribeAvailableClusterVersion failed: clusterID is empty")
+	}
+
+	req := tke.NewDescribeAvailableClusterVersionRequest()
+	req.ClusterId = common.StringPtr(clusterID)
+
+	// tke DescribeAvailableClusterVersion
+	resp, err := cli.tke.DescribeAvailableClusterVersion(req)
+	if err != nil {
+		blog.Errorf("describe available cluster version failed, clusterID[%s]: %s", clusterID, convertTkeErr(err))
+		return nil, fmt.Errorf("describe available cluster version failed, clusterID[%s], err: %s",
+			clusterID, convertTkeErr(err))
+	}
+
+	// check response
+	if resp == nil || resp.Response == nil {
+		blog.Errorf("DescribeAvailableClusterVersion[%s] but lost response information", clusterID)
+		return nil, cloudprovider.ErrCloudLostResponse
+	}
+	blog.Infof("RequestId[%s] tke client DescribeAvailableClusterVersion[%s] response successful, "+
+		"topVersions[%v] clusters[%v]",
+		resp.Response.RequestId, clusterID, resp.Response.Versions, resp.Response.Clusters)
+
+	// 可升级版本取自响应顶层 Versions
+	availableVersions = make([]string, 0)
+	for _, v := range resp.Response.Versions {
+		availableVersions = append(availableVersions, utils.StringPtrToString(v))
+	}
+
+	return availableVersions, nil
+}
+
+// UpdateClusterVersion 升级集群组件到指定版本
+func (cli *TkeClient) UpdateClusterVersion(input *UpdateClusterVersionInput) error {
+	if cli == nil {
+		return cloudprovider.ErrServerIsNil
+	}
+	if input == nil || len(input.ClusterID) == 0 {
+		return fmt.Errorf("UpdateClusterVersion failed: clusterID is empty")
+	}
+	if len(input.DstVersion) == 0 {
+		return fmt.Errorf("UpdateClusterVersion failed: dstVersion is empty")
+	}
+
+	req := tke.NewUpdateClusterVersionRequest()
+	req.ClusterId = common.StringPtr(input.ClusterID)
+	req.DstVersion = common.StringPtr(input.DstVersion)
+	if len(input.KubeAPIServer) > 0 || len(input.KubeControllerManager) > 0 ||
+		len(input.KubeScheduler) > 0 || len(input.Etcd) > 0 {
+		req.ExtraArgs = &tke.ClusterExtraArgs{
+			KubeAPIServer:         input.KubeAPIServer,
+			KubeControllerManager: input.KubeControllerManager,
+			KubeScheduler:         input.KubeScheduler,
+			Etcd:                  input.Etcd,
+		}
+	}
+	if input.MaxNotReadyPercent != nil {
+		req.MaxNotReadyPercent = input.MaxNotReadyPercent
+	}
+	if input.SkipPreCheck != nil {
+		req.SkipPreCheck = input.SkipPreCheck
+	}
+
+	// tke UpdateClusterVersion
+	resp, err := cli.tke.UpdateClusterVersion(req)
+	if err != nil {
+		blog.Errorf("update cluster version failed, clusterID[%s] dstVersion[%s]: %s",
+			input.ClusterID, input.DstVersion, convertTkeErr(err))
+		return fmt.Errorf("update cluster version failed, clusterID[%s] dstVersion[%s], err: %s",
+			input.ClusterID, input.DstVersion, convertTkeErr(err))
+	}
+
+	// check response
+	if resp == nil || resp.Response == nil {
+		blog.Errorf("UpdateClusterVersion[%s] but lost response information", input.ClusterID)
+		return cloudprovider.ErrCloudLostResponse
+	}
+	blog.Infof("RequestId[%s] tke client UpdateClusterVersion[%s] dstVersion[%s] response successful",
+		resp.Response.RequestId, input.ClusterID, input.DstVersion)
+
+	return nil
+}
+
+// CheckInstancesUpgradeAble 检查给定节点列表是否可升级
+func (cli *TkeClient) CheckInstancesUpgradeAble(input *CheckInstancesUpgradeAbleInput) (*tke.CheckInstancesUpgradeAbleResponseParams, error) {
+	if cli == nil {
+		return nil, cloudprovider.ErrServerIsNil
+	}
+	if input == nil || len(input.ClusterID) == 0 {
+		return nil, fmt.Errorf("CheckInstancesUpgradeAble failed: clusterID is empty")
+	}
+
+	req := tke.NewCheckInstancesUpgradeAbleRequest()
+	req.ClusterId = common.StringPtr(input.ClusterID)
+	if len(input.InstanceIDs) > 0 {
+		req.InstanceIds = StringSliceToPtrSlice(input.InstanceIDs)
+	}
+	if len(input.UpgradeType) > 0 {
+		req.UpgradeType = common.StringPtr(input.UpgradeType)
+	}
+	if input.Offset != nil {
+		req.Offset = input.Offset
+	}
+	if input.Limit != nil {
+		req.Limit = input.Limit
+	}
+	if len(input.Filters) > 0 {
+		req.Filter = make([]*tke.Filter, 0, len(input.Filters))
+		for _, f := range input.Filters {
+			if f == nil {
+				continue
+			}
+			req.Filter = append(req.Filter, &tke.Filter{
+				Name:   common.StringPtr(f.Name),
+				Values: StringSliceToPtrSlice(f.Values),
+			})
+		}
+	}
+
+	// tke CheckInstancesUpgradeAble
+	resp, err := cli.tke.CheckInstancesUpgradeAble(req)
+	if err != nil {
+		blog.Errorf("check instances upgrade able failed, clusterID[%s]: %s", input.ClusterID, convertTkeErr(err))
+		return nil, fmt.Errorf("check instances upgrade able failed, clusterID[%s], err: %s",
+			input.ClusterID, convertTkeErr(err))
+	}
+
+	// check response
+	if resp == nil || resp.Response == nil {
+		blog.Errorf("CheckInstancesUpgradeAble[%s] but lost response information", input.ClusterID)
+		return nil, cloudprovider.ErrCloudLostResponse
+	}
+
+	ua := resp.Response
+	ableInstances := make([]string, 0)
+	for _, ins := range ua.UpgradeAbleInstances {
+		if ins == nil {
+			continue
+		}
+		ableInstances = append(ableInstances, fmt.Sprintf(
+			"InstanceId[%s]Version[%s]LatestVersion[%s]RuntimeVersion[%s]RuntimeLatestVersion[%s]",
+			utils.StringPtrToString(ins.InstanceId), utils.StringPtrToString(ins.Version),
+			utils.StringPtrToString(ins.LatestVersion), utils.StringPtrToString(ins.RuntimeVersion),
+			utils.StringPtrToString(ins.RuntimeLatestVersion)))
+	}
+	unavailable := make([]string, 0)
+	for _, un := range ua.UnavailableVersionReason {
+		if un == nil {
+			continue
+		}
+		unavailable = append(unavailable, fmt.Sprintf("InstanceId[%s]Reason[%s]",
+			utils.StringPtrToString(un.InstanceId), utils.StringPtrToString(un.Reason)))
+	}
+	blog.Infof("RequestId[%s] tke client CheckInstancesUpgradeAble[%s] success, "+
+		"clusterVersion[%s] latestVersion[%s] total[%d] upgradeAbleInstances[%v] unavailableReason[%v]",
+		utils.StringPtrToString(ua.RequestId), input.ClusterID,
+		utils.StringPtrToString(ua.ClusterVersion), utils.StringPtrToString(ua.LatestVersion),
+		utils.Int64PtrToInt64(ua.Total), ableInstances, unavailable)
+
+	return resp.Response, nil
+}
+
+// UpgradeClusterInstancesInput 升级节点实例入参
+type UpgradeClusterInstancesInput struct {
+	ClusterID          string
+	InstanceIDs        []string
+	Operation          string
+	UpgradeType        string
+	SkipPreCheck       bool
+	MaxNotReadyPercent float64
+	UpgradeRunTime     bool
+	ResetParam         *tke.UpgradeNodeResetParam
+}
+
+// UpgradeClusterInstances 给集群的一批节点进行升级
+// 仅做通用调用, 错误处理与 response 校验由调用方负责
+func (cli *TkeClient) UpgradeClusterInstances(input *UpgradeClusterInstancesInput) (
+	*tke.UpgradeClusterInstancesResponse, error) {
+	if cli == nil {
+		return nil, cloudprovider.ErrServerIsNil
+	}
+	if input == nil || len(input.ClusterID) == 0 {
+		return nil, fmt.Errorf("upgrade cluster instances failed, clusterID is empty")
+	}
+	if len(input.InstanceIDs) == 0 {
+		return nil, fmt.Errorf("upgrade cluster instances failed, instanceIDs is empty")
+	}
+
+	req := tke.NewUpgradeClusterInstancesRequest()
+	req.ClusterId = common.StringPtr(input.ClusterID)
+	// Operation 由外层传入, 空则默认为 create(开始一次升级任务)
+	operation := input.Operation
+	if len(operation) == 0 {
+		operation = "create"
+	}
+	req.Operation = common.StringPtr(operation)
+	if len(input.UpgradeType) > 0 {
+		req.UpgradeType = common.StringPtr(input.UpgradeType)
+	}
+	req.InstanceIds = common.StringPtrs(input.InstanceIDs)
+	req.SkipPreCheck = common.BoolPtr(input.SkipPreCheck)
+	if input.MaxNotReadyPercent > 0 {
+		req.MaxNotReadyPercent = common.Float64Ptr(input.MaxNotReadyPercent)
+	}
+	req.UpgradeRunTime = common.BoolPtr(input.UpgradeRunTime)
+	if input.ResetParam != nil {
+		req.ResetParam = input.ResetParam
+	}
+
+	resp, err := cli.tke.UpgradeClusterInstances(req)
+	return resp, err
+}
+
+// GetUpgradeInstanceProgressInput 查询升级节点进度入参
+type GetUpgradeInstanceProgressInput struct {
+	ClusterID string
+	Limit     int64
+	Offset    int64
+}
+
+// GetUpgradeInstanceProgress 查询集群节点升级进度
+// 直接返回 TKE SDK 完整 response, 不做任何字段处理, 解析由调用方负责
+func (cli *TkeClient) GetUpgradeInstanceProgress(input *GetUpgradeInstanceProgressInput) (
+	*tke.GetUpgradeInstanceProgressResponse, error) {
+	if cli == nil {
+		return nil, cloudprovider.ErrServerIsNil
+	}
+	if input == nil || len(input.ClusterID) == 0 {
+		return nil, fmt.Errorf("get upgrade instance progress failed, clusterID is empty")
+	}
+
+	req := tke.NewGetUpgradeInstanceProgressRequest()
+	req.ClusterId = common.StringPtr(input.ClusterID)
+	if input.Limit > 0 {
+		req.Limit = common.Int64Ptr(input.Limit)
+	}
+	if input.Offset > 0 {
+		req.Offset = common.Int64Ptr(input.Offset)
+	}
+
+	resp, err := cli.tke.GetUpgradeInstanceProgress(req)
+	if err != nil {
+		blog.Errorf("get upgrade instance progress failed, clusterID[%s]: %s",
+			input.ClusterID, convertTkeErr(err))
+		return nil, fmt.Errorf("get upgrade instance progress failed, clusterID[%s], err: %s",
+			input.ClusterID, convertTkeErr(err))
+	}
+
+	// check response
+	if resp == nil || resp.Response == nil {
+		blog.Errorf("GetUpgradeInstanceProgress[%s] but lost response information", input.ClusterID)
+		return nil, cloudprovider.ErrCloudLostResponse
+	}
+
+	return resp, nil
 }

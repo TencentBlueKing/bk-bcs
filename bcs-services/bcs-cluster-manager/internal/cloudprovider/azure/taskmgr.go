@@ -941,3 +941,18 @@ func (t *Task) BuildSwitchClusterNetworkTask(cls *proto.Cluster,
 	subnet *proto.SubnetSource, opt *cloudprovider.SwitchClusterNetworkOption) (*proto.Task, error) {
 	return nil, cloudprovider.ErrCloudNotImplemented
 }
+
+// BuildUpgradeClusterTask upgrade cluster control plane (not implemented)
+func (t *Task) BuildUpgradeClusterTask(cls *proto.Cluster, opt *cloudprovider.UpgradeClusterOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// BuildUpgradeNodeTask upgrade specified cluster nodes (not implemented)
+func (t *Task) BuildUpgradeNodeTask(cls *proto.Cluster, nodes []*proto.Node, opt *cloudprovider.UpgradeNodeOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
+
+// BuildUpgradeClusterAllTask one-click upgrade cluster nodes (not implemented)
+func (t *Task) BuildUpgradeClusterAllTask(cls *proto.Cluster, nodes []*proto.Node, opt *cloudprovider.UpgradeClusterAllOption) (*proto.Task, error) {
+	return nil, cloudprovider.ErrCloudNotImplemented
+}
