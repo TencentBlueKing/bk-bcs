@@ -73817,3 +73817,797 @@ var _ interface {
 	Cause() error
 	ErrorName() string
 } = UpdateTemplateConfigResponseValidationError{}
+
+// Validate checks the field values on CloudClusterSpecInfo with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *CloudClusterSpecInfo) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on CloudClusterSpecInfo with the rules
+// defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// CloudClusterSpecInfoMultiError, or nil if none found.
+func (m *CloudClusterSpecInfo) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *CloudClusterSpecInfo) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for ClusterSpec
+
+	// no validation rules for SpecName
+
+	// no validation rules for Description
+
+	// no validation rules for PodRate
+
+	// no validation rules for ApiServerMaxInflightRequests
+
+	// no validation rules for EtcdStorageGiB
+
+	// no validation rules for UnitPrice
+
+	// no validation rules for DiscountUnitPrice
+
+	// no validation rules for ChargeUnit
+
+	// no validation rules for HasPrice
+
+	if len(errors) > 0 {
+		return CloudClusterSpecInfoMultiError(errors)
+	}
+
+	return nil
+}
+
+// CloudClusterSpecInfoMultiError is an error wrapping multiple validation
+// errors returned by CloudClusterSpecInfo.ValidateAll() if the designated
+// constraints aren't met.
+type CloudClusterSpecInfoMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m CloudClusterSpecInfoMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m CloudClusterSpecInfoMultiError) AllErrors() []error { return m }
+
+// CloudClusterSpecInfoValidationError is the validation error returned by
+// CloudClusterSpecInfo.Validate if the designated constraints aren't met.
+type CloudClusterSpecInfoValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e CloudClusterSpecInfoValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e CloudClusterSpecInfoValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e CloudClusterSpecInfoValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e CloudClusterSpecInfoValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e CloudClusterSpecInfoValidationError) ErrorName() string {
+	return "CloudClusterSpecInfoValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e CloudClusterSpecInfoValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sCloudClusterSpecInfo.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = CloudClusterSpecInfoValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = CloudClusterSpecInfoValidationError{}
+
+// Validate checks the field values on ListCloudClusterSpecsRequest with the
+// rules defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *ListCloudClusterSpecsRequest) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on ListCloudClusterSpecsRequest with the
+// rules defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// ListCloudClusterSpecsRequestMultiError, or nil if none found.
+func (m *ListCloudClusterSpecsRequest) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *ListCloudClusterSpecsRequest) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	if utf8.RuneCountInString(m.GetCloudID()) < 2 {
+		err := ListCloudClusterSpecsRequestValidationError{
+			field:  "CloudID",
+			reason: "value length must be at least 2 runes",
+		}
+		if !all {
+			return err
+		}
+		errors = append(errors, err)
+	}
+
+	if utf8.RuneCountInString(m.GetAccountID()) < 2 {
+		err := ListCloudClusterSpecsRequestValidationError{
+			field:  "AccountID",
+			reason: "value length must be at least 2 runes",
+		}
+		if !all {
+			return err
+		}
+		errors = append(errors, err)
+	}
+
+	if utf8.RuneCountInString(m.GetRegion()) < 2 {
+		err := ListCloudClusterSpecsRequestValidationError{
+			field:  "Region",
+			reason: "value length must be at least 2 runes",
+		}
+		if !all {
+			return err
+		}
+		errors = append(errors, err)
+	}
+
+	if len(errors) > 0 {
+		return ListCloudClusterSpecsRequestMultiError(errors)
+	}
+
+	return nil
+}
+
+// ListCloudClusterSpecsRequestMultiError is an error wrapping multiple
+// validation errors returned by ListCloudClusterSpecsRequest.ValidateAll() if
+// the designated constraints aren't met.
+type ListCloudClusterSpecsRequestMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m ListCloudClusterSpecsRequestMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m ListCloudClusterSpecsRequestMultiError) AllErrors() []error { return m }
+
+// ListCloudClusterSpecsRequestValidationError is the validation error returned
+// by ListCloudClusterSpecsRequest.Validate if the designated constraints
+// aren't met.
+type ListCloudClusterSpecsRequestValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e ListCloudClusterSpecsRequestValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e ListCloudClusterSpecsRequestValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e ListCloudClusterSpecsRequestValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e ListCloudClusterSpecsRequestValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e ListCloudClusterSpecsRequestValidationError) ErrorName() string {
+	return "ListCloudClusterSpecsRequestValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e ListCloudClusterSpecsRequestValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sListCloudClusterSpecsRequest.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = ListCloudClusterSpecsRequestValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = ListCloudClusterSpecsRequestValidationError{}
+
+// Validate checks the field values on ListCloudClusterSpecsResponse with the
+// rules defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *ListCloudClusterSpecsResponse) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on ListCloudClusterSpecsResponse with
+// the rules defined in the proto definition for this message. If any rules
+// are violated, the result is a list of violation errors wrapped in
+// ListCloudClusterSpecsResponseMultiError, or nil if none found.
+func (m *ListCloudClusterSpecsResponse) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *ListCloudClusterSpecsResponse) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for Code
+
+	// no validation rules for Message
+
+	// no validation rules for Result
+
+	for idx, item := range m.GetData() {
+		_, _ = idx, item
+
+		if all {
+			switch v := interface{}(item).(type) {
+			case interface{ ValidateAll() error }:
+				if err := v.ValidateAll(); err != nil {
+					errors = append(errors, ListCloudClusterSpecsResponseValidationError{
+						field:  fmt.Sprintf("Data[%v]", idx),
+						reason: "embedded message failed validation",
+						cause:  err,
+					})
+				}
+			case interface{ Validate() error }:
+				if err := v.Validate(); err != nil {
+					errors = append(errors, ListCloudClusterSpecsResponseValidationError{
+						field:  fmt.Sprintf("Data[%v]", idx),
+						reason: "embedded message failed validation",
+						cause:  err,
+					})
+				}
+			}
+		} else if v, ok := interface{}(item).(interface{ Validate() error }); ok {
+			if err := v.Validate(); err != nil {
+				return ListCloudClusterSpecsResponseValidationError{
+					field:  fmt.Sprintf("Data[%v]", idx),
+					reason: "embedded message failed validation",
+					cause:  err,
+				}
+			}
+		}
+
+	}
+
+	if len(errors) > 0 {
+		return ListCloudClusterSpecsResponseMultiError(errors)
+	}
+
+	return nil
+}
+
+// ListCloudClusterSpecsResponseMultiError is an error wrapping multiple
+// validation errors returned by ListCloudClusterSpecsResponse.ValidateAll()
+// if the designated constraints aren't met.
+type ListCloudClusterSpecsResponseMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m ListCloudClusterSpecsResponseMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m ListCloudClusterSpecsResponseMultiError) AllErrors() []error { return m }
+
+// ListCloudClusterSpecsResponseValidationError is the validation error
+// returned by ListCloudClusterSpecsResponse.Validate if the designated
+// constraints aren't met.
+type ListCloudClusterSpecsResponseValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e ListCloudClusterSpecsResponseValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e ListCloudClusterSpecsResponseValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e ListCloudClusterSpecsResponseValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e ListCloudClusterSpecsResponseValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e ListCloudClusterSpecsResponseValidationError) ErrorName() string {
+	return "ListCloudClusterSpecsResponseValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e ListCloudClusterSpecsResponseValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sListCloudClusterSpecsResponse.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = ListCloudClusterSpecsResponseValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = ListCloudClusterSpecsResponseValidationError{}
+
+// Validate checks the field values on CloudKubernetesVersionInfo with the
+// rules defined in the proto definition for this message. If any rules are
+// violated, the first error encountered is returned, or nil if there are no violations.
+func (m *CloudKubernetesVersionInfo) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on CloudKubernetesVersionInfo with the
+// rules defined in the proto definition for this message. If any rules are
+// violated, the result is a list of violation errors wrapped in
+// CloudKubernetesVersionInfoMultiError, or nil if none found.
+func (m *CloudKubernetesVersionInfo) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *CloudKubernetesVersionInfo) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for Version
+
+	// no validation rules for Creatable
+
+	// no validation rules for ReleaseTime
+
+	// no validation rules for ExpirationTime
+
+	if len(errors) > 0 {
+		return CloudKubernetesVersionInfoMultiError(errors)
+	}
+
+	return nil
+}
+
+// CloudKubernetesVersionInfoMultiError is an error wrapping multiple
+// validation errors returned by CloudKubernetesVersionInfo.ValidateAll() if
+// the designated constraints aren't met.
+type CloudKubernetesVersionInfoMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m CloudKubernetesVersionInfoMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m CloudKubernetesVersionInfoMultiError) AllErrors() []error { return m }
+
+// CloudKubernetesVersionInfoValidationError is the validation error returned
+// by CloudKubernetesVersionInfo.Validate if the designated constraints aren't met.
+type CloudKubernetesVersionInfoValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e CloudKubernetesVersionInfoValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e CloudKubernetesVersionInfoValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e CloudKubernetesVersionInfoValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e CloudKubernetesVersionInfoValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e CloudKubernetesVersionInfoValidationError) ErrorName() string {
+	return "CloudKubernetesVersionInfoValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e CloudKubernetesVersionInfoValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sCloudKubernetesVersionInfo.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = CloudKubernetesVersionInfoValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = CloudKubernetesVersionInfoValidationError{}
+
+// Validate checks the field values on ListCloudKubernetesVersionsRequest with
+// the rules defined in the proto definition for this message. If any rules
+// are violated, the first error encountered is returned, or nil if there are
+// no violations.
+func (m *ListCloudKubernetesVersionsRequest) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on ListCloudKubernetesVersionsRequest
+// with the rules defined in the proto definition for this message. If any
+// rules are violated, the result is a list of violation errors wrapped in
+// ListCloudKubernetesVersionsRequestMultiError, or nil if none found.
+func (m *ListCloudKubernetesVersionsRequest) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *ListCloudKubernetesVersionsRequest) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	if utf8.RuneCountInString(m.GetCloudID()) < 2 {
+		err := ListCloudKubernetesVersionsRequestValidationError{
+			field:  "CloudID",
+			reason: "value length must be at least 2 runes",
+		}
+		if !all {
+			return err
+		}
+		errors = append(errors, err)
+	}
+
+	if utf8.RuneCountInString(m.GetAccountID()) < 2 {
+		err := ListCloudKubernetesVersionsRequestValidationError{
+			field:  "AccountID",
+			reason: "value length must be at least 2 runes",
+		}
+		if !all {
+			return err
+		}
+		errors = append(errors, err)
+	}
+
+	if utf8.RuneCountInString(m.GetRegion()) < 2 {
+		err := ListCloudKubernetesVersionsRequestValidationError{
+			field:  "Region",
+			reason: "value length must be at least 2 runes",
+		}
+		if !all {
+			return err
+		}
+		errors = append(errors, err)
+	}
+
+	if len(errors) > 0 {
+		return ListCloudKubernetesVersionsRequestMultiError(errors)
+	}
+
+	return nil
+}
+
+// ListCloudKubernetesVersionsRequestMultiError is an error wrapping multiple
+// validation errors returned by
+// ListCloudKubernetesVersionsRequest.ValidateAll() if the designated
+// constraints aren't met.
+type ListCloudKubernetesVersionsRequestMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m ListCloudKubernetesVersionsRequestMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m ListCloudKubernetesVersionsRequestMultiError) AllErrors() []error { return m }
+
+// ListCloudKubernetesVersionsRequestValidationError is the validation error
+// returned by ListCloudKubernetesVersionsRequest.Validate if the designated
+// constraints aren't met.
+type ListCloudKubernetesVersionsRequestValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e ListCloudKubernetesVersionsRequestValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e ListCloudKubernetesVersionsRequestValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e ListCloudKubernetesVersionsRequestValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e ListCloudKubernetesVersionsRequestValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e ListCloudKubernetesVersionsRequestValidationError) ErrorName() string {
+	return "ListCloudKubernetesVersionsRequestValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e ListCloudKubernetesVersionsRequestValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sListCloudKubernetesVersionsRequest.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = ListCloudKubernetesVersionsRequestValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = ListCloudKubernetesVersionsRequestValidationError{}
+
+// Validate checks the field values on ListCloudKubernetesVersionsResponse with
+// the rules defined in the proto definition for this message. If any rules
+// are violated, the first error encountered is returned, or nil if there are
+// no violations.
+func (m *ListCloudKubernetesVersionsResponse) Validate() error {
+	return m.validate(false)
+}
+
+// ValidateAll checks the field values on ListCloudKubernetesVersionsResponse
+// with the rules defined in the proto definition for this message. If any
+// rules are violated, the result is a list of violation errors wrapped in
+// ListCloudKubernetesVersionsResponseMultiError, or nil if none found.
+func (m *ListCloudKubernetesVersionsResponse) ValidateAll() error {
+	return m.validate(true)
+}
+
+func (m *ListCloudKubernetesVersionsResponse) validate(all bool) error {
+	if m == nil {
+		return nil
+	}
+
+	var errors []error
+
+	// no validation rules for Code
+
+	// no validation rules for Message
+
+	// no validation rules for Result
+
+	for idx, item := range m.GetData() {
+		_, _ = idx, item
+
+		if all {
+			switch v := interface{}(item).(type) {
+			case interface{ ValidateAll() error }:
+				if err := v.ValidateAll(); err != nil {
+					errors = append(errors, ListCloudKubernetesVersionsResponseValidationError{
+						field:  fmt.Sprintf("Data[%v]", idx),
+						reason: "embedded message failed validation",
+						cause:  err,
+					})
+				}
+			case interface{ Validate() error }:
+				if err := v.Validate(); err != nil {
+					errors = append(errors, ListCloudKubernetesVersionsResponseValidationError{
+						field:  fmt.Sprintf("Data[%v]", idx),
+						reason: "embedded message failed validation",
+						cause:  err,
+					})
+				}
+			}
+		} else if v, ok := interface{}(item).(interface{ Validate() error }); ok {
+			if err := v.Validate(); err != nil {
+				return ListCloudKubernetesVersionsResponseValidationError{
+					field:  fmt.Sprintf("Data[%v]", idx),
+					reason: "embedded message failed validation",
+					cause:  err,
+				}
+			}
+		}
+
+	}
+
+	if len(errors) > 0 {
+		return ListCloudKubernetesVersionsResponseMultiError(errors)
+	}
+
+	return nil
+}
+
+// ListCloudKubernetesVersionsResponseMultiError is an error wrapping multiple
+// validation errors returned by
+// ListCloudKubernetesVersionsResponse.ValidateAll() if the designated
+// constraints aren't met.
+type ListCloudKubernetesVersionsResponseMultiError []error
+
+// Error returns a concatenation of all the error messages it wraps.
+func (m ListCloudKubernetesVersionsResponseMultiError) Error() string {
+	var msgs []string
+	for _, err := range m {
+		msgs = append(msgs, err.Error())
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// AllErrors returns a list of validation violation errors.
+func (m ListCloudKubernetesVersionsResponseMultiError) AllErrors() []error { return m }
+
+// ListCloudKubernetesVersionsResponseValidationError is the validation error
+// returned by ListCloudKubernetesVersionsResponse.Validate if the designated
+// constraints aren't met.
+type ListCloudKubernetesVersionsResponseValidationError struct {
+	field  string
+	reason string
+	cause  error
+	key    bool
+}
+
+// Field function returns field value.
+func (e ListCloudKubernetesVersionsResponseValidationError) Field() string { return e.field }
+
+// Reason function returns reason value.
+func (e ListCloudKubernetesVersionsResponseValidationError) Reason() string { return e.reason }
+
+// Cause function returns cause value.
+func (e ListCloudKubernetesVersionsResponseValidationError) Cause() error { return e.cause }
+
+// Key function returns key value.
+func (e ListCloudKubernetesVersionsResponseValidationError) Key() bool { return e.key }
+
+// ErrorName returns error name.
+func (e ListCloudKubernetesVersionsResponseValidationError) ErrorName() string {
+	return "ListCloudKubernetesVersionsResponseValidationError"
+}
+
+// Error satisfies the builtin error interface
+func (e ListCloudKubernetesVersionsResponseValidationError) Error() string {
+	cause := ""
+	if e.cause != nil {
+		cause = fmt.Sprintf(" | caused by: %v", e.cause)
+	}
+
+	key := ""
+	if e.key {
+		key = "key for "
+	}
+
+	return fmt.Sprintf(
+		"invalid %sListCloudKubernetesVersionsResponse.%s: %s%s",
+		key,
+		e.field,
+		e.reason,
+		cause)
+}
+
+var _ error = ListCloudKubernetesVersionsResponseValidationError{}
+
+var _ interface {
+	Field() string
+	Reason() string
+	Key() bool
+	Cause() error
+	ErrorName() string
+} = ListCloudKubernetesVersionsResponseValidationError{}

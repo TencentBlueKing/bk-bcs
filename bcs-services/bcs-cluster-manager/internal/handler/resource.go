@@ -263,3 +263,37 @@ func (cm *ClusterManager) GetCloudAccountType(ctx context.Context,
 	blog.V(5).Infof("reqID: %s, action: GetCloudAccountType, req %v, resp %v", reqID, req, resp)
 	return nil
 }
+
+// ListCloudClusterSpecs implements interface cmproto.ClusterManagerServer
+func (cm *ClusterManager) ListCloudClusterSpecs(ctx context.Context,
+	req *cmproto.ListCloudClusterSpecsRequest, resp *cmproto.ListCloudClusterSpecsResponse) error {
+	reqID, err := requestIDFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	start := time.Now()
+	la := cloudresource.NewListCloudClusterSpecsAction(cm.model)
+	la.Handle(ctx, req, resp)
+	metrics.ReportAPIRequestMetric("ListCloudClusterSpecs", "grpc", strconv.Itoa(int(resp.Code)), start)
+	blog.Infof("reqID: %s, action: ListCloudClusterSpecs, req %v, resp.Code %d, "+
+		"resp.Message %s, resp.Data.Length %v", reqID, req, resp.Code, resp.Message, len(resp.Data))
+	blog.V(5).Infof("reqID: %s, action: ListCloudClusterSpecs, req %v, resp %v", reqID, req, resp)
+	return nil
+}
+
+// ListCloudKubernetesVersions implements interface cmproto.ClusterManagerServer
+func (cm *ClusterManager) ListCloudKubernetesVersions(ctx context.Context,
+	req *cmproto.ListCloudKubernetesVersionsRequest, resp *cmproto.ListCloudKubernetesVersionsResponse) error {
+	reqID, err := requestIDFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	start := time.Now()
+	la := cloudresource.NewListCloudKubernetesVersionsAction(cm.model)
+	la.Handle(ctx, req, resp)
+	metrics.ReportAPIRequestMetric("ListCloudKubernetesVersions", "grpc", strconv.Itoa(int(resp.Code)), start)
+	blog.Infof("reqID: %s, action: ListCloudKubernetesVersions, req %v, resp.Code %d, "+
+		"resp.Message %s, resp.Data.Length %v", reqID, req, resp.Code, resp.Message, len(resp.Data))
+	blog.V(5).Infof("reqID: %s, action: ListCloudKubernetesVersions, req %v, resp %v", reqID, req, resp)
+	return nil
+}

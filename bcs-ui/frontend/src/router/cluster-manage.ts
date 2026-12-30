@@ -18,6 +18,8 @@ const CreateAWSCloudCluster = () => import(/* webpackChunkName: 'cluster' */'@/v
 const CreateAzureCloudCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/create/azure-cloud/index.vue');
 // 创建谷歌云集群
 const CreateGoogleCloudCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/create/google-cloud/index.vue');
+// 创建Zenlayer ZKS集群
+const CreateZenlayerCloudCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/create/zenlayer-cloud/index.vue');
 // 创建联邦集群
 const createClusternetCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/create/clusternet.vue');
 
@@ -28,6 +30,7 @@ const importBkSopsCluster = () => import(/* webpackChunkName: 'cluster' */'@/vie
 const ImportAzureCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/import/azure-cloud.vue');
 const ImportHuaweiCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/import/huawei-cloud.vue');
 const ImportAwsCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/import/amazon-cloud.vue');
+const ImportZenlayerCluster = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/add/import/zenlayer-cloud.vue');
 const ClusterNodeOverview = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/node-list/node-overview.vue');
 // const Node = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/node-list/node.vue');
 const NodeTemplate = () => import(/* webpackChunkName: 'cluster'  */'@/views/cluster-manage/node-template/node-template.vue');
@@ -85,6 +88,11 @@ const BluekingNodePoolDetail = () => import(/* webpackChunkName: 'cluster' */'@/
 // 编辑配置
 const BluekingEditNodePool = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/autoscaler/k8s/edit-node-pool.vue');
 
+// zenlayer ca
+const ZenlayerNodePool = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/autoscaler/zenlayer/node-pool.vue');
+const ZenlayerNodePoolDetail = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/autoscaler/zenlayer/node-pool-detail.vue');
+const ZenlayerEditNodePool = () => import(/* webpackChunkName: 'cluster' */'@/views/cluster-manage/autoscaler/zenlayer/edit-node-pool.vue');
+
 // 添加节点路由映射对象
 const nodePoolRouterMap = {
   gcpCloud: 'googleNodePool',
@@ -92,6 +100,7 @@ const nodePoolRouterMap = {
   huaweiCloud: 'huaweiNodePool',
   awsCloud: 'awsNodePool',
   bluekingCloud: 'bluekingNodePool',
+  zenlayer: 'zenlayerNodePool',
 };
 
 // 节点配置路由映射对象
@@ -101,6 +110,7 @@ const nodePoolConfigRouterMap = {
   huaweiCloud: 'huaweiEditNodePool',
   awsCloud: 'awsEditNodePool',
   bluekingCloud: 'bluekingEditNodePool',
+  zenlayer: 'zenlayerEditNodePool',
 };
 
 // 节点池详情路由映射对象
@@ -110,6 +120,7 @@ const nodePoolDetailRouterMap = {
   huaweiCloud: 'huaweiNodePoolDetail',
   awsCloud: 'awsNodePoolDetail',
   bluekingCloud: 'bluekingNodePoolDetail',
+  zenlayer: 'zenlayerNodePoolDetail',
 };
 
 // 集群管理
@@ -190,6 +201,16 @@ export default [
     path: 'clusters/cloud/google',
     name: 'CreateGoogleCloudCluster',
     component: CreateGoogleCloudCluster,
+    meta: {
+      menuId: 'CLUSTER',
+      hideMenu: true,
+    },
+  },
+  // 创建Zenlayer ZKS集群
+  {
+    path: 'clusters/cloud/zenlayer',
+    name: 'CreateZenlayerCloudCluster',
+    component: CreateZenlayerCloudCluster,
     meta: {
       menuId: 'CLUSTER',
       hideMenu: true,
@@ -300,6 +321,18 @@ export default [
     path: 'clusters/import/amazon-cloud',
     name: 'importAwsCluster',
     component: ImportAwsCluster,
+    props: true,
+    meta: {
+      menuId: 'CLUSTER',
+      title: window.i18n.t('cluster.create.title.import'),
+      hideMenu: true,
+    },
+  },
+  // 导入集群 - Zenlayer ZKS
+  {
+    path: 'clusters/import/zenlayer-cloud',
+    name: 'importZenlayerCluster',
+    component: ImportZenlayerCluster,
     props: true,
     meta: {
       menuId: 'CLUSTER',
@@ -618,6 +651,37 @@ export default [
     name: 'bluekingNodePoolDetail',
     props: true,
     component: BluekingNodePoolDetail,
+    meta: {
+      menuId: 'CLUSTER',
+      hideMenu: true,
+    },
+  },
+  // zenlayer ca
+  {
+    path: 'cluster/:clusterId/zenlayer/nodepools',
+    name: 'zenlayerNodePool',
+    props: true,
+    component: ZenlayerNodePool,
+    meta: {
+      menuId: 'CLUSTER',
+      hideMenu: true,
+    },
+  },
+  {
+    path: 'cluster/:clusterId/zenlayer/nodepools/:nodeGroupID',
+    name: 'zenlayerEditNodePool',
+    props: true,
+    component: ZenlayerEditNodePool,
+    meta: {
+      menuId: 'CLUSTER',
+      hideMenu: true,
+    },
+  },
+  {
+    path: 'cluster/:clusterId/zenlayer/nodepools/:nodeGroupID/detail',
+    name: 'zenlayerNodePoolDetail',
+    props: true,
+    component: ZenlayerNodePoolDetail,
     meta: {
       menuId: 'CLUSTER',
       hideMenu: true,

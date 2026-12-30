@@ -3174,6 +3174,7 @@ plugin:
 projects:
   cloudToken:
     add: New voucher
+    validateSuccess: Cloud credentials verified
     search: 'Search name, secretid, cluster ID'
     cluster: Associated cluster
     nameRegex: 'Only support English, numbers and characters (-)'
@@ -3805,6 +3806,69 @@ googleCloud:
     onlySupportJsonFile: >-
       Only the json file generated when a service account is created is
       supported
+createZenlayerCloud:
+  desc: Create a new managed ZKS cluster using a Zenlayer cloud account
+  label:
+    zksDesc: Zenlayer deploys, operates, and manages the control plane components (API Server, etcd, etc.), removing Master node maintenance overhead.
+    clusterSpec: Control plane spec
+    specEmpty: No control plane specs available in the selected region
+    noPrice: Pricing unavailable
+    networkMode: Network mode
+    clusterSubnet: Cluster subnet
+    podSubnets: Pod subnets
+    securityGroup: Security group
+    serviceCidr: Service CIDR
+    proxyMode: Enable IPVS
+    platformDefault: Platform default
+    endpointPublicAccess: API Server endpoint access
+    endpointAccessDesc: Choose how the BCS platform and clients connect to the ZKS API Server
+    natGatewayEnabled: NAT gateway egress
+    availableIps: '{0} available IPs'
+  networkMode:
+    auto: Auto-create VPC and subnets
+    existing: Use existing VPC and subnets
+  placeholder:
+    clusterName: 1-63 chars; letters, digits, Chinese, or '-', cannot start with '-'
+    clusterSpec: Select a control plane spec
+    version: Select a Kubernetes version
+    vpc: Select a VPC
+    podSubnets: Select 1 to 5 Pod subnets
+    securityGroup: Optional; auto-created by ZKS if omitted
+    serviceCidr: Optional; platform default CIDR if omitted
+  tips:
+    clusterSubnetRule: Must have an IPv4 CIDR with mask <= /27 and at least 16 available IPs
+    podSubnetRule: Must have an IPv4 CIDR with mask <= /26 and at least 32 available IPs (select 1-5)
+    publicAccessSecurityGroup: When enabling public API Server access with an existing security group, ZKS does not modify its rules; ensure inbound TCP 6443 and outbound internet access are allowed.
+  validate:
+    clusterName: Must be 1-63 chars (letters, digits, Chinese, or '-') and cannot start with '-'
+    podSubnets: Select 1 to 5 Pod subnets when using an existing VPC
+  nodePool:
+    tabTitle: Add Node Pool
+    sectionBasic: Initial Node Pool Configuration
+    skipLabel: Initial Node Pool
+    skipFalse: Create Initial Node Pool
+    skipTrue: Skip for Now
+    skipFalseTip: Automatically creates this node pool and provisions initial worker nodes after the control plane becomes RUNNING
+    skipTrueTip: Creates a 0-node managed cluster; you can add node pools later from the Node Pool page
+    autoSubnetDesc: Cluster VPC is auto-created; the node pool will automatically use the newly created default subnet
+    autoOfficialImage: Latest official Worker image matching the Kubernetes version (Ubuntu + containerd)
+    autoOfficialImageDesc: ZKS official worker images are resolved per cluster; the latest matching official image is automatically selected once the cluster is RUNNING
+importZenlayerCloud:
+  title: Import a public cloud cluster - Zenlayer ZKS
+  desc: Import an existing ZKS cluster using a Zenlayer cloud account
+  label:
+    nodemanArea: NodeMan area
+  button:
+    test: Test
+zenlayerDetail:
+  clusterSubnet: Cluster subnet ID
+  podSubnets: Pod subnets
+  proxyMode: kube-proxy mode
+  defaultMode: Default
+  natGateway: NAT gateway
+  managedDesc: Zenlayer ZKS manages the Kubernetes control plane
+  controlPlaneSpec: Control plane spec
+  apiServerAccess: API Server access
 importTencentCloud:
   title: Import a public cloud cluster - Tencent Cloud
 importGoogleCloud:
@@ -4361,6 +4425,7 @@ provider:
   weiruanyun: AzureCloud
   blueKingyun: BlueKingCloud
   tencentPublicCloud: TencentPublicCloud
+  zenlayer: Zenlayer ZKS
 container:
   label:
     restartCnt: Restart count
@@ -4662,3 +4727,81 @@ serviceMesh:
       to use the corresponding version control surface, such as Istio.
       io/rev=1-18-bcs-2. Only the first installation can specify that subsequent
       modifications cannot be made, otherwise the default value will be used.
+zenlayerCa:
+  section:
+    instanceAndStorage: Instance & Storage
+    securityAndK8s: Login & Kubernetes Configuration
+  label:
+    cloudNodePoolID: Cloud Node Pool ID
+    enableAutoscaleCheckbox: Enable Cluster Autoscaler
+    scalingRange: Scaling Range
+    minSize: Min Nodes
+    maxSize: Max Nodes
+    zone: Availability Zone
+    subnet: Node Subnet
+    runtime: Container Runtime
+    diskCategory: Disk Category
+    diskSize: Size
+    formatAndMount: Format & Mount
+    mountPoint: Mount Point
+    publicNetwork: Public IP
+    loginType: Login Method
+    password: Password
+    sshKeyPair: SSH Key Pair
+    sshPrivateKey: Private Key (Optional)
+    loginUsername: SSH Username (Optional)
+    setPassword: Password
+    confirmPassword: Confirm Password
+    instanceTags: Instance Tags
+    initScript: Init Script
+  chargeType:
+    byTrafficPackage: By Traffic Package (ByTrafficPackage)
+    byBandwidth: By Bandwidth (ByBandwidth)
+    bandwidthCluster: Bandwidth Package (BandwidthCluster)
+  placeholder:
+    name: Enter node pool name
+    zone: Select availability zone
+    subnet: Leave blank to reuse cluster default subnet
+    securityGroup: Leave blank to reuse cluster default security group
+    image: Select official worker image
+    runtimeVersion: Leave blank for cluster default
+    instanceSearch: Search instance type or family
+    mountPoint: e.g. /data
+    chargeType: Platform default charge type
+    bandwidthClusterId: Enter bandwidth package ID
+    keyPair: Select SSH key pair
+    loginUsername: Leave blank for root (e.g. ubuntu for Zenlayer Ubuntu images)
+    initScript: Optional shell script executed on first boot before kubelet starts
+  tips:
+    nameRule: 1-56 chars, lowercase letters, digits, and '-', starting and ending with a letter or digit
+    enableAutoscale: Automatically scale nodes within the configured range via BCS Cluster Autoscaler
+    editAutoscaleSwitch: Toggle autoscaling from the node pool list page
+    maxPoolCap: Zenlayer ZKS supports up to {0} nodes per node pool
+    currentDesired: 'Current desired nodes: {0}'
+    singleZone: Each ZKS node pool supports 1 availability zone and 1 instance type
+    subnetDesc: Subnet for worker nodes in the cluster VPC; leave blank to reuse cluster subnet (applies to new nodes only)
+    securityGroupDesc: Security group for worker primary NIC; leave blank to reuse cluster security group (applies to new nodes only)
+    imageMinDisk: Selected image requires system disk at least {0} GiB
+    runtimeNewNodesOnly: Only containerd is supported; runtime version updates apply to new nodes only
+    instanceLoadFailed: Failed to load instance types for the selected zone
+    instancePodIpHint: ZKS requires at least 12 Pod IPs per worker node; choose an instance type with 4 vCPUs or more
+    dataDiskRule: Formatted data disks require unique non-system absolute mount paths and unique sizes; raw disks may share sizes
+    passwordRule: '8-16 chars with letters, digits, and special chars (`~!@$^*-_=+|;:,.?)'
+    sshPrivateKeyDesc: Encrypted and used only by BlueKing NodeMan to install GSE Agent on scaled nodes (never sent to Zenlayer); can be left blank if skipping GSE installation
+    loginUsernameDesc: Used only by BlueKing NodeMan SSH login when installing GSE Agent; defaults to root when left blank
+    publicNetworkRequiredWithoutNat: Cluster NAT gateway is disabled; nodes without a public IP may fail to install containerd during scale-out. Consider assigning a public IP
+    instanceTagRule: 'Keys and values must be 1-64 chars; keys cannot start with zks:'
+    initScriptRule: UTF-8 text up to 24 KiB (24576 bytes)
+    reuseClusterDefault: Reuse cluster default
+    clusterDefault: Cluster default
+    platformDefault: Platform default
+  validate:
+    desiredRange: Desired nodes must be 0-{0} and not exceed max nodes
+    scalingRange: Must satisfy 0 <= min <= max <= {0} and max >= current desired nodes
+    instanceRequired: Please select a valid instance type
+    systemDiskSize: System disk size must be an integer between {0} and 32768 GiB
+    dataDiskInvalid: Check data disk sizes, mount points, and unique sizes for formatted disks
+    publicNetworkInvalid: ByBandwidth requires bandwidth > 0; BandwidthCluster requires a package ID
+    loginInvalid: Select an SSH key pair or enter matching passwords that meet complexity rules
+    reservedLabelDomain: Reserved domains kubernetes.io, k8s.io, and zks.zenlayer.com are not allowed
+    duplicateTaint: Duplicate taint key and effect combination is not allowed
