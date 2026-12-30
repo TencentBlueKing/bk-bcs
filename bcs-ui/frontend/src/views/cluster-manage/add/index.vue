@@ -76,6 +76,7 @@
 <script lang="ts">
 import { computed, defineComponent, ref } from 'vue';
 
+import '@/fonts/svg-icon/zenlayer';
 import BcsContent from '@/components/layout/Content.vue';
 import { useAppData } from '@/composables/use-app';
 import $i18n from '@/i18n/i18n-setup';
@@ -98,6 +99,7 @@ type AddClusterType = '_tke'
 | 'createClusternet'
 | 'importPublicCloud'
 | 'importTencentCloud'
+| 'importZenlayerCloud'
 | 'importAmazonCloud'
 | 'importGoogleCloud'
 | 'importAzureCloud'
@@ -229,6 +231,13 @@ export default defineComponent({
             disabled: _INTERNAL_.value,
           },
           {
+            icon: 'bcs-icon-color-zenlayer',
+            title: 'Zenlayer ZKS',
+            desc: $i18n.t('importZenlayerCloud.desc'),
+            type: 'importZenlayerCloud',
+            disabled: _INTERNAL_.value,
+          },
+          {
             icon: amazonLogo,
             title: $i18n.t('publicCloud.amazon.title'),
             desc: $i18n.t('publicCloud.amazon.desc'),
@@ -313,6 +322,7 @@ export default defineComponent({
       importAzureCloud: 'importAzureCluster',
       importHuaweiCloud: 'importHuaweiCluster',
       importAmazonCloud: 'importAwsCluster',
+      importZenlayerCloud: 'importZenlayerCluster',
       importBKSops: 'importBkSopsCluster',
     };
     const toggleActiveItem = (item: ICard, group: IGroup) => {

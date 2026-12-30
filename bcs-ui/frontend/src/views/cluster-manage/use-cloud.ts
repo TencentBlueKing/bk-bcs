@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue';
 
+import '@/fonts/svg-icon/zenlayer';
 import {
   cloudAccounts as cloudAccountsAPI,
   cloudRegionByAccount,
@@ -97,6 +98,10 @@ export default function () {
     tencentPublicCloud: {
       label: $i18n.t('provider.tencentPublicCloud'),
       className: '#bcs-icon-color-tencentcloud',
+    },
+    zenlayer: {
+      label: $i18n.t('provider.zenlayer'),
+      className: '#bcs-icon-color-zenlayer',
     },
   };
 
