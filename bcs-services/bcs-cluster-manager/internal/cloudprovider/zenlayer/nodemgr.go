@@ -192,7 +192,7 @@ func (nm *NodeManager) ListImportClusterNodes(ips []string,
 }
 
 // ListClusterSpecs queries available ZKS control-plane specifications for the given region.
-// Implements optional cloudprovider.ClusterMetadataManager.
+// Implements optional cloudprovider.ClusterOptionsManager.
 func (nm *NodeManager) ListClusterSpecs(opt *cloudprovider.CommonOption) ([]*proto.CloudClusterSpecInfo, error) {
 	if opt == nil || opt.Account == nil || !api.ValidResourceID(opt.Region) {
 		return nil, fmt.Errorf("%s ListClusterSpecs lost valid credential or region info", cloudName)
@@ -251,7 +251,7 @@ func (nm *NodeManager) ListClusterSpecs(opt *cloudprovider.CommonOption) ([]*pro
 }
 
 // ListKubernetesVersions queries creatable ZKS Kubernetes versions for the given region.
-// Implements optional cloudprovider.ClusterMetadataManager.
+// Implements optional cloudprovider.ClusterOptionsManager.
 func (nm *NodeManager) ListKubernetesVersions(
 	opt *cloudprovider.CommonOption) ([]*proto.CloudKubernetesVersionInfo, error) {
 	if opt == nil || opt.Account == nil || !api.ValidResourceID(opt.Region) {

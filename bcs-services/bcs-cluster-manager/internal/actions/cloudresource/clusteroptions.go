@@ -24,15 +24,15 @@ import (
 	"github.com/Tencent/bk-bcs/bcs-services/bcs-cluster-manager/internal/store"
 )
 
-func resolveClusterMetadataOption(cloud *cmproto.Cloud, accountID, region string) (
-	cloudprovider.ClusterMetadataManager, *cloudprovider.CommonOption, error) {
+func resolveClusterOptions(cloud *cmproto.Cloud, accountID, region string) (
+	cloudprovider.ClusterOptionsManager, *cloudprovider.CommonOption, error) {
 	nodeMgr, err := cloudprovider.GetNodeMgr(cloud.CloudProvider)
 	if err != nil {
-		blog.Errorf("get cloudprovider %s NodeManager for cluster metadata failed, %s",
+		blog.Errorf("get cloudprovider %s NodeManager for cluster options failed, %s",
 			cloud.CloudProvider, err.Error())
 		return nil, nil, err
 	}
-	metaMgr, ok := nodeMgr.(cloudprovider.ClusterMetadataManager)
+	optionsMgr, ok := nodeMgr.(cloudprovider.ClusterOptionsManager)
 	if !ok {
 		return nil, nil, cloudprovider.ErrCloudNotImplemented
 	}
@@ -42,12 +42,12 @@ func resolveClusterMetadataOption(cloud *cmproto.Cloud, accountID, region string
 		AccountID: accountID,
 	})
 	if err != nil {
-		blog.Errorf("get credential for cloudprovider %s/%s cluster metadata failed, %s",
+		blog.Errorf("get credential for cloudprovider %s/%s cluster options failed, %s",
 			cloud.CloudID, cloud.CloudProvider, err.Error())
 		return nil, nil, err
 	}
 	cmOption.Region = region
-	return metaMgr, cmOption, nil
+	return optionsMgr, cmOption, nil
 }
 
 // ListCloudClusterSpecsAction lists available control-plane cluster specifications for a cloud region.
@@ -98,13 +98,13 @@ func (la *ListCloudClusterSpecsAction) Handle(
 		return
 	}
 
-	metaMgr, cmOption, err := resolveClusterMetadataOption(la.cloud, req.AccountID, req.Region)
+	optionsMgr, cmOption, err := resolveClusterOptions(la.cloud, req.AccountID, req.Region)
 	if err != nil {
 		la.setResp(common.BcsErrClusterManagerCloudProviderErr, err.Error())
 		return
 	}
 
-	specs, err := metaMgr.ListClusterSpecs(cmOption)
+	specs, err := optionsMgr.ListClusterSpecs(cmOption)
 	if err != nil {
 		blog.Errorf("list cloud cluster specs for %s/%s region %s failed, %s",
 			la.cloud.CloudID, la.cloud.CloudProvider, req.Region, err.Error())
@@ -164,13 +164,13 @@ func (la *ListCloudKubernetesVersionsAction) Handle(
 		return
 	}
 
-	metaMgr, cmOption, err := resolveClusterMetadataOption(la.cloud, req.AccountID, req.Region)
+	optionsMgr, cmOption, err := resolveClusterOptions(la.cloud, req.AccountID, req.Region)
 	if err != nil {
 		la.setResp(common.BcsErrClusterManagerCloudProviderErr, err.Error())
 		return
 	}
 
-	versions, err := metaMgr.ListKubernetesVersions(cmOption)
+	versions, err := optionsMgr.ListKubernetesVersions(cmOption)
 	if err != nil {
 		blog.Errorf("list cloud kubernetes versions for %s/%s region %s failed, %s",
 			la.cloud.CloudID, la.cloud.CloudProvider, req.Region, err.Error())
