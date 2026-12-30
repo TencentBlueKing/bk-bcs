@@ -95,7 +95,7 @@
         "disableNodeGroup": true
       },
       "clusterManagement": {
-        "availableVersion": ["1.36.8-zenlayer.1", "1.35.10-zenlayer.1"]
+        "availableVersion": []
       },
       "creator": "admin",
       "updater": "admin",
