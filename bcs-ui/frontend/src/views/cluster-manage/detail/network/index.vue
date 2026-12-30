@@ -4,6 +4,7 @@
 <script lang="ts">
 import { Component, computed, defineComponent } from 'vue';
 
+import alicloudNet from './alicloud.vue';
 import awsNet from './aws.vue';
 import azureNet from './azure.vue';
 import bluekingNet from './blueking.vue';
@@ -28,6 +29,7 @@ export default defineComponent({
     const provider = computed(() => curCluster.value?.provider);
 
     const networkProviderMap: Record<CloudID, Component> = {
+      alicloud: alicloudNet,
       tencentCloud: tkeNet,
       tencentPublicCloud: tkePublicNet,
       gcpCloud: gcpNet,
