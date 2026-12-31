@@ -84,6 +84,18 @@ func (v *FormDataValidator) validateMetadata() error {
 	); err != nil {
 		return err
 	}
+	// 检查Pod/Job模板注解是否有重复 key（两层之间允许同名）
+	for _, path := range []string{
+		"spec.labels.templateAnnotations",
+		"spec.labels.jobTemplateAnnotations",
+	} {
+		if err := checkDuplicateKey(
+			mapx.GetList(v.formData, path),
+			i18n.GetMsg(v.ctx, "注解有重复的键，请检查"),
+		); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

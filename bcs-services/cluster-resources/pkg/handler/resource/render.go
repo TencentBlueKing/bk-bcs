@@ -98,6 +98,14 @@ func (h *Handler) YAMLToForm(ctx context.Context, req *clusterRes.YAMLToFormReq,
 		}
 		// 写回变量
 		manifest = mapx.ReplaceMapValue(manifest, YAMLVarMagicPlaceholder, YAMLVarMagic)
+		// 统一嵌套 map 类型
+		manifest = mapx.CleanUpMap(manifest)
+		// 类型不匹配时不可转换，避免静默丢弃配置
+		if errr = parser.ValidateKVSliceFields(ctx, manifest); errr != nil {
+			resp.Data, err = pbstruct.Map2pbStruct(map[string]interface{}{"resources": nil,
+				"canTransform": false, "message": errr.Error()})
+			return err
+		}
 		kind := mapx.GetStr(manifest, "kind")
 		apiVersion := mapx.GetStr(manifest, "apiVersion")
 		parseFunc, errr := parser.GetResParseFunc(ctx, kind)
@@ -106,7 +114,7 @@ func (h *Handler) YAMLToForm(ctx context.Context, req *clusterRes.YAMLToFormReq,
 				"message": errr.Error()})
 			return err
 		}
-		formData := parseFunc(mapx.CleanUpMap(manifest))
+		formData := parseFunc(manifest)
 		formDatas = append(formDatas, map[string]interface{}{
 			"apiVersion": apiVersion, "kind": kind, "formData": formData})
 	}

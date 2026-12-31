@@ -38,6 +38,7 @@ func ParseDeploySpec(manifest map[string]interface{}, spec *model.DeploySpec) {
 	common.ParseLabels(selectorLables, &spec.Labels.SelectorLabels)
 	templateLables, _ := mapx.GetItems(manifest, "spec.template.metadata.labels")
 	common.ParseLabels(templateLables, &spec.Labels.TemplateLabels)
+	common.ParseAnnotationsByPath(manifest, "spec.template.metadata.annotations", &spec.Labels.TemplateAnnotations)
 	ParseDeployReplicas(manifest, &spec.Replicas)
 	tmplSpec, _ := mapx.GetItems(manifest, "spec.template.spec")
 	if podSpec, ok := tmplSpec.(map[string]interface{}); ok {

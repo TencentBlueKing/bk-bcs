@@ -14,9 +14,11 @@ package resource
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"gopkg.in/yaml.v3"
 
 	"github.com/Tencent/bk-bcs/bcs-services/cluster-resources/pkg/common/ctxkey"
 	"github.com/Tencent/bk-bcs/bcs-services/cluster-resources/pkg/common/envs"
@@ -24,6 +26,7 @@ import (
 	resCsts "github.com/Tencent/bk-bcs/bcs-services/cluster-resources/pkg/resource/constants"
 	"github.com/Tencent/bk-bcs/bcs-services/cluster-resources/pkg/resource/example"
 	"github.com/Tencent/bk-bcs/bcs-services/cluster-resources/pkg/resource/form/parser/workload"
+	"github.com/Tencent/bk-bcs/bcs-services/cluster-resources/pkg/util/mapx"
 	"github.com/Tencent/bk-bcs/bcs-services/cluster-resources/pkg/util/pbstruct"
 	clusterRes "github.com/Tencent/bk-bcs/bcs-services/cluster-resources/proto/cluster-resources"
 )
@@ -63,4 +66,91 @@ func TestYAMLToForm(t *testing.T) {
 	req, resp := clusterRes.YAMLToFormReq{Yaml: manifest}, clusterRes.CommonResp{}
 	err := hdlr.YAMLToForm(ctx, &req, &resp)
 	assert.Nil(t, err)
+	assert.Equal(t, true, resp.Data.AsMap()["canTransform"])
+}
+
+// 整组 annotations 是变量占位符时，无法无损转换为表单，应返回 canTransform=false 并提示字段路径，
+// 避免静默丢弃后用户保存丢失配置
+func TestYAMLToFormKVFieldTypeMismatch(t *testing.T) {
+	hdlr := New()
+	ctx := context.WithValue(context.TODO(), ctxkey.UsernameKey, envs.AnonymousUsername)
+
+	yamlStr := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo
+spec:
+  template:
+    metadata:
+      annotations: {{POD_ANNOTATIONS}}
+    spec:
+      containers:
+      - name: main
+        image: busybox
+`
+	req, resp := clusterRes.YAMLToFormReq{Yaml: yamlStr}, clusterRes.CommonResp{}
+	err := hdlr.YAMLToForm(ctx, &req, &resp)
+	assert.Nil(t, err)
+	data := resp.Data.AsMap()
+	assert.Equal(t, false, data["canTransform"])
+	assert.Contains(t, data["message"], "spec.template.metadata.annotations")
+}
+
+// CronJob 两层注解同名不同值，往返后各层值不应丢失或混淆
+func TestYAMLToFormToYAMLCronJobAnnotations(t *testing.T) {
+	hdlr := New()
+	ctx := context.WithValue(context.TODO(), ctxkey.UsernameKey, envs.AnonymousUsername)
+
+	yamlStr := `apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cronjob-anno-test
+spec:
+  schedule: "*/5 * * * *"
+  jobTemplate:
+    metadata:
+      annotations:
+        demo.bcs/same: job
+    spec:
+      template:
+        metadata:
+          annotations:
+            demo.bcs/same: pod
+        spec:
+          containers:
+          - name: main
+            image: busybox
+          restartPolicy: Never
+`
+	toFormReq := clusterRes.YAMLToFormReq{Yaml: yamlStr}
+	toFormResp := clusterRes.CommonResp{}
+	assert.Nil(t, hdlr.YAMLToForm(ctx, &toFormReq, &toFormResp))
+	formData := toFormResp.Data.AsMap()
+	assert.Equal(t, true, formData["canTransform"])
+
+	resources := formData["resources"].([]interface{})
+	formRes := resources[0].(map[string]interface{})
+	formStruct, err := pbstruct.Map2pbStruct(formRes["formData"].(map[string]interface{}))
+	assert.Nil(t, err)
+	toYAMLReq := clusterRes.FormToYAMLReq{
+		Resources: []*clusterRes.FormData{{
+			ApiVersion: formRes["apiVersion"].(string),
+			Kind:       formRes["kind"].(string),
+			FormData:   formStruct,
+		}},
+	}
+	toYAMLResp := clusterRes.CommonResp{}
+	assert.Nil(t, hdlr.FormToYAML(ctx, &toYAMLReq, &toYAMLResp))
+
+	manifestStr := toYAMLResp.Data.AsMap()["manifest"].(string)
+	manifestStr = strings.TrimPrefix(manifestStr, "\n---\n")
+	manifest := map[string]interface{}{}
+	assert.Nil(t, yaml.Unmarshal([]byte(manifestStr), &manifest))
+
+	jobAnno := mapx.Get(manifest, "spec.jobTemplate.metadata.annotations", map[string]interface{}{}).(map[string]interface{})
+	podAnno := mapx.Get(
+		manifest, "spec.jobTemplate.spec.template.metadata.annotations", map[string]interface{}{},
+	).(map[string]interface{})
+	assert.Equal(t, "job", jobAnno["demo.bcs/same"])
+	assert.Equal(t, "pod", podAnno["demo.bcs/same"])
 }

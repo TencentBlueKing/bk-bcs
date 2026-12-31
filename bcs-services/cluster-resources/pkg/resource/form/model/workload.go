@@ -57,9 +57,11 @@ type WorkloadVolume struct {
 
 // Labels xxx
 type Labels struct {
-	SelectorLabels    []Label `structs:"labels"`
-	TemplateLabels    []Label `structs:"templateLabels"`
-	JobTemplatelabels []Label `structs:"jobTemplatelabels"` // coronjob
+	SelectorLabels         []Label      `structs:"labels"`
+	TemplateLabels         []Label      `structs:"templateLabels"`
+	TemplateAnnotations    []Annotation `structs:"templateAnnotations"`
+	JobTemplatelabels      []Label      `structs:"jobTemplatelabels"`      // coronjob
+	JobTemplateAnnotations []Annotation `structs:"jobTemplateAnnotations"` // coronjob
 }
 
 // ContainerGroup xxx

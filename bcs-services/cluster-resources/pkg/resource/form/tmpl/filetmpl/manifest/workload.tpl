@@ -1,9 +1,15 @@
 {{- define "workload.podTemplate" -}}
 template:
-  {{- if .spec.labels.templateLabels }}
+  {{- if or .spec.labels.templateLabels .spec.labels.templateAnnotations }}
   metadata:
+    {{- if .spec.labels.templateLabels }}
     labels:
       {{- include "common.labelSlice2Map" .spec.labels.templateLabels | indent 6 }}
+    {{- end }}
+    {{- if .spec.labels.templateAnnotations }}
+    annotations:
+      {{- include "common.kvSlice2Map" .spec.labels.templateAnnotations | indent 6 }}
+    {{- end }}
   {{- end }}
   {{- include "workload.podSpec" . | nindent 2 }}
 {{- end }}

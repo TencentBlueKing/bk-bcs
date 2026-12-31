@@ -38,6 +38,7 @@ func ParseSTSSpec(manifest map[string]interface{}, spec *model.STSSpec) {
 	common.ParseLabels(selectorLables, &spec.Labels.SelectorLabels)
 	templateLables, _ := mapx.GetItems(manifest, "spec.template.metadata.labels")
 	common.ParseLabels(templateLables, &spec.Labels.TemplateLabels)
+	common.ParseAnnotationsByPath(manifest, "spec.template.metadata.annotations", &spec.Labels.TemplateAnnotations)
 	ParseSTSReplicas(manifest, &spec.Replicas)
 	ParseSTSVolumeClaimTmpl(manifest, &spec.VolumeClaimTmpl)
 	tmplSpec, _ := mapx.GetItems(manifest, "spec.template.spec")

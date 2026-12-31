@@ -659,6 +659,24 @@ labels:
         type: object
       ui:component:
         name: bfArray
+    templateAnnotations:
+      title: Pod {{ i18n "注解" .lang }}
+      type: array
+      description: {{ i18n "该注解将添加到 Pod 注解中。" .lang }}
+      items:
+        properties:
+          key:
+            title: {{ i18n "键" .lang }}
+            type: string
+            ui:rules:
+              - required
+              - annoKeyRegexWithVar
+          value:
+            title: {{ i18n "值" .lang }}
+            type: string
+        type: object
+      ui:component:
+        name: bfArray
     {{- if eq .kind "CronJob" }}
     jobTemplatelabels:
       title: Job {{ i18n "标签" .lang }}
@@ -682,11 +700,33 @@ labels:
         type: object
       ui:component:
         name: bfArray
+    jobTemplateAnnotations:
+      title: Job {{ i18n "注解" .lang }}
+      type: array
+      description: {{ i18n "该注解将添加到 Job 注解中。" .lang }}
+      items:
+        properties:
+          key:
+            title: {{ i18n "键" .lang }}
+            type: string
+            ui:rules:
+              - required
+              - annoKeyRegexWithVar
+          value:
+            title: {{ i18n "值" .lang }}
+            type: string
+        type: object
+      ui:component:
+        name: bfArray
     {{- end }}
   ui:order:
     - labels
     - templateLabels
+    - templateAnnotations
+    {{- if eq .kind "CronJob" }}
     - jobTemplatelabels
+    - jobTemplateAnnotations
+    {{- end }}
 {{- end }}
 
 {{- define "workload.affinity" }}
