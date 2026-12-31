@@ -136,8 +136,11 @@ import { computed, defineComponent, getCurrentInstance, PropType, ref, watch } f
 import { submitUpgrade } from '../cluster-upgrade-actions';
 import { upgradeScopeKey } from '../cluster-upgrade-api';
 import {
+  MAJOR_DOC_URL,
+  PATCH_DOC_URL,
   serializeUpgradeArgs,
   UPGRADE_ARG_COMPONENTS,
+  UPGRADE_GUIDE_URL,
   UpgradeArgFields,
   UpgradeArgs,
   UpgradeCluster,
@@ -153,10 +156,6 @@ import { messageError, messageWarn } from '@/common/bkmagic';
 import { LABEL_KEY_REGEXP } from '@/common/constant';
 import $bkInfo from '@/components/bk-magic-2.0/bk-info';
 import t from '@/i18n/translate';
-
-const UPGRADE_GUIDE_URL = 'https://cloud.tencent.com/document/product/457/32192';
-const PATCH_DOC_URL = 'https://cloud.tencent.com/document/product/457/9315';
-const MAJOR_DOC_URL = 'https://cloud.tencent.com/document/product/457/47791';
 
 type MasterCommand = Parameters<typeof submitUpgrade>[1] & { kind: 'master' };
 

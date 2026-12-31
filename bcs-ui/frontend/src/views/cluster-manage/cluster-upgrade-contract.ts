@@ -61,6 +61,12 @@ export interface UpgradeNodeIdentity {
   status?: string
 }
 
+// 升级相关文档链接（由后端 window.BCS_CONFIG 注入，避免内网链接硬编码进仓库）
+export const UPGRADE_GUIDE_URL = window.BCS_CONFIG?.upgradeGuideUrl || '';
+export const PATCH_DOC_URL = window.BCS_CONFIG?.patchDocUrl || '';
+export const MAJOR_DOC_URL = window.BCS_CONFIG?.majorDocUrl || '';
+export const NODE_UPGRADE_GUIDE_URL = window.BCS_CONFIG?.nodeUpgradeGuideUrl || '';
+
 export const upgradeTaskTypes = {
   master: 'qcloud-UpgradeCluster',
   node: 'qcloud-UpgradeNode',

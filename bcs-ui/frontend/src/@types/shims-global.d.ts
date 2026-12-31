@@ -27,6 +27,10 @@ interface ILink {
   webConsole: string // web console文档
   backToLegacyButtonUrl: string // 回退到旧版link
   bkBcsEnvID: string // 客户端环境ID
+  upgradeGuideUrl: string // 集群升级说明
+  patchDocUrl: string // 小版本升级说明
+  majorDocUrl: string // 大版本升级说明
+  nodeUpgradeGuideUrl: string // 节点升级说明
 }
 
 interface Window {

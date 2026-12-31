@@ -7,14 +7,14 @@
           <span class="text-[#63656e]">
             {{ $t('cluster.upgrade.nodeIntro', { version: currentVersion || '--' }) }}
           </span>
-          <!-- <a
+          <a
             class="bk-text-button"
             :href="NODE_UPGRADE_GUIDE_URL"
             target="_blank"
             rel="noopener noreferrer">
             {{ $t('cluster.upgrade.nodeDoc') }}
             <i class="bcs-icon bcs-icon-reset"></i>
-          </a> -->
+          </a>
         </template>
       </bk-alert>
 
@@ -275,6 +275,7 @@ import { NodeSubmission, submitUpgrade } from '../cluster-upgrade-actions';
 import { fetchUpgradeNodes, takeNodeUpgradeSelection, upgradeScopeKey } from '../cluster-upgrade-api';
 import {
   matchUpgradeNodes,
+  NODE_UPGRADE_GUIDE_URL,
   parsePodPercent,
   UpgradeNodeIdentity,
   upgradeReasonI18nKey,
