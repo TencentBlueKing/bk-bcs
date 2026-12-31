@@ -125,8 +125,8 @@ watch(() => props.active, () => {
   activeTabName.value = props.active;
 });
 
-// 正常状态
-const normalStatusList = ref(['CONNECT-FAILURE', 'RUNNING']);
+// 正常状态（升级中同样可查看集群总览、命名空间、弹性扩缩容等 tab）
+const normalStatusList = ref(['CONNECT-FAILURE', 'RUNNING', 'UPGRADING']);
 
 const activeTabName = ref(props.active);
 watch(activeTabName, () => {
